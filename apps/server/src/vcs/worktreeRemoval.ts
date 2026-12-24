@@ -114,10 +114,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  // Deleting through a symlink would only unlink the alias and leave the checkout.
-  const worktreePath = yield* fileSystem
-    .realPath(input.worktreePath)
-    .pipe(Effect.orElseSucceed(() => input.worktreePath));
+  const worktreePath = input.worktreePath;
   const gitFile = path.join(worktreePath, ".git");
   // Git's own refusals, worded the way it prints them.
   const refuse = (message: string, cause?: unknown) =>
@@ -128,6 +125,15 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
       detail: `fatal: ${message}`,
       ...(cause === undefined ? {} : { cause }),
     });
+  const physical = yield* fileSystem
+    .realPath(worktreePath)
+    .pipe(Effect.mapError((cause) => refuse("cannot resolve worktree", cause)));
+  const active = yield* fileSystem
+    .realPath(yield* HostProcess.WorkingDirectory)
+    .pipe(Effect.mapError((cause) => refuse("cannot resolve active directory", cause)));
+  const relative = path.relative(physical, active);
+  if (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep))
+    return yield* refuse("worktree contains the active directory");
   const annexed = yield* annexedAdminDir(worktreePath);
   if (Option.isSome(annexed)) {
     const adminDir = annexed.value;
@@ -156,21 +162,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
     Effect.map((info) => info.type === "File"),
     Effect.orElseSucceed(() => false),
   );
-  if (!linked) {
-    return yield* input.run(
-      [
-        // Git's own check honors status.showUntrackedFiles=no and would delete untracked files.
-        "-c",
-        "status.showUntrackedFiles=normal",
-        "worktree",
-        "remove",
-        ...(input.force ? ["--force"] : []),
-        "--",
-        worktreePath,
-      ],
-      input.cwd,
-    );
-  }
+  if (!linked) return yield* refuse("cannot verify linked worktree");
 
   const gitOutput = (cwd: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) =>
     input
@@ -240,7 +232,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   // `--force`, which never removes a locked worktree. Anything but a
   // confirmed absence refuses.
   const lockFile = path.join(adminDir, "locked");
-  const locked = yield* fileSystem.stat(lockFile).pipe(
+  const locked = yield* fileSystem.lstat(lockFile).pipe(
     Effect.as(true),
     Effect.catch((error) =>
       error.reason._tag === "NotFound"

@@ -76,6 +76,7 @@ import {
   WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
 } from "./VcsProcess.ts";
 import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
+import { makeWorktreeGuard } from "./worktreeGuard.ts";
 import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemoval.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
@@ -971,15 +972,6 @@ function isUnbornHeadStderr(stderr: string): boolean {
   return (
     normalized.includes("bad revision 'head'") ||
     (normalized.includes("unknown revision") && normalized.includes("path not in the working tree"))
-  );
-}
-
-// Git reports missing worktree registrations and registered-but-deleted paths differently.
-function isMissingWorktreeStderr(stderr: string): boolean {
-  const normalized = stderr.toLowerCase();
-  return (
-    normalized.includes("is not a working tree") ||
-    normalized.includes("cannot remove working tree")
   );
 }
 
@@ -10781,6 +10773,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
   });
 
+  const guard = makeWorktreeGuard(fileSystem, path, execute);
+  // Git unlinks gitdir before deleting its directory. Never inspect sibling registrations
+  // midway through another release in this repository.
+  const registrations = yield* KeyedLock.make<string>();
+  const withRegistrationLock = <A, E>(common: string, effect: Effect.Effect<A, E>) =>
+    registrations.withLock(hostPlatform === "win32" ? common.toLowerCase() : common, effect);
+  const pruneWorktrees: GitVcsDriver.GitVcsDriver["Service"]["pruneWorktrees"] = Effect.fn(
+    "pruneWorktrees",
+  )(function* (input) {
+    const common = yield* readGitCommonDir(input.cwd);
+    if (common === null) return yield* guard.refuse(input.cwd, input.path);
+    yield* withRegistrationLock(common, guard.release(input, common));
+  });
+
   const createWorktree = Effect.fn("createWorktree")(function* (
     input: VcsCreateWorktreeInput,
     options: GitVcsDriver.CreateWorktreeOptions | undefined,
@@ -10904,6 +10910,26 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const worktreePath = yield* withWorktreeCreationLock(
       `${yield* resolveCommonDir}\0${targetBranch}`,
       Effect.gen(function* () {
+        // Later steps run git inside the worktree, so resolve a relative path the way
+        // worktree add does.
+        let worktreePath = path.resolve(input.cwd, rawWorktreePath);
+        if (input.path == null) {
+          // The name is stable per branch, so a folder left by an earlier worktree must not block it.
+          const basePath = worktreePath;
+          for (
+            let suffix = 2;
+            yield* fileSystem.exists(worktreePath).pipe(
+              Effect.timeout(5_000),
+              Effect.mapError((cause) => guard.refuse(input.cwd, worktreePath, cause)),
+            );
+            suffix++
+          ) {
+            worktreePath = `${basePath}-${suffix}`;
+          }
+        }
+        const common = yield* resolveCommonDir;
+        if (common === null) return yield* guard.refuse(input.cwd, worktreePath);
+        yield* withRegistrationLock(common, guard.prepareCreation(input.cwd, worktreePath, common));
         if (newRefName) {
           // Kept apart from the checkout so the shared-config lock only covers the tracking write.
           yield* createBranchAt(
@@ -10919,20 +10945,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             Effect.andThen(progress?.onBranchCreated?.() ?? Effect.void),
             Effect.uninterruptible,
           );
-        }
-        // Later steps run git inside the worktree, so resolve a relative path the way
-        // worktree add does.
-        let worktreePath = path.resolve(input.cwd, rawWorktreePath);
-        if (input.path == null) {
-          // The name is stable per branch, so a folder left by an earlier worktree must not block it.
-          const basePath = worktreePath;
-          for (
-            let suffix = 2;
-            yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => false));
-            suffix++
-          ) {
-            worktreePath = `${basePath}-${suffix}`;
-          }
         }
         const stockCheckout = executeGitWithStableDiagnostics(
           "GitVcsDriver.createWorktree",
@@ -11667,6 +11679,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // folder than this path. Resolving it once keeps Git, the folder deletion
     // in removeLinkedWorktree, and the leftover cleanup below on one directory.
     const target = path.resolve(input.cwd, input.path);
+    const state = yield* guard.state(target);
+    if (state === "inaccessible") return yield* guard.refuse(input.cwd, target);
+    if (state === "absent-confirmed")
+      return yield* pruneWorktrees({ cwd: input.cwd, path: target });
     yield* FiberMap.remove(indexRefreshes, target);
     const result = yield* removeLinkedWorktree({
       operation: "GitVcsDriver.removeWorktree",
@@ -11676,11 +11692,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       allowUntracked: input.allowUntracked === true,
       execute,
       run: (args, cwd) =>
-        executeGitWithStableDiagnostics("GitVcsDriver.removeWorktree", cwd, args, {
-          timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS,
-          allowNonZeroExit: true,
-          appendTruncationMarker: true,
-        }).pipe(Effect.map((result) => ({ ...result, args }))),
+        withRegistrationLock(
+          cwd,
+          executeGitWithStableDiagnostics("GitVcsDriver.removeWorktree", cwd, args, {
+            timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS,
+            allowNonZeroExit: true,
+            appendTruncationMarker: true,
+          }).pipe(Effect.map((result) => ({ ...result, args }))),
+        ),
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
@@ -11707,13 +11726,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }
       return;
     }
-    // Threads share paths and outside Git can remove worktrees; already-gone removals are no-ops.
-    const alreadyGone =
-      isMissingWorktreeStderr(result.stderr) &&
-      !(yield* fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false)));
-    if (alreadyGone) {
-      yield* pruneWorktrees({ cwd: input.cwd });
-      return;
+    if ((yield* guard.state(target)) === "absent-confirmed") {
+      return yield* pruneWorktrees({ cwd: input.cwd, path: target });
     }
     yield* Effect.logWarning(
       `GitVcsDriver.removeWorktree: git worktree remove exited with code ${result.exitCode} for ${input.path} (stderr length ${result.stderr.length}).`,
@@ -11728,15 +11742,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ...(result.exitCode === null ? {} : { exitCode: result.exitCode }),
       stdoutLength: result.stdout.length,
       stderrLength: result.stderr.length,
-    });
-  });
-
-  const pruneWorktrees: GitVcsDriver.GitVcsDriver["Service"]["pruneWorktrees"] = Effect.fn(
-    "pruneWorktrees",
-  )(function* (input) {
-    yield* executeGit("GitVcsDriver.pruneWorktrees", input.cwd, ["worktree", "prune"], {
-      timeoutMs: 15_000,
-      fallbackErrorDetail: "git worktree prune failed",
     });
   });
 
@@ -12105,7 +12110,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           if (path.basename(registered) !== ".git") return false;
           const registeredRoot = yield* fileSystem.realPath(path.dirname(registered));
           return path.relative(registeredRoot, physical) === "";
-        }).pipe(Effect.orElseSucceed(() => false)),
+        }).pipe(
+          Effect.timeout(10_000),
+          Effect.orElseSucceed(() => false),
+        ),
       { concurrency: 8 },
     );
     return valid.map(({ worktree }) => worktree);

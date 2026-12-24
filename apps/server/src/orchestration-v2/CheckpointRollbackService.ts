@@ -38,6 +38,7 @@ import { CheckpointRestoreError, CheckpointServiceV2 } from "./CheckpointService
 import { EventSinkV2 } from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
+import { isLeftoverWorktreeFolder } from "../vcs/worktreeGuard.ts";
 import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -326,15 +327,21 @@ export const layer: Layer.Layer<
           branch,
           projectCommands: TaskFolders.projectCommandsForLink(context.thread.linkOrigin),
           recreate: (checkout) =>
-            gitWorkflow.pruneWorktrees({ cwd: checkout.repositoryPath }).pipe(
-              Effect.andThen(
-                gitWorkflow.createWorktree(
-                  { cwd: checkout.repositoryPath, refName: branch, path: checkout.worktreePath },
-                  // The restore that follows needs index.lock.
-                  { refreshIndexBeforeReturning: true },
+            gitWorkflow
+              .pruneWorktrees({
+                cwd: checkout.repositoryPath,
+                path: checkout.worktreePath,
+                forRecreation: true,
+              })
+              .pipe(
+                Effect.andThen(
+                  gitWorkflow.createWorktree(
+                    { cwd: checkout.repositoryPath, refName: branch, path: checkout.worktreePath },
+                    // The restore that follows needs index.lock.
+                    { refreshIndexBeforeReturning: true },
+                  ),
                 ),
               ),
-            ),
         });
       } else if (worktreePath != null && branch != null) {
         // Recreated only where the server would have made it, as turn start does.
@@ -351,7 +358,11 @@ export const layer: Layer.Layer<
           const project = yield* projects.get(context.thread.projectId);
           if (Option.isSome(project)) {
             const recreate = gitWorkflow
-              .pruneWorktrees({ cwd: project.value.workspaceRoot })
+              .pruneWorktrees({
+                cwd: project.value.workspaceRoot,
+                path: worktreePath,
+                forRecreation: true,
+              })
               .pipe(
                 Effect.andThen(
                   gitWorkflow.createWorktree(
@@ -362,6 +373,13 @@ export const layer: Layer.Layer<
               );
             if (leftover) {
               if (!(yield* isolated)) return yield* sharedWorkspace();
+              if (!(yield* isLeftoverWorktreeFolder(fileSystem, path, worktreePath)))
+                return yield* new CheckpointRollbackExecutionError({
+                  reason: "unexpected-failure",
+                  threadId: input.threadId,
+                  providerThreadId: input.providerThreadId,
+                  checkpointId: input.checkpointId,
+                });
               yield* Effect.uninterruptible(
                 Effect.gen(function* () {
                   const aside = yield* fileSystem.makeTempDirectory({

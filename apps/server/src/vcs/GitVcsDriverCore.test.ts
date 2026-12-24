@@ -8610,6 +8610,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             newRefName: "t3/cancel",
           };
           const worktrees = git(cwd, ["worktree", "list", "--porcelain"]);
+          const listed = "worktree " + worktreePath.split(path.sep).join("/") + "\n";
 
           const cancelled = yield* driver
             .createWorktree(input, {
@@ -8622,11 +8623,17 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             .pipe(Effect.forkChild);
           yield* Deferred.await(hookStarted);
           yield* Effect.promise(() => connected.promise);
-          assert.include(yield* worktrees, worktreePath);
+          assert.include(yield* worktrees, listed);
+          // Terminating the hook on Windows resets its loopback connection.
+          for (const socket of sockets) {
+            socket.once("error", (error: NodeJS.ErrnoException) => {
+              if (error.code !== "ECONNRESET") throw error;
+            });
+          }
           yield* Fiber.interrupt(cancelled);
 
           assert.equal(claims, 0);
-          assert.notInclude(yield* worktrees, worktreePath);
+          assert.notInclude(yield* worktrees, listed);
           assert.equal(yield* git(cwd, ["branch", "--list", "t3/cancel"]), "");
           assert.isFalse(yield* fs.exists(worktreePath));
 
@@ -8640,7 +8647,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             .pipe(Effect.forkChild);
           yield* Deferred.await(claimed);
           yield* Fiber.interrupt(retry);
-          assert.include(yield* worktrees, worktreePath);
+          assert.include(yield* worktrees, listed);
           assert.notInclude(yield* worktrees, "locked");
           assert.equal(yield* git(worktreePath, ["branch", "--show-current"]), "t3/cancel");
         }),
@@ -9529,14 +9536,22 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const outside = yield* makeTmpDir("git-worktree-link-target-");
           yield* writeTextFile(outside, "keep.txt", "external target\n");
           const worktreePath = pathService.join(cwd, "leftover");
-          const nested = pathService.join(worktreePath, "node_modules");
-          yield* fileSystem.makeDirectory(nested, { recursive: true });
-          yield* fileSystem.makeDirectory(pathService.join(worktreePath, "empty"));
-          NodeFS.symlinkSync(outside, pathService.join(worktreePath, "linked"), "junction");
-          NodeFS.symlinkSync(outside, pathService.join(nested, "pkg"), "junction");
-          if (keepFile) {
-            yield* writeTextFile(worktreePath, "notes/draft.txt", "new work\n");
-          }
+          yield* initRepoWithCommit(cwd);
+          yield* git(cwd, ["worktree", "add", "-b", "links", worktreePath]);
+          const leaveLinks = Effect.gen(function* () {
+            const nested = pathService.join(worktreePath, "node_modules");
+            yield* fileSystem.makeDirectory(nested, { recursive: true });
+            yield* fileSystem.makeDirectory(pathService.join(worktreePath, "empty"));
+            NodeFS.symlinkSync(outside, pathService.join(worktreePath, "linked"), "junction");
+            NodeFS.symlinkSync(outside, pathService.join(nested, "pkg"), "junction");
+            if (keepFile) {
+              yield* fileSystem.makeDirectory(pathService.join(worktreePath, "notes"));
+              yield* fileSystem.writeFileString(
+                pathService.join(worktreePath, "notes", "draft.txt"),
+                "new work\n",
+              );
+            }
+          });
 
           // Git removes symlinks on Unix; simulate its successful Windows removal
           // leaving junctions behind so the cleanup is exercised on every platform.
@@ -9544,7 +9559,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const spawner = ChildProcessSpawner.make((command) =>
             ChildProcess.isStandardCommand(command) &&
             command.args.join(" ").includes("worktree remove")
-              ? Effect.succeed(makeSuccessfulHandle(""))
+              ? leaveLinks.pipe(Effect.as(makeSuccessfulHandle("")))
               : delegate.spawn(command),
           );
           const driver = yield* makeGitVcsDriverCore().pipe(
@@ -9715,7 +9730,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* driver.removeWorktree({ cwd: worktreePath, path: worktreePath, force: true });
 
         assert.isFalse(NodeFS.existsSync(worktreePath));
-        assert.notInclude(yield* git(cwd, ["worktree", "list", "--porcelain"]), worktreePath);
+        assert.notInclude(
+          yield* git(cwd, ["worktree", "list", "--porcelain"]),
+          "worktree " + worktreePath.split(pathService.sep).join("/") + "\n",
+        );
       }),
     );
 
@@ -9741,11 +9759,14 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
 
         assert.isTrue(Result.isFailure(result));
         assert.isTrue(NodeFS.existsSync(pathService.join(worktreePath, ".git")));
-        assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), worktreePath);
+        assert.include(
+          yield* git(cwd, ["worktree", "list", "--porcelain"]),
+          "worktree " + worktreePath.split(pathService.sep).join("/") + "\n",
+        );
       }),
     );
 
-    it.effect("prunes stale registrations when removing an already-gone worktree", () =>
+    it.effect("only releases the named registration when removing an already-gone worktree", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
         const { initialBranch } = yield* initRepoWithCommit(cwd);
@@ -9768,6 +9789,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           path: pathService.join(worktreesRoot, "never-registered"),
         });
 
+        assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), "feature/stale");
+        yield* driver.removeWorktree({ cwd, path: stalePath });
         const registered = yield* git(cwd, ["worktree", "list", "--porcelain"]);
         assert.notInclude(registered, "stale");
       }),
