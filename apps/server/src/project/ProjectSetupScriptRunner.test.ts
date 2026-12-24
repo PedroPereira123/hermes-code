@@ -564,6 +564,7 @@ const WINDOWS_TEST_ENV_KEYS = [
 const runObservedSetup = Effect.fnUntraced(function* (
   command: string,
   shell: "bash" | "pwsh" | "powershell" = "bash",
+  preamble?: string,
 ) {
   const { writes, outputLines, emitOutput, emitClosed, completion } = yield* setup({
     command,
@@ -595,7 +596,7 @@ const runObservedSetup = Effect.fnUntraced(function* (
               "-NonInteractive",
               "-Command",
               // Match TerminalManager's Windows PowerShell UTF-8 setup (Manager.ts:795).
-              `[Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new()\n${shellInput.replaceAll("\r", "\n")}`,
+              `[Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new()\n${preamble ? `${preamble}\n` : ""}${shellInput.replaceAll("\r", "\n")}`,
             ]
           : ["--noprofile", "--norc", "-c", shellInput.replaceAll("\r", "\n")],
         {
@@ -720,6 +721,18 @@ describe.skipIf(!pwshAvailable)("PowerShell setup completion", () => {
       assert.equal(result.exitCode, 0);
     }),
   );
+
+  it.live("survives Get-Process and Write-Host aliases defined before the wrapper runs", () =>
+    Effect.gen(function* () {
+      const result = yield* runObservedSetup(
+        "Write-Output alias-ok\r\nexit 5",
+        "pwsh",
+        "Set-Alias -Name Get-Process -Value Write-Output -Force; Set-Alias -Name Write-Host -Value Write-Output -Force",
+      );
+      assert.include(result.lines, "alias-ok");
+      assert.equal(result.exitCode, 5);
+    }),
+  );
 });
 
 describe.skipIf(!powershellAvailable)("Windows PowerShell 5.1 setup completion", () => {
@@ -740,6 +753,18 @@ describe.skipIf(!powershellAvailable)("Windows PowerShell 5.1 setup completion",
       );
       assert.deepEqual(result.lines, ["it's ready", "it\u2019s $literal"]);
       assert.equal(result.exitCode, 0);
+    }),
+  );
+
+  it.live("survives Get-Process and Write-Host aliases defined before the wrapper runs", () =>
+    Effect.gen(function* () {
+      const result = yield* runObservedSetup(
+        "Write-Output alias-ok\r\nexit 5",
+        "powershell",
+        "Set-Alias -Name Get-Process -Value Write-Output -Force; Set-Alias -Name Write-Host -Value Write-Output -Force",
+      );
+      assert.include(result.lines, "alias-ok");
+      assert.equal(result.exitCode, 5);
     }),
   );
 });
