@@ -545,19 +545,41 @@ describe("ProjectSetupScriptRunner", () => {
   );
 });
 
+const WINDOWS_TEST_ENV_KEYS = [
+  "PATH",
+  "Path",
+  "SystemRoot",
+  "windir",
+  "ComSpec",
+  "COMSPEC",
+  "PSModulePath",
+  "PATHEXT",
+  "TEMP",
+  "TMP",
+  "USERPROFILE",
+  "LOCALAPPDATA",
+  "APPDATA",
+] as const;
+
 const runObservedSetup = Effect.fnUntraced(function* (
   command: string,
-  shell: "bash" | "pwsh" = "bash",
+  shell: "bash" | "pwsh" | "powershell" = "bash",
 ) {
   const { writes, outputLines, emitOutput, emitClosed, completion } = yield* setup({
     command,
-    ...(shell === "pwsh" ? { shell: "pwsh" } : {}),
+    ...(shell === "bash" ? {} : { shell }),
   });
   yield* emitOutput("\x1b[?2004h");
   const submitted = yield* Queue.take(writes);
   const shellInput = submitted.replace("\x1b[200~", "").replace("\x1b[201~", "");
   const cwd = yield* HostProcess.WorkingDirectory;
   const env = yield* HostProcess.Environment;
+  const isPowerShell = shell === "pwsh" || shell === "powershell";
+  const childEnv: Record<string, string | undefined> = isPowerShell
+    ? Object.fromEntries(
+        WINDOWS_TEST_ENV_KEYS.filter((key) => env[key] !== undefined).map((key) => [key, env[key]]),
+      )
+    : { PATH: env.PATH };
 
   // Enter becomes a newline at the terminal boundary; transport assertions below
   // cover line-editor submissions and canonical TTY limits that bash -c bypasses.
@@ -565,19 +587,20 @@ const runObservedSetup = Effect.fnUntraced(function* (
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const handle = yield* spawner.spawn(
       ChildProcess.make(
-        shell === "pwsh" ? "pwsh" : "/bin/bash",
-        shell === "pwsh"
+        shell === "bash" ? "/bin/bash" : shell,
+        isPowerShell
           ? [
               "-NoLogo",
               "-NoProfile",
               "-NonInteractive",
               "-Command",
-              shellInput.replaceAll("\r", "\n"),
+              // Match TerminalManager's Windows PowerShell UTF-8 setup (Manager.ts:795).
+              `[Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new()\n${shellInput.replaceAll("\r", "\n")}`,
             ]
           : ["--noprofile", "--norc", "-c", shellInput.replaceAll("\r", "\n")],
         {
           cwd,
-          env: { PATH: env.PATH },
+          env: childEnv,
         },
       ),
     );
@@ -634,31 +657,53 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("POSIX setup co
 
 const pwshAvailable =
   NodeChildProcess.spawnSync("pwsh", ["-NoProfile", "-Command", "exit 0"]).status === 0;
+const powershellAvailable =
+  HostProcess.Platform.defaultValue() === "win32" &&
+  NodeChildProcess.spawnSync("powershell", ["-NoProfile", "-Command", "exit 0"]).status === 0;
+
+const powerShellMatrix = (shell: "pwsh" | "powershell") => [
+  { name: "a failed cmdlet", command: "Get-Item ./.t3-missing-path", exitCode: 1 },
+  { name: "a missing command", command: "t3-missing-command", exitCode: 1 },
+  { name: "a throw", command: "Write-Output started\r\nthrow 'boom'", exitCode: 1 },
+  { name: "a syntax error", command: "if (", exitCode: 1 },
+  { name: "a native exit code", command: `${shell} -NoProfile -Command 'exit 7'`, exitCode: 7 },
+  {
+    name: "a failed cmdlet after a native success",
+    command: `${shell} -NoProfile -Command 'exit 0'\r\nGet-Item ./.t3-missing-path`,
+    exitCode: 1,
+  },
+  {
+    name: "a successful statement after a native failure",
+    command: `${shell} -NoProfile -Command 'exit 3'\r\nWrite-Output ok`,
+    exitCode: 3,
+  },
+  {
+    name: "a failed cmdlet in a named block",
+    command: "end {\r\n  Get-Item ./.t3-missing-path\r\n}",
+    exitCode: 1,
+  },
+  { name: "a script of named blocks", command: "end {\r\n  Write-Output ok\r\n}", exitCode: 0 },
+  { name: "an explicit exit 0", command: "exit 0", exitCode: 0 },
+  { name: "an explicit exit 5", command: "Write-Output started\r\nexit 5", exitCode: 5 },
+  {
+    name: "a missing command followed by exit $LASTEXITCODE",
+    command: "t3-missing-command; exit $LASTEXITCODE",
+    exitCode: 1,
+  },
+  {
+    name: "an unreached exit branch followed by a failed cmdlet",
+    command: "if ($false) { exit 2 }; Get-Item ./.t3-missing-path",
+    exitCode: 1,
+  },
+  {
+    name: "a script longer than 10000 chars ending with exit 5",
+    command: ("# " + "a".repeat(98) + "\r\n").repeat(120) + "exit 5",
+    exitCode: 5,
+  },
+];
 
 describe.skipIf(!pwshAvailable)("PowerShell setup completion", () => {
-  it.live.each([
-    { name: "a failed cmdlet", command: "Get-Item ./.t3-missing-path", exitCode: 1 },
-    { name: "a missing command", command: "t3-missing-command", exitCode: 1 },
-    { name: "a throw", command: "Write-Output started\r\nthrow 'boom'", exitCode: 1 },
-    { name: "a syntax error", command: "if (", exitCode: 1 },
-    { name: "a native exit code", command: "pwsh -NoProfile -Command 'exit 7'", exitCode: 7 },
-    {
-      name: "a failed cmdlet after a native success",
-      command: "pwsh -NoProfile -Command 'exit 0'\r\nGet-Item ./.t3-missing-path",
-      exitCode: 1,
-    },
-    {
-      name: "a successful statement after a native failure",
-      command: "pwsh -NoProfile -Command 'exit 3'\r\nWrite-Output ok",
-      exitCode: 3,
-    },
-    {
-      name: "a failed cmdlet in a named block",
-      command: "end {\r\n  Get-Item ./.t3-missing-path\r\n}",
-      exitCode: 1,
-    },
-    { name: "a script of named blocks", command: "end {\r\n  Write-Output ok\r\n}", exitCode: 0 },
-  ])("reports $exitCode for $name", ({ command, exitCode }) =>
+  it.live.each(powerShellMatrix("pwsh"))("reports $exitCode for $name", ({ command, exitCode }) =>
     Effect.gen(function* () {
       const result = yield* runObservedSetup(command, "pwsh");
       assert.equal(result.exitCode, exitCode);
@@ -670,6 +715,28 @@ describe.skipIf(!pwshAvailable)("PowerShell setup completion", () => {
       const result = yield* runObservedSetup(
         ['Write-Output "it\'s ready"', "Write-Output 'it\u2019\u2019s $literal'"].join("\r\n"),
         "pwsh",
+      );
+      assert.deepEqual(result.lines, ["it's ready", "it\u2019s $literal"]);
+      assert.equal(result.exitCode, 0);
+    }),
+  );
+});
+
+describe.skipIf(!powershellAvailable)("Windows PowerShell 5.1 setup completion", () => {
+  it.live.each(powerShellMatrix("powershell"))(
+    "reports $exitCode for $name",
+    ({ command, exitCode }) =>
+      Effect.gen(function* () {
+        const result = yield* runObservedSetup(command, "powershell");
+        assert.equal(result.exitCode, exitCode);
+      }),
+  );
+
+  it.live("runs a multiline script with literal apostrophes", () =>
+    Effect.gen(function* () {
+      const result = yield* runObservedSetup(
+        ['Write-Output "it\'s ready"', "Write-Output 'it\u2019\u2019s $literal'"].join("\r\n"),
+        "powershell",
       );
       assert.deepEqual(result.lines, ["it's ready", "it\u2019s $literal"]);
       assert.equal(result.exitCode, 0);
