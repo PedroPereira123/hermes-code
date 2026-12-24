@@ -365,8 +365,8 @@ check(
       yield* driver.pruneWorktrees({ cwd, path: gone });
       assert.notInclude(git(cwd, "worktree", "list", "--porcelain"), "refs/heads/gone");
 
-      yield* fails(driver.pruneWorktrees({ cwd, path: NodePath.join(root, "broken-sibling") }));
-      assert.isTrue(NodeFS.existsSync(brokenAdmin));
+      yield* driver.pruneWorktrees({ cwd, path: NodePath.join(root, "broken-sibling") });
+      assert.isTrue(NodeFS.existsSync(NodePath.join(brokenAdmin, "HEAD")));
     }),
 );
 
@@ -386,4 +386,103 @@ check("allows parallel createWorktree calls on the same repository", ({ cwd, roo
     assert.isTrue(NodeFS.existsSync(NodePath.join(root, "par-a", ".git")));
     assert.isTrue(NodeFS.existsSync(NodePath.join(root, "par-b", ".git")));
   }),
+);
+
+check(
+  "allows same-basename task-folder creation and release beside a broken sibling without gitdir",
+  ({ cwd, root, driver }) =>
+    Effect.gen(function* () {
+      const brokenAdmin = NodePath.join(cwd, ".git", "worktrees", "api");
+      NodeFS.mkdirSync(brokenAdmin, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(brokenAdmin, "HEAD"), "ref: refs/heads/broken\n");
+
+      const task1Api = NodePath.join(root, "task-1", "api");
+      NodeFS.mkdirSync(NodePath.dirname(task1Api), { recursive: true });
+      git(cwd, "worktree", "add", "-b", "task-1-api", task1Api);
+      NodeFS.rmSync(task1Api, { recursive: true });
+
+      const task2Api = NodePath.join(root, "task-2", "api");
+      yield* driver.createWorktree({
+        cwd,
+        path: task2Api,
+        refName: "main",
+        newRefName: "task-2-api",
+      });
+      assert.isTrue(NodeFS.existsSync(NodePath.join(task2Api, ".git")));
+
+      yield* driver.pruneWorktrees({ cwd, path: task1Api });
+      assert.notInclude(git(cwd, "worktree", "list", "--porcelain"), "refs/heads/task-1-api");
+
+      NodeFS.renameSync(NodePath.join(root, "task-2"), NodePath.join(root, "task-2-offline"));
+
+      const task3Parent = NodePath.join(root, "task-3");
+      NodeFS.mkdirSync(task3Parent, { recursive: true });
+      const task3Api = NodePath.join(task3Parent, "api");
+      yield* driver.createWorktree({
+        cwd,
+        path: task3Api,
+        refName: "main",
+        newRefName: "task-3-api",
+      });
+      assert.isTrue(NodeFS.existsSync(NodePath.join(task3Api, ".git")));
+
+      assert.isTrue(NodeFS.existsSync(NodePath.join(brokenAdmin, "HEAD")));
+      assert.include(git(cwd, "worktree", "list", "--porcelain"), "refs/heads/task-2-api");
+    }),
+);
+
+check(
+  "ignores empty or NUL-corrupted sibling gitdir entries during creation and release",
+  ({ cwd, root, add, driver }) =>
+    Effect.gen(function* () {
+      const emptyAdmin = NodePath.join(cwd, ".git", "worktrees", "empty-sibling");
+      NodeFS.mkdirSync(emptyAdmin, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(emptyAdmin, "HEAD"), "ref: refs/heads/empty\n");
+      NodeFS.writeFileSync(NodePath.join(emptyAdmin, "gitdir"), "");
+
+      const nulAdmin = NodePath.join(cwd, ".git", "worktrees", "nul-sibling");
+      NodeFS.mkdirSync(nulAdmin, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(nulAdmin, "HEAD"), "ref: refs/heads/nul\n");
+      NodeFS.writeFileSync(NodePath.join(nulAdmin, "gitdir"), "bad\0path\n");
+
+      const cleanGone = add("clean-gone");
+      NodeFS.rmSync(cleanGone, { recursive: true });
+
+      const afterCorrupt = NodePath.join(root, "after-corrupt");
+      yield* driver.createWorktree({
+        cwd,
+        path: afterCorrupt,
+        refName: "main",
+        newRefName: "after-corrupt",
+      });
+      assert.isTrue(NodeFS.existsSync(NodePath.join(afterCorrupt, ".git")));
+
+      yield* driver.pruneWorktrees({ cwd, path: cleanGone });
+      assert.notInclude(git(cwd, "worktree", "list", "--porcelain"), "refs/heads/clean-gone");
+
+      assert.isTrue(NodeFS.existsSync(NodePath.join(emptyAdmin, "HEAD")));
+      assert.isTrue(NodeFS.existsSync(NodePath.join(nulAdmin, "HEAD")));
+    }),
+);
+
+check(
+  "allows parallel createWorktree calls with the same basename in different parent folders",
+  ({ cwd, root, driver }) =>
+    Effect.gen(function* () {
+      yield* Effect.forEach(
+        ["task-a", "task-b", "task-c"],
+        (folder) =>
+          driver.createWorktree({
+            cwd,
+            path: NodePath.join(root, folder, "api"),
+            refName: "main",
+            newRefName: folder,
+          }),
+        { concurrency: "unbounded", discard: true },
+      );
+      for (const folder of ["task-a", "task-b", "task-c"]) {
+        assert.isTrue(NodeFS.existsSync(NodePath.join(root, folder, "api", ".git")));
+        assert.include(git(cwd, "worktree", "list", "--porcelain"), "refs/heads/" + folder);
+      }
+    }),
 );
