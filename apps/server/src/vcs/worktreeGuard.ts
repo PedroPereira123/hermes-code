@@ -108,8 +108,14 @@ export function makeWorktreeGuard(
           .readFileString(pointer)
           .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
         if (raw === null) {
-          // A concurrent removal may have finished since the directory listing.
-          if ((yield* inspect(admin)) !== null) return yield* refuse(cwd, target);
+          // Only refuse when the incomplete admin entry matches this target's own basename;
+          // an in-flight or broken sibling without gitdir must not lock out the whole repo.
+          if (
+            (yield* inspect(admin)) !== null &&
+            path.relative(path.join(root, path.basename(target)), admin) === ""
+          ) {
+            return yield* refuse(cwd, target);
+          }
           continue;
         }
         if (!raw || raw.includes("\0")) return yield* refuse(cwd, target);

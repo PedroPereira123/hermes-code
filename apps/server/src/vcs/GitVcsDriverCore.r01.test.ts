@@ -347,3 +347,43 @@ check(
       reconnect();
     }),
 );
+
+check(
+  "ignores an incomplete sibling entry without gitdir during creation and release",
+  ({ cwd, root, add, driver }) =>
+    Effect.gen(function* () {
+      const gone = add("gone");
+      NodeFS.rmSync(gone, { recursive: true });
+      const brokenAdmin = NodePath.join(cwd, ".git", "worktrees", "broken-sibling");
+      NodeFS.mkdirSync(brokenAdmin, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(brokenAdmin, "HEAD"), "ref: refs/heads/broken\n");
+
+      const fresh = NodePath.join(root, "fresh");
+      yield* driver.createWorktree({ cwd, path: fresh, refName: "main", newRefName: "fresh" });
+      assert.isTrue(NodeFS.existsSync(NodePath.join(fresh, ".git")));
+
+      yield* driver.pruneWorktrees({ cwd, path: gone });
+      assert.notInclude(git(cwd, "worktree", "list", "--porcelain"), "refs/heads/gone");
+
+      yield* fails(driver.pruneWorktrees({ cwd, path: NodePath.join(root, "broken-sibling") }));
+      assert.isTrue(NodeFS.existsSync(brokenAdmin));
+    }),
+);
+
+check("allows parallel createWorktree calls on the same repository", ({ cwd, root, driver }) =>
+  Effect.gen(function* () {
+    yield* Effect.forEach(
+      ["par-a", "par-b"],
+      (name) =>
+        driver.createWorktree({
+          cwd,
+          path: NodePath.join(root, name),
+          refName: "main",
+          newRefName: name,
+        }),
+      { concurrency: "unbounded", discard: true },
+    );
+    assert.isTrue(NodeFS.existsSync(NodePath.join(root, "par-a", ".git")));
+    assert.isTrue(NodeFS.existsSync(NodePath.join(root, "par-b", ".git")));
+  }),
+);
