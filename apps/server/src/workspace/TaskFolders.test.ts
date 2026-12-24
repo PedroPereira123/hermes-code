@@ -1,3 +1,4 @@
+import { disconnect } from "../../testkit/OfflineWorktree.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a clone needs a remote that never answers.
@@ -497,7 +498,15 @@ symlinkSync(checkout, folder, process.platform === "win32" ? "junction" : "dir")
         forget: false,
         projectCommands: "permitted",
       });
-      assert.deepEqual(kept, []);
+      assert.deepEqual(
+        kept.map((item) => item.path),
+        [taskFolder.projectPath],
+      );
+      assert.equal(yield* run(checkout, "branch", "--show-current"), "feature");
+      assert.equal(yield* run(taskFolder.projectPath, "rev-parse", "--absolute-git-dir"), adminDir);
+      // Remove the alias and its checkout separately, as the external layout owner would.
+      yield* fileSystem.remove(taskFolder.projectPath);
+      yield* run(project, "worktree", "remove", "--", checkout);
       yield* taskFolders.restore({
         taskFolder,
         branch: "feature",
@@ -1863,4 +1872,67 @@ it.effect("findWorktreeThreadIds matches threads that store a symlink alias of t
     );
     assert.deepEqual(matched, [aliasOwnerId]);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("R01 retains an offline checkout and its task folder record", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { path, tmp, repository } = yield* fixture;
+      const api = yield* repository("shop/api");
+      state.workspaceRoot = path.join(tmp, "shop");
+      state.trackedFolders = tracked(api);
+      const { taskFolder } = yield* create("offline");
+      const target = taskFolder.repositories[0]!.worktreePath;
+      const reconnect = disconnect(target, path.join(tmp, "detached"));
+      const folders = yield* TaskFolders.TaskFolders;
+      const { kept } = yield* folders.remove({
+        root: taskFolder.root,
+        force: true,
+        forget: true,
+        projectCommands: "permitted",
+      });
+      assert.include(
+        kept.map((entry) => entry.path),
+        target,
+      );
+      assert.isNotNull(yield* folders.find(target));
+      reconnect();
+    }),
+  ),
+);
+
+it.live("R01 rolls back the checkout made by a rejected layout without pruning its sibling", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository, worktreeCount } = yield* fixture;
+      const api = yield* repository("shop/api");
+      const shop = path.dirname(api);
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api);
+      const sibling = path.join(tmp, "offline");
+      yield* run(api, "branch", "other");
+      yield* run(api, "worktree", "add", "-b", "offline", sibling);
+      const reconnect = disconnect(sibling);
+      yield* fileSystem.writeFileString(
+        path.join(shop, "layout.cjs"),
+        `
+        const { execFileSync } = require("node:child_process");
+        const { join } = require("node:path");
+        const { T3_PROJECT_ROOT, T3_WORKTREE_PROJECT_PATH } = process.env;
+        execFileSync("git", ["-C", join(T3_PROJECT_ROOT, "api"), "worktree", "add", "-q", join(T3_WORKTREE_PROJECT_PATH, "api"), "other"]);
+      `,
+      );
+      yield* fileSystem.writeFileString(
+        path.join(shop, "t3.json"),
+        JSON.stringify({
+          worktreeLayout: { create: "node layout.cjs" },
+        }),
+      );
+      yield* approveLayoutCommands;
+      const error = yield* Effect.flip(create("feature"));
+      assert.include(error.message, "is not on the branch feature");
+      assert.equal(yield* worktreeCount(api), 2);
+      reconnect();
+    }),
+  ),
 );

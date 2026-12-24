@@ -1128,12 +1128,18 @@ const make = Effect.gen(function* () {
       if (!(yield* exists(checkout.worktreePath))) {
         // Before layout, a missing checkout is one Git never made. A prune then could delete a
         // concurrent `git worktree add`'s folder before Git locks it.
-        if (laidOut) {
-          yield* git
-            .pruneWorktrees({ cwd: checkout.repositoryPath })
-            .pipe(Effect.ignoreCause({ log: true }));
-        }
-        return true;
+        if (!laidOut) return true;
+        return yield* git
+          .pruneWorktrees({ cwd: checkout.repositoryPath, path: checkout.worktreePath })
+          .pipe(
+            Effect.as(true),
+            Effect.catch((cause) =>
+              Effect.sync(() => {
+                kept.push({ path: checkout.worktreePath, reason: failureDetail(cause) });
+                return false;
+              }),
+            ),
+          );
       }
       const { keep, force, allowUntracked } = yield* inspect(checkout, "remove");
       if (keep !== null) {
@@ -1442,8 +1448,11 @@ const make = Effect.gen(function* () {
             const checkout = { repositoryPath, worktreePath: mapped(empty, repositoryPath) };
             if (!(yield* isRepository(checkout.worktreePath))) continue;
             const reason = yield* unadoptable(checkout, branch);
-            if (reason === null) created.push({ ...checkout, name: path.basename(repositoryPath) });
-            else refused.push(reason);
+            // Keep the verified checkout path for rollback even when the layout chose the wrong branch.
+            if (reason === null || (yield* linkedGitDir(checkout)) !== null) {
+              created.push({ ...checkout, name: path.basename(repositoryPath) });
+            }
+            if (reason !== null) refused.push(reason);
           }
           if (Exit.isFailure(ran)) return yield* Effect.failCause(ran.cause);
           if (!(yield* exists(empty.projectPath))) {
@@ -1633,18 +1642,6 @@ const make = Effect.gen(function* () {
                 : Effect.logWarning("A failed task folder was not fully removed", { root, kept }),
             ),
             Effect.ignoreCause({ log: true }),
-            // A checkout the layout command made and this service refused was deleted as files.
-            // Only then: a prune can delete a concurrent `git worktree add`'s folder before Git
-            // locks it, failing the creation that won the branch.
-            Effect.andThen(
-              layoutStarted
-                ? Effect.forEach(
-                    checkedOutFrom,
-                    (cwd) => git.pruneWorktrees({ cwd }).pipe(Effect.ignoreCause({ log: true })),
-                    { concurrency: REPOSITORY_CONCURRENCY, discard: true },
-                  )
-                : Effect.void,
-            ),
             // Only now that no checkout is registered on it; most went with their checkout.
             Effect.andThen(
               Effect.forEach(
@@ -2118,10 +2115,6 @@ const make = Effect.gen(function* () {
             : checkout.worktreePath,
         });
       }
-      // A parent it cannot make fails `recreate` too, which reports the checkout it was for.
-      yield* fileSystem
-        .makeDirectory(path.dirname(checkout.worktreePath), { recursive: true })
-        .pipe(Effect.ignore);
       yield* recreate(checkout);
     });
     if (taskFolder.projectIsWorktree) {

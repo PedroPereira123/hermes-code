@@ -619,6 +619,8 @@ export class GitVcsDriver extends Context.Service<
     ) => Effect.Effect<void, GitCommandError>;
     readonly pruneWorktrees: (input: {
       readonly cwd: string;
+      readonly path: string;
+      readonly forRecreation?: boolean;
     }) => Effect.Effect<void, GitCommandError>;
     /** `include` skips registrations before their per-worktree Git probe. */
     readonly listWorktreePaths: (

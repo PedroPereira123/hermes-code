@@ -3740,7 +3740,7 @@ export const make = Effect.gen(function* () {
     if (own === null || own !== (yield* commonDir(worktree))) {
       return yield* fail(
         "worktree-stale",
-        `${worktree}, where Git lists ${branch}, is not a worktree of this repository now. Nothing was pushed. Run git worktree repair or prune, then try again.`,
+        `${worktree}, where Git lists ${branch}, is not a worktree of this repository now. Nothing was pushed. Reconnect the checkout or run git worktree repair, then try again.`,
       );
     }
     return worktree;
@@ -4716,10 +4716,9 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.map((result) => result.onTarget));
       });
 
-      // Git keeps a branch reserved for a worktree whose folder was deleted by hand. Only that entry
-      // goes: `git worktree prune` also drops worktrees that were moved or are on an unmounted drive.
+      // A branch reservation alone is not proof that its checkout was deleted.
       const releaseDeletedWorktree = Effect.fn("releaseDeletedWorktree")(function* () {
-        const { stdout } = yield* gitCore.execute({
+        const { stdout, stdoutTruncated } = yield* gitCore.execute({
           operation: "GitManager.preparePullRequestThread.reservedWorktree",
           cwd: input.cwd,
           args: [
@@ -4729,20 +4728,9 @@ export const make = Effect.gen(function* () {
           ],
           timeoutMs: 5_000,
         });
-        const reservedPath = stdout.replace(/\n$/, "");
-        if (
-          reservedPath === "" ||
-          (yield* fileSystem.exists(reservedPath).pipe(Effect.orElseSucceed(() => true)))
-        ) {
-          return false;
-        }
-        // Not `removeWorktree`: it prunes every missing worktree when another checkout got here first.
-        yield* gitCore.execute({
-          operation: "GitManager.preparePullRequestThread.releaseWorktree",
-          cwd: input.cwd,
-          args: ["worktree", "remove", "--", reservedPath],
-          timeoutMs: 15_000,
-        });
+        const reservedPath = stdout.replace(/\r?\n$/, "");
+        if (stdoutTruncated || !path.isAbsolute(reservedPath)) return false;
+        yield* gitCore.pruneWorktrees({ cwd: input.cwd, path: reservedPath });
         return true;
       });
 

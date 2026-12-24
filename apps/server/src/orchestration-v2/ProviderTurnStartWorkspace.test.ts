@@ -1,3 +1,4 @@
+import { disconnect } from "../../testkit/OfflineWorktree.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -505,4 +506,15 @@ it.effect.each([
         ? retry
         : retry.pipe(Effect.provide(Layer.fresh(layerRestore)));
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.live("R01 keeps the staged index when the thread checkout is offline", () =>
+  Effect.gen(function* () {
+    const { workspaceRoot, worktreePath, git, restore, thread } = yield* fixture;
+    yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+    const reconnect = disconnect(worktreePath);
+    const result = yield* Effect.flip(restore.restore(thread));
+    assert.equal(result._tag, "WorktreeRecreateError");
+    reconnect();
+  }).pipe(Effect.provide(layerTest), Effect.scoped),
 );

@@ -1,3 +1,4 @@
+import { disconnect } from "../../testkit/OfflineWorktree.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -744,6 +745,21 @@ it.live("a rewind marks a linked project folder's discarded root checkpoints sta
         2: "stale",
         3: "stale",
       });
+    }),
+  ),
+);
+
+it.live("R01 refuses to rewind an offline checkout with staged changes", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { folders, path, write } = thread;
+      const file = path.join(folders.api, "a.txt");
+      yield* thread.turn(1, write(file, "1"));
+      yield* thread.turn(2, write(file, "2"));
+      const reconnect = disconnect(folders.api);
+      yield* Effect.flip(thread.rewind(1));
+      reconnect();
+      assert.deepEqual((yield* thread.recorded).runs, ["completed", "completed"]);
     }),
   ),
 );
