@@ -69,6 +69,7 @@ import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirect
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
+import { makeWorktreeGuard } from "./vcs/worktreeGuard.ts";
 import {
   isLinkedWorktree,
   removeLinkedWorktree,
@@ -88,7 +89,13 @@ const decodeCleanupSession = Schema.decodeUnknownEffect(
 );
 const decodeWorktreeLeftovers = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
-    Schema.Array(Schema.Struct({ adminDir: Schema.String, entry: StorageCleanupReportEntry })),
+    Schema.Array(
+      Schema.Struct({
+        adminDir: Schema.String,
+        repository: Schema.optional(Schema.String),
+        entry: StorageCleanupReportEntry,
+      }),
+    ),
   ),
 );
 // pnpm 11 writes this file as JSON, older versions as YAML.
@@ -375,6 +382,7 @@ const make = Effect.gen(function* () {
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const worktreeGuard = makeWorktreeGuard(fs, path, git.execute);
   const taskFolders = yield* TaskFolders.TaskFolders;
   const orphanSizes = new Map<string, number | null>();
 
@@ -1400,6 +1408,7 @@ const make = Effect.gen(function* () {
   const writeLeftovers = (
     leftovers: ReadonlyArray<{
       readonly adminDir: string;
+      readonly repository?: string | undefined;
       readonly entry: StorageCleanupReportEntry;
     }>,
   ) =>
@@ -1409,6 +1418,38 @@ const make = Effect.gen(function* () {
           filePath: leftoversPath,
           contents: `${JSON.stringify(leftovers, null, 2)}\n`,
         });
+  const lstatOrNull = (target: string) =>
+    fs
+      .lstat(target)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+  const inferRepositoryForAdminDir = (adminDir: string, repository?: string | undefined) => {
+    if (repository !== undefined) return repository;
+    const worktreesDir = path.dirname(adminDir);
+    const dotGitOrBare = path.dirname(worktreesDir);
+    return path.basename(dotGitOrBare) === ".git" ? path.dirname(dotGitOrBare) : dotGitOrBare;
+  };
+  const hasLiveGitMetadata = Effect.fn("StorageCleanup.hasLiveGitMetadata")(
+    function* (adminDir: string) {
+      for (const name of [
+        "gitdir",
+        "HEAD",
+        "index",
+        "commondir",
+        "locked",
+        "index.lock",
+        "logs",
+        "refs",
+        "ORIG_HEAD",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REBASE_HEAD",
+      ]) {
+        if ((yield* lstatOrNull(path.join(adminDir, name))) !== null) return true;
+      }
+      return false;
+    },
+    (effect) => effect.pipe(Effect.orElseSucceed(() => true)),
+  );
   const worktreeAdminDir = Effect.fn("StorageCleanup.worktreeAdminDir")(function* (
     worktreePath: string,
   ) {
@@ -1420,27 +1461,84 @@ const make = Effect.gen(function* () {
     return gitDir.stdout.trim();
   });
   const noteLeftover = Effect.fn("StorageCleanup.noteLeftover")(
-    function* (adminDir: string, entry: StorageCleanupReportEntry) {
+    function* (
+      adminDir: string,
+      entry: StorageCleanupReportEntry,
+      repository?: string | undefined,
+    ) {
       if (entry.path === null || path.basename(path.dirname(adminDir)) !== "worktrees") return;
-      // A removal Git refused keeps its checkout, and the next sweep looks at it again.
-      if (yield* fs.exists(entry.path).pipe(Effect.orElseSucceed(() => true))) return;
-      if (!(yield* fs.exists(adminDir).pipe(Effect.orElseSucceed(() => true)))) return;
+      // Never record present or offline/inaccessible checkouts as leftover metadata.
+      if ((yield* worktreeGuard.state(entry.path)) !== "absent-confirmed") return;
+      if ((yield* lstatOrNull(adminDir).pipe(Effect.orElseSucceed(() => null))) === null) return;
+      const locked = yield* lstatOrNull(path.join(adminDir, "locked")).pipe(
+        Effect.map((info) => info !== null),
+        Effect.orElseSucceed(() => true),
+      );
+      const indexLock = yield* lstatOrNull(path.join(adminDir, "index.lock")).pipe(
+        Effect.map((info) => info !== null),
+        Effect.orElseSucceed(() => true),
+      );
+      if (locked || indexLock) return;
+      const repoCwd = inferRepositoryForAdminDir(adminDir, repository);
+      const gitdir = yield* lstatOrNull(path.join(adminDir, "gitdir")).pipe(
+        Effect.map((info) => info !== null),
+        Effect.orElseSucceed(() => true),
+      );
+      if (gitdir) {
+        const index = yield* lstatOrNull(path.join(adminDir, "index")).pipe(
+          Effect.map((info) => info !== null),
+          Effect.orElseSucceed(() => false),
+        );
+        if (!index) return;
+        const cleanIndex = yield* git
+          .execute({
+            operation: "StorageCleanup.checkLeftoverIndex",
+            cwd: repoCwd,
+            args: [
+              "--git-dir=" + adminDir,
+              "--work-tree=" + repoCwd,
+              "diff-index",
+              "--cached",
+              "--quiet",
+              "HEAD",
+              "--",
+            ],
+            allowNonZeroExit: true,
+            timeoutMs: 5_000,
+          })
+          .pipe(
+            Effect.map((result) => result.exitCode === 0),
+            Effect.orElseSucceed(() => false),
+          );
+        if (!cleanIndex) return;
+      }
       const others = (yield* readLeftovers).filter((leftover) => leftover.adminDir !== adminDir);
-      yield* writeLeftovers([...others, { adminDir, entry }]);
+      yield* writeLeftovers([...others, { adminDir, repository: repoCwd, entry }]);
     },
     Effect.catch((error) =>
       Effect.logWarning("storage cleanup could not record leftover git metadata", { error }),
     ),
   );
-  const removeLeftover = Effect.fn("StorageCleanup.removeLeftover")(function* (adminDir: string) {
-    // Pruning by hand frees the name, and a worktree recreated since may have taken it.
-    const gitFile = yield* fs.readFileString(path.join(adminDir, "gitdir")).pipe(
-      Effect.map((gitdir) => path.resolve(adminDir, gitdir.trim())),
-      Effect.option,
-    );
-    if (Option.isSome(gitFile) && (yield* fs.exists(gitFile.value))) {
-      const current = yield* worktreeAdminDir(path.dirname(gitFile.value));
-      if ((yield* fs.realPath(current)) === (yield* fs.realPath(adminDir))) return false;
+  const removeLeftover = Effect.fn("StorageCleanup.removeLeftover")(function* (leftover: {
+    readonly adminDir: string;
+    readonly repository?: string | undefined;
+    readonly entry: StorageCleanupReportEntry;
+  }) {
+    const { adminDir, entry, repository } = leftover;
+    if (entry.path === null || path.basename(path.dirname(adminDir)) !== "worktrees") return false;
+    const repoCwd = inferRepositoryForAdminDir(adminDir, repository);
+    const checkoutState = yield* worktreeGuard.state(entry.path);
+    if (checkoutState === "present") return false;
+    if (checkoutState === "inaccessible") {
+      return yield* worktreeGuard.refuse(repoCwd, entry.path);
+    }
+    if (yield* hasLiveGitMetadata(adminDir)) {
+      // Never delete live Git metadata outside Git; delegate to targeted guarded release.
+      yield* git.pruneWorktrees({ cwd: repoCwd, path: entry.path });
+      if ((yield* lstatOrNull(adminDir)) !== null) {
+        return yield* worktreeGuard.refuse(repoCwd, entry.path);
+      }
+      return true;
     }
     yield* fs.remove(adminDir, { recursive: true });
     return true;
@@ -1453,7 +1551,7 @@ const make = Effect.gen(function* () {
     for (const leftover of leftovers) {
       const { adminDir, entry } = leftover;
       if (!(yield* fs.exists(adminDir).pipe(Effect.orElseSucceed(() => true)))) continue;
-      const failure = yield* removeLeftover(adminDir).pipe(
+      const failure = yield* removeLeftover(leftover).pipe(
         Effect.map((removed) => {
           if (removed)
             entries.push({
@@ -2112,6 +2210,7 @@ const make = Effect.gen(function* () {
               if (yield* settingsChangedSinceCheck) return keep("settings changed since check");
               const checkoutBytes = new Map<string, number | null>();
               const adminDirs = new Map<string, string>();
+              const repositories = new Map<string, string>();
               // Each checkout passes the checks a single worktree does, or it stays.
               const result = yield* taskFolders.remove({
                 root: taskFolder.root,
@@ -2122,6 +2221,12 @@ const make = Effect.gen(function* () {
                   worktreeAdminDir(checkout.worktreePath).pipe(
                     Effect.map((adminDir) => adminDirs.set(checkout.worktreePath, adminDir)),
                     Effect.ignore,
+                    Effect.andThen(
+                      worktreeRepository(checkout.worktreePath).pipe(
+                        Effect.map((repo) => repositories.set(checkout.worktreePath, repo)),
+                        Effect.ignore,
+                      ),
+                    ),
                     Effect.andThen(
                       inspectCheckout(
                         checkout.worktreePath,
@@ -2168,7 +2273,11 @@ const make = Effect.gen(function* () {
                 });
                 const adminDir = adminDirs.get(keptCheckout.path);
                 if (adminDir !== undefined)
-                  yield* noteLeftover(adminDir, { ...entry, path: keptCheckout.path });
+                  yield* noteLeftover(
+                    adminDir,
+                    { ...entry, path: keptCheckout.path },
+                    repositories.get(keptCheckout.path),
+                  );
               }
               if (result.kept.length > 0 && deleted && settings.worktreeOnDelete)
                 kept.push(worktreePath);
@@ -2501,7 +2610,7 @@ const make = Effect.gen(function* () {
               allowUntracked: settings.worktreeKeepWhen === "tracked-changes",
               execute: git.execute,
               run: cleanupGit,
-            }).pipe(Effect.tapError(() => noteLeftover(adminDir, entry)));
+            }).pipe(Effect.tapError(() => noteLeftover(adminDir, entry, repository)));
             entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason), bytes });
             yield* gitManager.invalidateStatus(project.workspaceRoot);
             // Preserve branch/path so ProviderTurnStartService can recreate the checkout on resume.
