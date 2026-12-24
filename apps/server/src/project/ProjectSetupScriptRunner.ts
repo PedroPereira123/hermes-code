@@ -190,6 +190,57 @@ function resolveCompletionShell(shell: string): CompletionShell | null {
 }
 
 const utf8 = new TextEncoder();
+const POWERSHELL_CHUNK_CHARS = 512;
+const POWERSHELL_CHILD_RUNNER = [
+  "$global:LASTEXITCODE = $null",
+  "$global:__t3ok = $null",
+  "$__t3s = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($__t3b))",
+  "try {",
+  "  $__t3a = [scriptblock]::Create($__t3s).Ast",
+  "  $__t3exits = @($__t3a.FindAll({ $args[0] -is [System.Management.Automation.Language.ExitStatementAst] -and $null -ne $args[0].Pipeline }, $true)) | Sort-Object { $_.Extent.StartOffset } -Descending",
+  "  $__t3last = [int]::MaxValue",
+  "  foreach ($__t3x in $__t3exits) {",
+  "    if ($__t3x.Extent.EndOffset -gt $__t3last) { continue }",
+  "    $__t3last = $__t3x.Extent.StartOffset",
+  "    $__t3p = $__t3x.Pipeline.Extent.Text",
+  "    $__t3rep = '$__t3pok = $?; $__t3ev = $(' + $__t3p + '); if ($null -eq $__t3ev -and -not $__t3pok) { exit 1 }; exit $__t3ev'",
+  "    $__t3s = $__t3s.Remove($__t3x.Extent.StartOffset, $__t3x.Extent.EndOffset - $__t3x.Extent.StartOffset).Insert($__t3x.Extent.StartOffset, $__t3rep)",
+  "  }",
+  "  $__t3a = [scriptblock]::Create($__t3s).Ast",
+  "  $__t3e = @($__t3a.EndBlock, $__t3a.ProcessBlock, $__t3a.BeginBlock) | Where-Object { $_ } | Select-Object -First 1",
+  "  if ($__t3e) {",
+  "    $__t3s = $__t3s.Insert($__t3e.Extent.EndOffset - [int](-not $__t3e.Unnamed), [char]10 + '$global:__t3ok = $?' + [char]10)",
+  "  }",
+  "  & ([scriptblock]::Create($__t3s))",
+  "  if ($LASTEXITCODE) { exit $LASTEXITCODE }",
+  "  if ($false -eq $global:__t3ok) { exit 1 }",
+  "  exit 0",
+  "} catch {",
+  "  $_ | Microsoft.PowerShell.Core\\Out-Host",
+  "  exit 1",
+  "}",
+].join("\n");
+
+function encodeUtf8Base64(text: string): string {
+  const bytes = utf8.encode(text);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function appendPowerShellBase64(variableName: string, payload: string): ReadonlyArray<string> {
+  const lines: string[] = [];
+  for (let i = 0; i < payload.length; i += POWERSHELL_CHUNK_CHARS) {
+    const chunk = payload.slice(i, i + POWERSHELL_CHUNK_CHARS);
+    lines.push(`${variableName} ${i === 0 ? "=" : "+="} '${chunk}'`);
+  }
+  if (lines.length === 0) lines.push(`${variableName} = ''`);
+  return lines;
+}
+
+const POWERSHELL_CHILD_RUNNER_BASE64 = encodeUtf8Base64(POWERSHELL_CHILD_RUNNER);
 // Canonical TTY input (before a line editor starts reading) caps a line below 1 KiB on Linux.
 const POSIX_MAX_LINE_BYTES = 1_023;
 const POSIX_APPEND = '__t3_command="$__t3_command"';
@@ -248,16 +299,35 @@ function wrapCommandForCompletion(
   const body = command.replace(/\r?\n/g, "\r");
   switch (shell) {
     case "powershell": {
-      // PowerShell also reads typographic apostrophes as single quotes.
-      const script = `\r${body}\r`.replace(/['\u2018-\u201b]/g, "$&$&");
+      // Run the setup script in a clean child process of the same PowerShell executable via a
+      // temporary UTF-8-with-BOM .ps1 file so explicit `exit N` cannot kill the parent ConPTY shell
+      // before the sentinel is emitted, arbitrary lengths (>10k) avoid CreateProcess/line caps,
+      // and base64 removes all typographic-apostrophe/quoting corruption in PowerShell 5.1 & 7.
+      const commandBase64 = encodeUtf8Base64(command);
       return [
-        `$global:LASTEXITCODE = $null; $global:__t3ok = $null; $__t3s = '${script}'`,
-        // Parse the script at run time: a syntax error or a throw would otherwise drop the sentinel.
-        // Only the script itself sees its `$?`: record it at the end of its last block, inside a named block's braces.
-        // A native success leaves `$LASTEXITCODE` at 0 through a later cmdlet failure, so a zero code defers to `$?`.
-        "try { $__t3a = [scriptblock]::Create($__t3s).Ast; $__t3e = @($__t3a.EndBlock, $__t3a.ProcessBlock, $__t3a.BeginBlock) | Where-Object { $_ } | Select-Object -First 1; if ($__t3e) { $__t3s = $__t3s.Insert($__t3e.Extent.EndOffset - [int](-not $__t3e.Unnamed), [char]13 + '$global:__t3ok = $?' + [char]13) }; & ([scriptblock]::Create($__t3s)); $__t3c = if ($LASTEXITCODE) { $LASTEXITCODE } elseif ($false -eq $__t3ok) { 1 } else { 0 } } catch { $_ | Out-Host; $__t3c = 1 }",
-        `Write-Host "${sentinel}$__t3c"`,
-      ].join("; ");
+        ...appendPowerShellBase64("$__t3b", commandBase64),
+        ...appendPowerShellBase64("$__t3r", POWERSHELL_CHILD_RUNNER_BASE64),
+        [
+          "$__t3f = $null",
+          "$__t3c = 1",
+          "try {",
+          "  $__t3exe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName",
+          "  $__t3f = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), 't3-setup-' + [guid]::NewGuid().ToString('N') + '.ps1')",
+          "  $__t3src = '$__t3b = ''' + $__t3b + '''' + [char]10 + [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($__t3r))",
+          "  [System.IO.File]::WriteAllText($__t3f, $__t3src, [System.Text.UTF8Encoding]::new($true))",
+          "  $global:LASTEXITCODE = $null",
+          "  & $__t3exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $__t3f",
+          "  $__t3c = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } elseif ($false -eq $?) { 1 } else { 0 }",
+          "} catch {",
+          "  $_ | Microsoft.PowerShell.Core\\Out-Host",
+          "  $__t3c = 1",
+          "} finally {",
+          "  if ($__t3f -and [System.IO.File]::Exists($__t3f)) { [System.IO.File]::Delete($__t3f) }",
+          "}",
+          `Microsoft.PowerShell.Utility\\Write-Host "${sentinel}$__t3c"`,
+          "Microsoft.PowerShell.Utility\\Remove-Variable -Name __t3* -ErrorAction SilentlyContinue",
+        ].join("; "),
+      ].join("\r");
     }
     case "fish":
       return `begin\r${body}\rend; printf '\\n${sentinel}%s\\n' $status`;
