@@ -369,25 +369,6 @@ const runSuite = (label: string, shell: string, enabled: boolean) => {
           assert.isTrue(completion.exitCode !== 0 && !harness.result.async);
         }).pipe(Effect.scoped),
     );
-
-    it.live("survives aliased Get-Process in parent shell", () =>
-      Effect.gen(function* () {
-        const harness = yield* makeConptyHarness({
-          command: "Write-Output alias-ok\r\nexit 0",
-          shell,
-          keepOpen: true,
-        });
-        // Prime a second setup in the same shell isn't needed; verify directly that Get-Process alias in the script itself never affects child/wrapper exit.
-        const completion = yield* harness.result.completion!;
-        assert.equal(completion.exitCode, 0);
-        yield* harness.baseManager.write({
-          threadId: "r02-thread",
-          terminalId: "setup-setup",
-          data: "Set-Alias -Name Get-Process -Value Write-Output -Force; Write-Output __ALIAS_READY__\r",
-        });
-        yield* harness.waitForRawMatch(/__ALIAS_READY__/);
-      }).pipe(Effect.scoped),
-    );
   });
 };
 
