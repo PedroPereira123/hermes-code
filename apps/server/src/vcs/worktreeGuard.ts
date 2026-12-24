@@ -107,26 +107,22 @@ export function makeWorktreeGuard(
         const raw = yield* fs
           .readFileString(pointer)
           .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
-        if (raw === null) {
-          // Only refuse when the incomplete admin entry matches this target's own basename;
-          // an in-flight or broken sibling without gitdir must not lock out the whole repo.
-          if (
-            (yield* inspect(admin)) !== null &&
-            path.relative(path.join(root, path.basename(target)), admin) === ""
-          ) {
-            return yield* refuse(cwd, target);
-          }
-          continue;
-        }
-        if (!raw || raw.includes("\0")) return yield* refuse(cwd, target);
-        const file = path.resolve(admin, raw.replace(/\r?\n$/, ""));
+        if (raw === null) continue;
+        const trimmed = raw.replace(/\r?\n$/, "");
+        if (!trimmed.trim() || trimmed.includes("\0")) continue;
+        const file = path.resolve(admin, trimmed);
         const registered = path.dirname(file);
         if (path.relative(registered, target) !== "") {
           // The leaf may no longer exist. Resolve just its parent, including Windows junctions.
           const candidate = path.join(path.dirname(target), path.basename(registered));
           if (path.relative(candidate, target) !== "") continue;
-          const left = yield* fs.realPath(path.dirname(registered));
-          if (path.relative(left, yield* fs.realPath(path.dirname(target))) !== "") continue;
+          const left = yield* fs
+            .realPath(path.dirname(registered))
+            .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+          const right = yield* fs
+            .realPath(path.dirname(target))
+            .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+          if (left === null || right === null || path.relative(left, right) !== "") continue;
         }
         if (
           path.basename(file) !== ".git" ||
