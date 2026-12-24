@@ -334,7 +334,7 @@ class SpawnWorker {
 
   fail(error: Error): void {
     if (this.closed) return;
-    this.close();
+    void this.close();
     for (const child of this.children.values()) {
       if (child.exited) {
         child.abandon();
@@ -356,16 +356,19 @@ class SpawnWorker {
     this.children.clear();
   }
 
-  close(): void {
-    if (this.closed) return;
+  close(): Promise<void> {
+    if (this.closed) return Promise.resolve();
     this.closed = true;
     this.pool.workers.delete(this);
-    void this.worker.terminate().then(() => {
-      // The thread may have died holding the lock, or between its unlock and notify, or after
-      // a notify woke it: free the lock and wake every waiter so none sleeps on a free lock.
-      Atomics.compareExchange(windowsSpawnLock, 0, this.threadId, 0);
-      Atomics.notify(windowsSpawnLock, 0);
-    });
+    return this.worker
+      .terminate()
+      .catch(() => 0)
+      .then(() => {
+        // The thread may have died holding the lock, or between its unlock and notify, or after
+        // a notify woke it: free the lock and wake every waiter so none sleeps on a free lock.
+        Atomics.compareExchange(windowsSpawnLock, 0, this.threadId, 0);
+        Atomics.notify(windowsSpawnLock, 0);
+      });
   }
 }
 
@@ -437,11 +440,11 @@ class SpawnWorkerPool {
     const idle = [...this.workers].filter(
       (candidate) => candidate.children.size === 0 && candidate.launching === 0,
     );
-    if (idle.length > MAX_IDLE_WORKERS) worker.close();
+    if (idle.length > MAX_IDLE_WORKERS) void worker.close();
   }
 
-  close(): void {
-    for (const worker of this.workers) worker.close();
+  close(): Promise<void> {
+    return Promise.all([...this.workers].map((worker) => worker.close())).then(() => undefined);
   }
 }
 
@@ -471,7 +474,7 @@ export const layer = Layer.unwrap(
     const platform = yield* HostProcess.Platform;
     const pool = yield* Effect.acquireRelease(
       Effect.sync(() => new SpawnWorkerPool(platform)),
-      (pool) => Effect.sync(() => pool.close()),
+      (pool) => Effect.promise(() => pool.close()),
     );
     return NodeChildProcessSpawner.layerWithSpawn(pool.spawn);
   }),
