@@ -43,7 +43,7 @@ import type { connectCommand, statusCommand, upCommand } from "./cli/up.ts";
 import type { updateCommand } from "./cli/update.ts";
 import type { usageCommand } from "./cli/usage.ts";
 import type { workflowCommand } from "./cli/workflow.ts";
-import { isServerRunning } from "./cli/serverStop.ts";
+import { isLauncherStopped, isServerRunning } from "./cli/serverStop.ts";
 import { hasCloudPublicConfig } from "./cloud/hasCloudPublicConfig.ts";
 import {
   extendConnectionAttemptTimeout,
@@ -471,11 +471,19 @@ export function runCli() {
       teardown: (exit, onExit) => {
         process.removeListener("SIGTERM", onSigterm);
         if (
-          terminated &&
+          (terminated || isLauncherStopped()) &&
           isServerRunning() &&
           Exit.isFailure(exit) &&
           Cause.hasInterruptsOnly(exit.cause)
         ) {
+          if (isLauncherStopped()) {
+            // Windows IPC stop does not set NodeRuntime's receivedSignal flag, so onExit(0) alone
+            // leaves the process open while ref'd handles/IPC drain; mirror SIGTERM clean exit 0.
+            if (process.connected && typeof process.disconnect === "function") {
+              process.disconnect();
+            }
+            process.exit(0);
+          }
           return onExit(0);
         }
         return Runtime.defaultTeardown(exit, onExit);

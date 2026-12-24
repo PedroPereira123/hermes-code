@@ -21,7 +21,7 @@ import {
   resolveServerConfig,
   sharedServerCommandFlags,
 } from "./config.ts";
-import { markServerRunning } from "./serverStop.ts";
+import { markLauncherStopped, markServerRunning } from "./serverStop.ts";
 
 const encodeCommand = Schema.encodeEffect(Schema.fromJsonString(Schema.String));
 
@@ -71,7 +71,10 @@ const runServerCommand = Effect.fnUntraced(function* (
       config,
       runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
     ),
-    awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
+    awaitServiceLauncherStop().pipe(
+      Effect.andThen(markLauncherStopped),
+      Effect.andThen(Effect.interrupt),
+    ),
   );
   if (config.mode !== "desktop" || config.desktopBootstrapToken === undefined) return yield* run;
   return yield* stopOnLauncherLoss(run).pipe(
