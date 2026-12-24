@@ -800,8 +800,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       }),
     );
     yield* Effect.logDebug("startup phase: complete");
-    // Defer the synchronous compile-cache flush so an immediate post-ready stop is never stalled.
-    yield* Effect.forkScoped(Effect.sleep("5 seconds").pipe(Effect.andThen(flushCompileCache)));
+    yield* flushCompileCache;
   }).pipe(
     Effect.withSpan("server.startup", {
       kind: "server",
