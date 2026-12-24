@@ -50,4 +50,7 @@ export const runServer = Layer.launch(
     // For the application's layers whose spawner requirement is not met by one of them.
     Layer.provide(ProcessLauncher.layerServer.pipe(Layer.provide(SpawnWorker.layerServer))),
   ),
+).pipe(
+  // Outside every layer, so their finalizers can still launch while they stop.
+  Effect.ensuring(Effect.promise(() => SpawnWorker.closeSharedPool())),
 );

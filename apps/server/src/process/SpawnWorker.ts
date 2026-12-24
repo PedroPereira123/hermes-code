@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- worker threads and Node streams implement the platform spawner boundary.
+// oxlint-disable effecttsgo/global-timers -- the taskkill deadline runs outside any Effect fiber, during teardown.
 import * as NodeEvents from "node:events";
-import type * as NodeChildProcess from "node:child_process";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeStream from "node:stream";
 import * as NodeWorkerThreads from "node:worker_threads";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -17,6 +18,7 @@ import { rawAsset } from "../rawAsset.ts";
 // stalls. Workers own the children, so only the worker waits.
 const MAX_WORKERS = 4;
 const MAX_IDLE_WORKERS = 1;
+const KILL_TREE_TIMEOUT_MS = 1_000;
 
 type ToWorker =
   | {
@@ -75,6 +77,54 @@ const toError = (serialized: SerializedError) =>
 
 const toBuffer = (data: Uint8Array) => Buffer.from(data.buffer, data.byteOffset, data.byteLength);
 
+const stdioOf = ({ stdio: io }: NodeChildProcess.SpawnOptions) =>
+  typeof io === "string" || io === undefined ? [io ?? "pipe", io ?? "pipe", io ?? "pipe"] : io;
+
+const killPid = (pid: number) => {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {}
+};
+
+/** Ends a process tree from this thread, for shutdown: no launcher thread and no spawn lock. */
+const killTreeDirect = (pid: number, timeoutMs = KILL_TREE_TIMEOUT_MS): Promise<void> =>
+  new Promise((resolve) => {
+    if (HostProcess.Platform.defaultValue() !== "win32") {
+      killPid(pid);
+      resolve();
+      return;
+    }
+    let timer: NodeJS.Timeout | undefined;
+    let settled = false;
+    const finish = (killed: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!killed) killPid(pid);
+      resolve();
+    };
+    try {
+      const killer = NodeChildProcess.spawn(
+        windowsSystem32Path(process.env, "taskkill.exe"),
+        ["/pid", String(pid), "/T", "/F"],
+        { stdio: "ignore", windowsHide: true },
+      );
+      killer.on("error", () => finish(false)).on("exit", (code) => finish(code === 0));
+      timer = setTimeout(() => finish(false), timeoutMs);
+      timer.unref();
+    } catch {
+      finish(false);
+    }
+  });
+
+/** What a child needs from the thread that owns it. */
+interface ChildHost {
+  readonly closed: boolean;
+  readonly pool: SpawnWorkerPool;
+  post(message: ToWorker, transfer?: ReadonlyArray<ArrayBuffer>): void;
+  syncRef(): void;
+}
+
 class WorkerChild
   extends NodeEvents.EventEmitter
   implements NodeChildProcessSpawner.SpawnedChildProcess
@@ -95,10 +145,10 @@ class WorkerChild
   readonly #finals = new Map<number, (error?: Error | null) => void>();
   readonly #paused = new Set<number>();
 
-  readonly worker: SpawnWorker;
+  readonly worker: ChildHost;
   readonly id: number;
 
-  constructor(worker: SpawnWorker, id: number, stdio: ReadonlyArray<unknown>) {
+  constructor(worker: ChildHost, id: number, stdio: ReadonlyArray<unknown>) {
     super();
     this.worker = worker;
     this.id = id;
@@ -204,6 +254,14 @@ class WorkerChild
     this.emit("exit", code, signal);
   }
 
+  /** Ends this child's tree during shutdown and reports it as killed. */
+  async terminate(): Promise<void> {
+    if (this.pid !== undefined) await killTreeDirect(this.pid);
+    this.killed = true;
+    this.exit(null, "SIGKILL");
+    this.abandon();
+  }
+
   /** The worker is gone: end output so readers finish, and let the exit report the kill. */
   abandon(): void {
     // Not destroy(error): Effect leaves an unread stderr's pipe without an error listener.
@@ -214,7 +272,7 @@ class WorkerChild
   }
 }
 
-class SpawnWorker {
+class SpawnWorker implements ChildHost {
   readonly worker: NodeWorkerThreads.Worker;
   readonly children = new Map<number, WorkerChild>();
   readonly pool: SpawnWorkerPool;
@@ -247,9 +305,7 @@ class SpawnWorker {
     args: ReadonlyArray<string>,
     options: NodeChildProcess.SpawnOptions,
   ): WorkerChild {
-    const io = options.stdio;
-    const stdio =
-      typeof io === "string" || io === undefined ? [io ?? "pipe", io ?? "pipe", io ?? "pipe"] : io;
+    const stdio = stdioOf(options);
     const child = new WorkerChild(this, id, stdio);
     // An AbortSignal cannot cross to the worker, so this thread kills on abort as Node would.
     const { signal, ...rest } = options;
@@ -292,6 +348,8 @@ class SpawnWorker {
         child.spawned = true;
         child.pid = message.pid;
         child.emit("spawn");
+        // Launched while the pool was closing: nothing else will end it.
+        if (this.pool.isClosed) void child.terminate();
         break;
       case "error":
         if (!child.spawned) {
@@ -376,9 +434,15 @@ class SpawnWorkerPool {
   readonly workers = new Set<SpawnWorker>();
   readonly platform: NodeJS.Platform;
   #nextId = 0;
+  #closed = false;
+  #closing: Promise<void> | undefined;
 
   constructor(platform: NodeJS.Platform) {
     this.platform = platform;
+  }
+
+  get isClosed(): boolean {
+    return this.#closed;
   }
 
   readonly spawn = (
@@ -386,6 +450,7 @@ class SpawnWorkerPool {
     args: ReadonlyArray<string>,
     options: NodeChildProcess.SpawnOptions,
   ) => {
+    if (this.#closed) return this.#refuse(options);
     const workers = [...this.workers];
     // A worker inside CreateProcess cannot start another launch until it returns.
     const worker =
@@ -398,14 +463,33 @@ class SpawnWorkerPool {
     return worker.spawn(++this.#nextId, command, args, options);
   };
 
+  /** A launch after close starts no thread or process; it fails as an aborted one would. */
+  #refuse(options: NodeChildProcess.SpawnOptions): WorkerChild {
+    const host: ChildHost = { closed: true, pool: this, post: () => {}, syncRef: () => {} };
+    const child = new WorkerChild(host, ++this.#nextId, stdioOf(options));
+    child.exited = true;
+    child.killed = true;
+    child.stdin?.on("error", () => {});
+    child.abandon();
+    // A caller that only reads the streams must not turn the refusal into an uncaught error.
+    child.on("error", () => {});
+    queueMicrotask(() => {
+      child.emit(
+        "error",
+        Object.assign(new Error("SpawnWorkerPool is closed."), { code: "ECANCELED" }),
+      );
+      child.emit("close", null, null);
+    });
+    return child;
+  }
+
   killTree(pid: number, done: () => void): void {
-    const killPid = () => {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {}
-    };
+    if (this.#closed) {
+      void killTreeDirect(pid).then(done);
+      return;
+    }
     if (this.platform !== "win32") {
-      killPid();
+      killPid(pid);
       done();
       return;
     }
@@ -413,10 +497,13 @@ class SpawnWorkerPool {
     const finish = (killed: boolean) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       // As Effect's own kill does when taskkill fails, end at least the direct child.
-      if (!killed) killPid();
+      if (!killed) killPid(pid);
       done();
     };
+    const timer = setTimeout(() => finish(false), KILL_TREE_TIMEOUT_MS);
+    timer.unref();
     this.spawn(
       windowsSystem32Path(process.env, "taskkill.exe"),
       ["/pid", String(pid), "/T", "/F"],
@@ -444,7 +531,24 @@ class SpawnWorkerPool {
   }
 
   close(): Promise<void> {
-    return Promise.all([...this.workers].map((worker) => worker.close())).then(() => undefined);
+    return (this.#closing ??= this.#close());
+  }
+
+  async #close(): Promise<void> {
+    this.#closed = true;
+    // Children end first: a thread ending an unread stdin pipe blocks in FlushFileBuffers on
+    // Windows until the reader is gone, which holds up its termination and the process's exit.
+    // An unreferenced child without pipes, such as an opened editor, cannot block and keeps running.
+    const live = [...this.workers]
+      .flatMap((worker) => [...worker.children.values()])
+      .filter(
+        (child) =>
+          !child.exited &&
+          child.pid !== undefined &&
+          (child.referenced || child.stdio.some(Boolean)),
+      );
+    await Promise.all(live.map((child) => child.terminate()));
+    await Promise.all([...this.workers].map((worker) => worker.close()));
   }
 }
 
@@ -467,6 +571,15 @@ export const spawnPiped = (
     readonly stdout: NodeStream.Readable;
     readonly stderr: NodeStream.Readable;
   };
+};
+
+/** Ends the direct launches' children at shutdown; later `spawnPiped` calls fail. */
+export const closeSharedPool = (): Promise<void> =>
+  (sharedPool ??= new SpawnWorkerPool("win32")).close();
+
+export const resetSharedPoolForTest = async (): Promise<void> => {
+  await sharedPool?.close();
+  sharedPool = undefined;
 };
 
 export const layer = Layer.unwrap(

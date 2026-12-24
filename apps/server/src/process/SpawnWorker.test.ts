@@ -1,6 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/process-env-in-effect -- fixtures need real temp paths and the live environment.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -20,6 +22,17 @@ const text = <E>(stream: Stream.Stream<Uint8Array, E>) =>
   stream.pipe(Stream.decodeText(), Stream.mkString);
 const node = (script: string, args: ReadonlyArray<string> = [], options = {}) =>
   ChildProcess.make(process.execPath, ["-e", script, ...args], options);
+const notWindows = HostProcess.Platform.defaultValue() !== "win32";
+const isAlive = (pid: number) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+const end = (pid: number | undefined) => {
+  if (pid !== undefined && isAlive(pid)) process.kill(pid, "SIGKILL");
+};
 
 describe("SpawnWorker", () => {
   it.live("preserves stdin, large output, env, cwd, literal args and additional descriptors", () =>
@@ -203,5 +216,98 @@ describe("SpawnWorker", () => {
         expect(survived).toBe(false);
       }
     }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  // A CLI that has not read its stdin blocks its launcher thread in FlushFileBuffers once the pipe ends.
+  it.live.skipIf(notWindows)(
+    "closing the shared pool ends an unread-stdin CLI, its tree and later launches",
+    () =>
+      Effect.promise(async () => {
+        const cli = SpawnWorker.spawnPiped(
+          process.execPath,
+          [
+            "-e",
+            "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1e3)'],{detached:true,stdio:'ignore'});process.stdout.write(String(c.pid));setTimeout(()=>{},8000)",
+          ],
+          {},
+        );
+        let grandchild: number | undefined;
+        try {
+          grandchild = await new Promise<number>((resolve) =>
+            cli.stdout.once("data", (pid) => resolve(Number(String(pid)))),
+          );
+          cli.stdin.write("unread");
+          cli.stdin.end();
+          // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- the pipe's blocked flush reports no event.
+          await NodeTimersPromises.setTimeout(250);
+          // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- the close latency of real processes is the subject.
+          const started = performance.now();
+          await SpawnWorker.closeSharedPool();
+          // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- as above.
+          expect(performance.now() - started).toBeLessThan(1_500);
+          expect(isAlive(cli.pid!)).toBe(false);
+          expect(isAlive(grandchild)).toBe(false);
+          const late = SpawnWorker.spawnPiped(process.execPath, ["-e", ""], {});
+          late.stderr.resume();
+          const events: Array<unknown> = [];
+          late.on("error", (error: NodeJS.ErrnoException) => events.push(error.code));
+          await new Promise<void>((resolve) =>
+            late.once("close", (code, signal) => {
+              events.push([code, signal]);
+              resolve();
+            }),
+          );
+          expect(events).toEqual(["ECANCELED", [null, null]]);
+          expect(late.pid).toBeUndefined();
+        } finally {
+          end(cli.pid);
+          end(grandchild);
+          await SpawnWorker.resetSharedPoolForTest();
+        }
+      }),
+  );
+
+  it.live.skipIf(notWindows)(
+    "a process exits promptly after closing the shared pool over an unread-stdin CLI",
+    () =>
+      Effect.promise(async () => {
+        // CommonJS: under --input-type=module the pool's eval workers would load as ES modules.
+        const script = `
+          (async () => {
+          const SpawnWorker = await import(${JSON.stringify(new URL("./SpawnWorker.ts", import.meta.url).href)});
+          const started = Date.now();
+          const cli = SpawnWorker.spawnPiped(process.execPath, ["-e", "process.stdout.write('ready');setTimeout(()=>{},8000)"], {});
+          cli.stdout.once("data", () => {
+            cli.stdin.write("unread");
+            cli.stdin.end();
+            setTimeout(async () => {
+              await SpawnWorker.closeSharedPool();
+              process.stdout.write(JSON.stringify({ pid: cli.pid, started, exiting: Date.now() }));
+              process.exit(0);
+            }, 250);
+          });
+          })();
+        `;
+        const child = NodeChildProcess.spawn(process.execPath, ["-e", script], {
+          stdio: ["ignore", "pipe", "inherit"],
+          windowsHide: true,
+        });
+        let output = "";
+        child.stdout.on("data", (chunk) => (output += String(chunk)));
+        const [code, closed] = await new Promise<[number | null, number]>((resolve) =>
+          // oxlint-disable-next-line t3code/no-wall-clock-in-tests, effecttsgo/global-date -- compared with the child process's own clock.
+          child.once("close", (exitCode) => resolve([exitCode, Date.now()])),
+        );
+        const report = JSON.parse(output) as { pid: number; started: number; exiting: number };
+        try {
+          expect(code).toBe(0);
+          const timing = { exitToClose: closed - report.exiting, total: closed - report.started };
+          expect(timing.exitToClose, JSON.stringify(timing)).toBeLessThan(500);
+          expect(timing.total, JSON.stringify(timing)).toBeLessThan(2_000);
+          expect(isAlive(report.pid)).toBe(false);
+        } finally {
+          end(report.pid);
+        }
+      }),
   );
 });
