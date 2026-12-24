@@ -4048,3 +4048,317 @@ describe("settled worktree rechecks", () => {
       ),
   );
 });
+
+describe("R01 offline worktree leftover preservation", () => {
+  it.live(
+    "R01 preserves staged offline worktree metadata across storage cleanup leftover sweeps",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const fixture = yield* cleanupFixture();
+          const { service, fs, repo, worktree, config, command, setThreads, setDeletedThreads } =
+            fixture;
+          const path = yield* Path.Path;
+          const away = `${worktree}-away`;
+          yield* Effect.addFinalizer(() =>
+            Effect.gen(function* () {
+              if ((yield* fs.exists(away)) && !(yield* fs.exists(worktree))) {
+                yield* fs.rename(away, worktree);
+              }
+            }).pipe(Effect.ignore),
+          );
+
+          yield* fs.writeFileString(`${worktree}/staged.txt`, "staged-content\n");
+          yield* command(worktree, ["add", "staged.txt"]);
+          const adminDir = (yield* command(worktree, [
+            "rev-parse",
+            "--absolute-git-dir",
+          ])).stdout.trim();
+          const indexBefore = yield* fs
+            .readFileString(path.join(adminDir, "index"))
+            .pipe(Effect.orElseSucceed(() => ""));
+          expect(indexBefore.length).toBeGreaterThan(0);
+
+          setThreads([]);
+          setDeletedThreads([
+            shell({ branch: "feature", worktreePath: worktree, deletedAt: at(-DAY_MS) }),
+          ]);
+
+          let moved = false;
+          fixture.setTaskFolders({
+            find: (target) =>
+              path.relative(target, worktree) === ""
+                ? Effect.succeed({
+                    root: worktree,
+                    projectId: ProjectId.make("project-1"),
+                    projectRoot: repo,
+                    anchor: repo,
+                    projectPath: worktree,
+                    projectIsWorktree: true,
+                    repositories: [],
+                  })
+                : Effect.succeed(null),
+            remove: (input) =>
+              Effect.gen(function* () {
+                if (!moved) {
+                  moved = true;
+                  yield* input.inspect!({ repositoryPath: repo, worktreePath: worktree }, "remove");
+                  yield* fs.rename(worktree, away);
+                }
+                return { removed: [], kept: [{ path: worktree, reason: "offline" }] };
+              }).pipe(Effect.orDie),
+          });
+
+          // Sweep 1: TOCTOU rename occurs after inspect records adminDir and before noteLeftover.
+          yield* service.runNow;
+          expect(moved).toBe(true);
+          // Sweep 2: retryLeftovers runs while worktree leaf is absent and index is staged.
+          yield* service.runNow;
+
+          expect(yield* fs.exists(adminDir)).toBe(true);
+          expect(yield* fs.exists(path.join(adminDir, "index"))).toBe(true);
+          expect(yield* fs.exists(path.join(adminDir, "HEAD"))).toBe(true);
+          expect(yield* fs.exists(path.join(adminDir, "gitdir"))).toBe(true);
+
+          yield* fs.rename(away, worktree);
+          const status = (yield* command(worktree, ["status", "--short"])).stdout.trim();
+          expect(status).toContain("A  staged.txt");
+          expect(
+            yield* fs.exists(path.join(config.stateDir, "storage-cleanup-leftovers.json")),
+          ).toBe(false);
+        }),
+      ),
+  );
+
+  it.live(
+    "R01 keeps leftover adminDir while parent directory is offline and drops stale record on reconnect",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const fixture = yield* cleanupFixture();
+          const { service, fs, repo, config, command, setThreads } = fixture;
+          const path = yield* Path.Path;
+          const parent = yield* fs.makeTempDirectoryScoped({ prefix: "r01-parent-" });
+          const offlineParent = `${parent}-offline`;
+          const wt = path.join(parent, "wt");
+          const wtOffline = path.join(offlineParent, "wt");
+          yield* Effect.addFinalizer(() =>
+            Effect.gen(function* () {
+              if ((yield* fs.exists(offlineParent)) && !(yield* fs.exists(parent))) {
+                yield* fs.rename(offlineParent, parent);
+              }
+            }).pipe(Effect.ignore),
+          );
+
+          yield* command(repo, ["worktree", "add", "-b", "offline-clean", wt]);
+          const adminDir = (yield* command(wt, ["rev-parse", "--absolute-git-dir"])).stdout.trim();
+
+          const leftoversPath = path.join(config.stateDir, "storage-cleanup-leftovers.json");
+          yield* fs.makeDirectory(config.stateDir, { recursive: true });
+          yield* fs.writeFileString(
+            leftoversPath,
+            `${JSON.stringify(
+              [
+                {
+                  adminDir,
+                  entry: {
+                    kind: "worktree",
+                    outcome: "kept",
+                    reason: "offline",
+                    path: wt,
+                    projectPath: repo,
+                    threadId: null,
+                    threadTitle: null,
+                    bytes: null,
+                    files: null,
+                  },
+                },
+              ],
+              null,
+              2,
+            )}\n`,
+          );
+
+          setThreads([]);
+          yield* fs.rename(parent, offlineParent);
+          expect(yield* fs.exists(wt)).toBe(false);
+          expect(yield* fs.exists(wtOffline)).toBe(true);
+
+          // Sweep while parent is offline (state === "inaccessible"): adminDir must stay untouched.
+          yield* service.runNow;
+          expect(yield* fs.exists(adminDir)).toBe(true);
+          expect(yield* fs.exists(path.join(adminDir, "index"))).toBe(true);
+          expect(yield* fs.exists(path.join(adminDir, "HEAD"))).toBe(true);
+          expect(yield* fs.exists(path.join(adminDir, "gitdir"))).toBe(true);
+          expect(yield* fs.exists(leftoversPath)).toBe(true);
+
+          // Reconnect parent (state === "present"): stale leftover record is dropped, adminDir intact.
+          yield* fs.rename(offlineParent, parent);
+          yield* service.runNow;
+          expect(yield* fs.exists(adminDir)).toBe(true);
+          expect(yield* fs.exists(path.join(adminDir, "gitdir"))).toBe(true);
+          expect(yield* fs.exists(leftoversPath)).toBe(false);
+        }),
+      ),
+  );
+
+  it.live(
+    "R01 refuses to delete a pre-seeded leftover adminDir when missing checkout has a staged index",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const fixture = yield* cleanupFixture();
+          const { service, fs, repo, worktree, config, command, setThreads } = fixture;
+          const path = yield* Path.Path;
+          const away = `${worktree}-away`;
+          yield* Effect.addFinalizer(() =>
+            Effect.gen(function* () {
+              if ((yield* fs.exists(away)) && !(yield* fs.exists(worktree))) {
+                yield* fs.rename(away, worktree);
+              }
+            }).pipe(Effect.ignore),
+          );
+
+          yield* fs.writeFileString(`${worktree}/staged-seeded.txt`, "keep-me\n");
+          yield* command(worktree, ["add", "staged-seeded.txt"]);
+          const adminDir = (yield* command(worktree, [
+            "rev-parse",
+            "--absolute-git-dir",
+          ])).stdout.trim();
+
+          const leftoversPath = path.join(config.stateDir, "storage-cleanup-leftovers.json");
+          yield* fs.makeDirectory(config.stateDir, { recursive: true });
+          yield* fs.writeFileString(
+            leftoversPath,
+            `${JSON.stringify(
+              [
+                {
+                  adminDir,
+                  repository: repo,
+                  entry: {
+                    kind: "worktree",
+                    outcome: "kept",
+                    reason: "offline",
+                    path: worktree,
+                    projectPath: repo,
+                    threadId: null,
+                    threadTitle: null,
+                    bytes: null,
+                    files: null,
+                  },
+                },
+              ],
+              null,
+              2,
+            )}\n`,
+          );
+
+          setThreads([]);
+          yield* fs.rename(worktree, away);
+          yield* service.runNow;
+
+          expect(yield* fs.exists(adminDir)).toBe(true);
+          expect(yield* fs.exists(path.join(adminDir, "index"))).toBe(true);
+          expect(yield* fs.exists(path.join(adminDir, "HEAD"))).toBe(true);
+          expect(yield* fs.exists(path.join(adminDir, "gitdir"))).toBe(true);
+          expect(yield* fs.exists(leftoversPath)).toBe(true);
+
+          yield* fs.rename(away, worktree);
+          const status = (yield* command(worktree, ["status", "--short"])).stdout.trim();
+          expect(status).toContain("A  staged-seeded.txt");
+        }),
+      ),
+  );
+
+  it.live(
+    "R01 cleans up a genuinely absent clean worktree via Git and removes non-Git debris leftovers",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const fixture = yield* cleanupFixture();
+          const { service, fs, repo, config, command, setThreads } = fixture;
+          const path = yield* Path.Path;
+          const parent = yield* fs.makeTempDirectoryScoped({ prefix: "r01-clean-" });
+          const wt = path.join(parent, "gone-clean");
+          yield* command(repo, ["worktree", "add", "-b", "gone-clean", wt]);
+          const adminDir = (yield* command(wt, ["rev-parse", "--absolute-git-dir"])).stdout.trim();
+          // Delete checkout folder directly while parent stays reachable -> absent-confirmed.
+          yield* fs.remove(wt, { recursive: true });
+
+          const leftoversPath = path.join(config.stateDir, "storage-cleanup-leftovers.json");
+          yield* fs.makeDirectory(config.stateDir, { recursive: true });
+          yield* fs.writeFileString(
+            leftoversPath,
+            `${JSON.stringify(
+              [
+                {
+                  adminDir,
+                  repository: repo,
+                  entry: {
+                    kind: "worktree",
+                    outcome: "kept",
+                    reason: "earlier removal left metadata",
+                    path: wt,
+                    projectPath: repo,
+                    threadId: null,
+                    threadTitle: null,
+                    bytes: null,
+                    files: null,
+                  },
+                },
+              ],
+              null,
+              2,
+            )}\n`,
+          );
+
+          setThreads([]);
+          const reportA = yield* service.runNow;
+          expect(reportA.entries).toEqual(
+            expect.arrayContaining([expect.objectContaining({ path: wt, outcome: "removed" })]),
+          );
+          expect(yield* fs.exists(adminDir)).toBe(false);
+          expect(yield* fs.exists(leftoversPath)).toBe(false);
+
+          // Part B: non-Git debris left behind after Git already removed metadata files.
+          const debrisAdmin = path.join(repo, ".git", "worktrees", "debris-only");
+          yield* fs.makeDirectory(path.join(debrisAdmin, "scratch"), { recursive: true });
+          yield* fs.writeFileString(path.join(debrisAdmin, "scratch", "f"), "leftover\n");
+          const absentDebrisTarget = path.join(parent, "debris-gone");
+          yield* fs.writeFileString(
+            leftoversPath,
+            `${JSON.stringify(
+              [
+                {
+                  adminDir: debrisAdmin,
+                  repository: repo,
+                  entry: {
+                    kind: "worktree",
+                    outcome: "kept",
+                    reason: "earlier removal left debris",
+                    path: absentDebrisTarget,
+                    projectPath: repo,
+                    threadId: null,
+                    threadTitle: null,
+                    bytes: null,
+                    files: null,
+                  },
+                },
+              ],
+              null,
+              2,
+            )}\n`,
+          );
+
+          const reportB = yield* service.runNow;
+          expect(reportB.entries).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ path: absentDebrisTarget, outcome: "removed" }),
+            ]),
+          );
+          expect(yield* fs.exists(debrisAdmin)).toBe(false);
+          expect(yield* fs.exists(leftoversPath)).toBe(false);
+        }),
+      ),
+  );
+});
