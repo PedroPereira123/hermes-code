@@ -1,10 +1,11 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/process-env-in-effect -- fixtures need real temp paths and the live environment.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -309,5 +310,99 @@ describe("SpawnWorker", () => {
           end(report.pid);
         }
       }),
+  );
+
+  it.live.skipIf(notWindows)(
+    "closing the shared pool ends a child that is still launching, without an orphan",
+    () =>
+      Effect.promise(async () => {
+        const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-launching-"));
+        const marker = NodePath.join(directory, "pid");
+        // A booted launcher thread creates the process as soon as the message arrives.
+        const warm = SpawnWorker.spawnPiped(process.execPath, ["-e", ""], {});
+        warm.stdout.resume();
+        warm.stderr.resume();
+        await new Promise((resolve) => warm.once("close", resolve));
+        const cli = SpawnWorker.spawnPiped(
+          process.execPath,
+          [
+            "-e",
+            "require('node:fs').writeFileSync(process.argv[1],String(process.pid));setTimeout(()=>{},8000)",
+            marker,
+          ],
+          {},
+        );
+        const written = () =>
+          NodeFS.existsSync(marker) ? Number(NodeFS.readFileSync(marker, "utf8")) : undefined;
+        try {
+          let exited = false;
+          cli.once("exit", () => (exited = true));
+          cli.stdin.write("unread");
+          cli.stdin.end();
+          expect(cli.pid).toBeUndefined();
+          // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- the close latency of real processes is the subject.
+          const started = performance.now();
+          await SpawnWorker.closeSharedPool();
+          // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- as above.
+          const elapsed = performance.now() - started;
+          // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- an orphan needs time to report its pid.
+          await NodeTimersPromises.setTimeout(750);
+          const pid = cli.pid ?? written();
+          const orphan = pid !== undefined && isAlive(pid);
+          expect({ fast: elapsed < 2_000, exited, orphan }).toEqual({
+            fast: true,
+            exited: true,
+            orphan: false,
+          });
+        } finally {
+          end(cli.pid);
+          end(written());
+          await SpawnWorker.resetSharedPoolForTest();
+          NodeFS.rmSync(directory, { recursive: true, force: true, maxRetries: 5 });
+        }
+      }),
+  );
+
+  it.live("closing a pool leaves an unref'ed child without pipes running", () => {
+    let pid: number | undefined;
+    return Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const child = yield* spawner.spawn(
+        node("setTimeout(()=>{},8000)", [], {
+          detached: true,
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+        }),
+      );
+      pid = child.pid;
+      yield* Effect.asVoid(child.unref);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(layer),
+      // The layer is released by now, so its pool has closed.
+      Effect.andThen(Effect.sync(() => expect(isAlive(pid!)).toBe(true))),
+      Effect.ensuring(Effect.sync(() => end(pid))),
+    );
+  });
+
+  it.live.skipIf(notWindows)("a tree kill that misses its deadline ends the process itself", () =>
+    Effect.promise(async () => {
+      const target = NodeChildProcess.spawn(process.execPath, ["-e", "setTimeout(()=>{},8000)"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      const exited = new Promise((resolve) => target.once("exit", resolve));
+      const kill = vi.spyOn(process, "kill");
+      try {
+        await SpawnWorker.killTreeDirectForTest(target.pid!, 1);
+        expect(kill).toHaveBeenCalledWith(target.pid, "SIGKILL");
+        await exited;
+        expect(isAlive(target.pid!)).toBe(false);
+      } finally {
+        kill.mockRestore();
+        end(target.pid);
+      }
+    }),
   );
 });

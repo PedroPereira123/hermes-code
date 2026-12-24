@@ -14,6 +14,7 @@ const locked = (launch) => {
   }
 };
 const children = new Map();
+let shuttingDown = false;
 const post = (message, transfer) => parentPort.postMessage(message, transfer);
 const serialize = (error) => {
   const out = { message: String(error && error.message) };
@@ -24,7 +25,24 @@ const serialize = (error) => {
 };
 parentPort.on("message", (request) => {
   const { id } = request;
+  if (request.type === "shutdown") {
+    shuttingDown = true;
+    const preserved = new Set(request.preserveIds);
+    for (const [childId, child] of children) {
+      if (preserved.has(childId)) continue;
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+      child.stdio?.forEach((stream) => stream?.destroy());
+    }
+    return;
+  }
   if (request.type === "spawn") {
+    if (shuttingDown) {
+      const error = { message: "SpawnWorker is shutting down.", code: "ECANCELED" };
+      post({ type: "error", id, error });
+      return;
+    }
     let child;
     try {
       child = locked(() => spawn(request.command, request.args, request.options));

@@ -3,6 +3,7 @@
 import * as NodeEvents from "node:events";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeStream from "node:stream";
+import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeWorkerThreads from "node:worker_threads";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChildProcessSpawner";
@@ -18,7 +19,11 @@ import { rawAsset } from "../rawAsset.ts";
 // stalls. Workers own the children, so only the worker waits.
 const MAX_WORKERS = 4;
 const MAX_IDLE_WORKERS = 1;
-const KILL_TREE_TIMEOUT_MS = 1_000;
+const SHUTDOWN_KILL_TREE_TIMEOUT_MS = 1_000;
+// A loaded machine can take seconds to run taskkill; only shutdown needs the short deadline.
+const NORMAL_KILL_TREE_TIMEOUT_MS = 5_000;
+// How long close() waits for launches still inside CreateProcess to report their process.
+const LAUNCH_SETTLE_TIMEOUT_MS = 500;
 
 type ToWorker =
   | {
@@ -32,7 +37,8 @@ type ToWorker =
   | { readonly type: "end"; readonly id: number; readonly fd: number }
   | { readonly type: "flow"; readonly id: number; readonly fd: number; readonly paused: boolean }
   | { readonly type: "destroy"; readonly id: number; readonly fd: number }
-  | { readonly type: "kill"; readonly id: number; readonly signal: NodeJS.Signals | number };
+  | { readonly type: "kill"; readonly id: number; readonly signal: NodeJS.Signals | number }
+  | { readonly type: "shutdown"; readonly preserveIds: ReadonlyArray<number> };
 
 interface SerializedError {
   readonly message: string;
@@ -87,7 +93,7 @@ const killPid = (pid: number) => {
 };
 
 /** Ends a process tree from this thread, for shutdown: no launcher thread and no spawn lock. */
-const killTreeDirect = (pid: number, timeoutMs = KILL_TREE_TIMEOUT_MS): Promise<void> =>
+const killTreeDirect = (pid: number, timeoutMs = SHUTDOWN_KILL_TREE_TIMEOUT_MS): Promise<void> =>
   new Promise((resolve) => {
     if (HostProcess.Platform.defaultValue() !== "win32") {
       killPid(pid);
@@ -116,6 +122,8 @@ const killTreeDirect = (pid: number, timeoutMs = KILL_TREE_TIMEOUT_MS): Promise<
       finish(false);
     }
   });
+
+export const killTreeDirectForTest = killTreeDirect;
 
 /** What a child needs from the thread that owns it. */
 interface ChildHost {
@@ -349,7 +357,7 @@ class SpawnWorker implements ChildHost {
         child.pid = message.pid;
         child.emit("spawn");
         // Launched while the pool was closing: nothing else will end it.
-        if (this.pool.isClosed) void child.terminate();
+        if (this.pool.isClosed) this.pool.terminateLate(child);
         break;
       case "error":
         if (!child.spawned) {
@@ -436,6 +444,7 @@ class SpawnWorkerPool {
   #nextId = 0;
   #closed = false;
   #closing: Promise<void> | undefined;
+  readonly #pendingTerminates = new Set<Promise<void>>();
 
   constructor(platform: NodeJS.Platform) {
     this.platform = platform;
@@ -502,7 +511,7 @@ class SpawnWorkerPool {
       if (!killed) killPid(pid);
       done();
     };
-    const timer = setTimeout(() => finish(false), KILL_TREE_TIMEOUT_MS);
+    const timer = setTimeout(() => finish(false), NORMAL_KILL_TREE_TIMEOUT_MS);
     timer.unref();
     this.spawn(
       windowsSystem32Path(process.env, "taskkill.exe"),
@@ -530,24 +539,41 @@ class SpawnWorkerPool {
     if (idle.length > MAX_IDLE_WORKERS) void worker.close();
   }
 
+  /** Ends a child whose launch was only answered once the pool was closing. */
+  terminateLate(child: WorkerChild): void {
+    const pending: Promise<void> = child
+      .terminate()
+      .finally(() => this.#pendingTerminates.delete(pending));
+    this.#pendingTerminates.add(pending);
+  }
+
   close(): Promise<void> {
     return (this.#closing ??= this.#close());
   }
 
   async #close(): Promise<void> {
     this.#closed = true;
+    // An unreferenced child without pipes, such as an opened editor, cannot block and keeps running.
+    const preserved = (child: WorkerChild) => !child.referenced && !child.stdio.some(Boolean);
+    // A launch still in flight has no pid here, so only its worker can end it. A child with a pid
+    // is left to the tree kill below: ending it first would orphan its grandchildren.
+    for (const worker of this.workers) {
+      const children = [...worker.children.values()];
+      const preserveIds = children
+        .filter((child) => child.pid !== undefined || preserved(child))
+        .map((child) => child.id);
+      if (worker.launching > 0 || preserveIds.length < children.length)
+        worker.post({ type: "shutdown", preserveIds });
+    }
+    const deadline = performance.now() + LAUNCH_SETTLE_TIMEOUT_MS;
+    while ([...this.workers].some((w) => w.launching > 0) && performance.now() < deadline)
+      await NodeTimersPromises.setTimeout(10);
     // Children end first: a thread ending an unread stdin pipe blocks in FlushFileBuffers on
     // Windows until the reader is gone, which holds up its termination and the process's exit.
-    // An unreferenced child without pipes, such as an opened editor, cannot block and keeps running.
     const live = [...this.workers]
       .flatMap((worker) => [...worker.children.values()])
-      .filter(
-        (child) =>
-          !child.exited &&
-          child.pid !== undefined &&
-          (child.referenced || child.stdio.some(Boolean)),
-      );
-    await Promise.all(live.map((child) => child.terminate()));
+      .filter((child) => !child.exited && child.pid !== undefined && !preserved(child));
+    await Promise.all([...live.map((child) => child.terminate()), ...this.#pendingTerminates]);
     await Promise.all([...this.workers].map((worker) => worker.close()));
   }
 }
