@@ -1293,6 +1293,11 @@ it.live("removes a task folder's clean worktrees and keeps the one with uncommit
         "rev-parse",
         "--absolute-git-dir",
       ])).stdout.trim();
+      const metadata = yield* Effect.forEach(["gitdir", "HEAD", "commondir", "index"], (name) =>
+        fs
+          .readFile(`${adminDir}/${name}`)
+          .pipe(Effect.map((bytes) => ({ file: `${adminDir}/${name}`, bytes }))),
+      );
       const stuck = `${adminDir}/scratch`;
       yield* fs.makeDirectory(stuck);
       yield* fs.writeFileString(`${stuck}/f`, "x\n");
@@ -1306,20 +1311,41 @@ it.live("removes a task folder's clean worktrees and keeps the one with uncommit
         ),
       );
       expect(yield* fs.exists(`${root}/dist/api`)).toBe(false);
-      // The checkout is gone, so the folder goes and only the record keeps the metadata in view.
-      expect(
-        (yield* service.runNow).entries.filter((entry) => entry.path?.startsWith(root)),
-      ).toEqual(
-        [
-          { path: `${root}/dist/api`, outcome: "failed" },
-          { path: root, outcome: "removed" },
-        ].map((entry) => expect.objectContaining(entry)),
+      // Git stops at the first file it cannot delete, in directory order, so how much of the
+      // registration survives varies by filesystem. Put it back to pin the case under test.
+      yield* Effect.forEach(metadata, ({ file, bytes }) => fs.writeFile(file, bytes));
+
+      // A later sweep never releases that registration on its own.
+      const third = (yield* service.runNow).entries.filter((entry) => entry.path?.startsWith(root));
+      expect(third.map((entry) => entry.outcome)).toEqual(third.map(() => "kept"));
+      expect(third).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ path: checkout, reason: expect.stringMatching(/confirm/i) }),
+          expect.objectContaining({ path: root, reason: "Holds a repository that was kept" }),
+        ]),
+      );
+      for (const { file, bytes } of metadata) expect(yield* fs.readFile(file)).toEqual(bytes);
+
+      // Only the person's confirmation releases it, and then the folder goes.
+      yield* fs.chmod(stuck, 0o755);
+      yield* fs.remove(stuck, { recursive: true });
+      const preview = yield* taskFolders.unregisterMissingWorktree({
+        cwd: api.path,
+        path: checkout,
+      });
+      if (preview.status !== "confirmation_required") {
+        return expect.unreachable(`expected confirmation_required, got ${preview.status}`);
+      }
+      const released = yield* taskFolders.unregisterMissingWorktree({
+        cwd: api.path,
+        path: checkout,
+        confirmation: { path: preview.confirmation.path, token: preview.confirmation.token },
+      });
+      expect(released.status).toBe("unregistered");
+      expect((yield* service.runNow).entries).toEqual(
+        expect.arrayContaining([expect.objectContaining({ path: root, outcome: "removed" })]),
       );
       expect(yield* fs.exists(root)).toBe(false);
-      yield* fs.chmod(stuck, 0o755);
-      expect((yield* service.runNow).entries).toEqual([
-        expect.objectContaining({ path: `${root}/dist/api`, outcome: "removed" }),
-      ]);
       expect(yield* fs.exists(adminDir)).toBe(false);
       expect(yield* fs.readFileString(`${api.path}/tracked.txt`)).toBe("original\n");
     }),
