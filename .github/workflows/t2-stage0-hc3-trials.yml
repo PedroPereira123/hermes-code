@@ -1,0 +1,371 @@
+# Disposable Stage 0 persistence trials (ADR-HC-003, HC3-E1..E10).
+# Authorized by Pedro — Ordem Executiva T2 (2026-12-25), D2a/D2b.
+# Never merged; no secrets, no releases, no tags, standard free runners only.
+name: T2 Stage 0 - HC3 Trials
+
+on:
+  push:
+    branches:
+      - t2-stage0/hc3-trials
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: t2-stage0-hc3-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hc3-matrix:
+    name: HC3 Part A + Part B (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout stage0 branch
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          path: stage0
+          persist-credentials: false
+          sparse-checkout: |
+            /scripts/t1-gov/hc3-trials-harness.mjs
+            /scripts/t2-stage0/part-b/**
+            /.github/workflows/t2-stage0-hc3-trials.yml
+          sparse-checkout-cone-mode: false
+
+      - name: Checkout pinned T1 baseline (b7bcf3bfe4)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          path: target
+          ref: b7bcf3bfe49a65ffe81bc584407fe367c1a036b2
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+ and Node toolchain
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: target/package.json
+          cache: false
+          run-install: false
+
+      - name: Verify authorization provenance, pinned SHA, and harness integrity
+        run: |
+          set -euo pipefail
+          native() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+          mkdir -p "$RUNNER_TEMP/hc3-logs" "$RUNNER_TEMP/hc3-part-b" "$RUNNER_TEMP/hc3-portable"
+          {
+            echo "Authorization: Ordem Executiva T2 (2026-12-25) - D2a (HC3-E1..E10) e D2b (github/t2-stage0/hc3-trials)"
+            echo "OS: ${{ matrix.os }} / $(uname -srm)"
+            echo "Node: $(node --version)"
+            echo "Stage0 SHA: $(git -C stage0 rev-parse HEAD)"
+            TARGET_SHA="$(git -C target rev-parse HEAD)"
+            echo "Target SHA: $TARGET_SHA"
+            test "$TARGET_SHA" = "b7bcf3bfe49a65ffe81bc584407fe367c1a036b2"
+            test -z "$(git -C target status --porcelain)"
+            HARNESS_SHA="$(node -e "const fs=require('fs'),c=require('crypto');console.log(c.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'))" "$(native "$PWD/stage0/scripts/t1-gov/hc3-trials-harness.mjs")")"
+            echo "Harness SHA-256: $HARNESS_SHA"
+            test "$HARNESS_SHA" = "ff94c284218599bc573bda419f116e10a6350b9b772d895258f5f1d7c92f7202"
+            node -e "import('node:sqlite').then(m => { const d = new m.DatabaseSync(':memory:'); console.log('SQLite:', d.prepare('SELECT sqlite_version() AS v').get().v); d.close(); })"
+          } 2>&1 | tee "$RUNNER_TEMP/hc3-logs/provenance.log"
+
+      - name: Run Part A (reference simulation)
+        run: |
+          set -euo pipefail
+          native() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+          node stage0/scripts/t1-gov/hc3-trials-harness.mjs --run \
+            --work-dir "$(native "$RUNNER_TEMP/hc3-part-a")" \
+            --repo-dir "$(native "$PWD/target")"
+
+      - name: Install dependencies in disposable target (CI only)
+        run: |
+          set -euo pipefail
+          (cd target && vp install --frozen-lockfile) 2>&1 | tee "$RUNNER_TEMP/hc3-logs/install.log"
+
+      - name: Mount disposable Part B prototype (zero product files modified)
+        run: |
+          set -euo pipefail
+          mkdir -p target/apps/server/src/__stage0_hc3__
+          cp stage0/scripts/t2-stage0/part-b/* target/apps/server/src/__stage0_hc3__/
+          test -z "$(git -C target diff --stat)"
+          echo "Verified: zero tracked product files modified." | tee -a "$RUNNER_TEMP/hc3-logs/provenance.log"
+
+      - name: Run Part B (HC3-E1..E10a against real T3 persistence)
+        run: |
+          set -euo pipefail
+          native() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+          export HC3_PARTB_REPORT_DIR="$(native "$RUNNER_TEMP/hc3-part-b")"
+          export HC3_PORTABLE_OUT_DIR="$(native "$RUNNER_TEMP/hc3-portable")"
+          OUT_JSON="$(native "$RUNNER_TEMP/hc3-logs/part-b-vitest.json")"
+          (cd target/apps/server && vp test run src/__stage0_hc3__/hc3-part-b.integration.test.ts \
+            --reporter=verbose --reporter=json --outputFile.json="$OUT_JSON") 2>&1 | tee "$RUNNER_TEMP/hc3-logs/part-b-vitest.log"
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            console.log(`part-b summary: passed=${r.numPassedTests} failed=${r.numFailedTests} skipped=${r.numPendingTests}`);
+            if (r.numPassedTests !== 10 || r.numFailedTests !== 0) process.exit(1);
+          ' "$OUT_JSON"
+
+      - name: Run Part B (HC3-E10b real Migrations.ts 181 -> 182 disposable bump)
+        run: |
+          set -euo pipefail
+          native() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+          trap 'git -C target checkout -- apps/server/src/persistence/Migrations.ts; rm -f target/apps/server/src/persistence/Migrations/182_SyntheticUpstreamProbe.ts' EXIT
+          cat > target/apps/server/src/persistence/Migrations/182_SyntheticUpstreamProbe.ts <<'TS'
+          import * as Effect from "effect/Effect";
+          import * as SqlClient from "effect/sql/SqlClient";
+
+          export default Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`CREATE TABLE IF NOT EXISTS synthetic_upstream_probe (id TEXT PRIMARY KEY)`;
+          });
+          TS
+          node -e '
+            const fs = require("fs");
+            const file = "target/apps/server/src/persistence/Migrations.ts";
+            const src = fs.readFileSync(file, "utf8");
+            const needle = "  [181, \"RefreshEscapeSearchText\", () => import(\"./Migrations/181_RefreshEscapeSearchText.ts\")],";
+            if (!src.includes(needle)) throw new Error("needle 181 not found in Migrations.ts");
+            const next = src.replace(
+              needle,
+              needle + "\n  [182, \"SyntheticUpstreamProbe\", () => import(\"./Migrations/182_SyntheticUpstreamProbe.ts\")],"
+            );
+            fs.writeFileSync(file, next, "utf8");
+          '
+          export HC3_PARTB_REPORT_DIR="$(native "$RUNNER_TEMP/hc3-part-b")"
+          OUT_JSON="$(native "$RUNNER_TEMP/hc3-logs/part-b-e10b-vitest.json")"
+          (cd target/apps/server && vp test run src/__stage0_hc3__/hc3-part-b-e10-upstream-bump.test.ts \
+            --reporter=verbose --reporter=json --outputFile.json="$OUT_JSON") 2>&1 | tee "$RUNNER_TEMP/hc3-logs/part-b-e10b-vitest.log"
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            console.log(`part-b-e10b summary: passed=${r.numPassedTests} failed=${r.numFailedTests} skipped=${r.numPendingTests}`);
+            if (r.numPassedTests !== 1 || r.numFailedTests !== 0) process.exit(1);
+          ' "$OUT_JSON"
+
+      - name: Collect outputs and generate SHA256SUMS.txt
+        if: always()
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/hc3-out"
+          rm -rf "$OUT" && mkdir -p "$OUT"
+          for src in "$RUNNER_TEMP/hc3-part-a" "$RUNNER_TEMP/hc3-part-b" "$RUNNER_TEMP/hc3-logs"; do
+            if [ -d "$src" ]; then
+              find "$src" -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -exec cp {} "$OUT/" \;
+            fi
+          done
+          (cd "$OUT" && find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%P\0' | sort -z | xargs -0 -r sha256sum -- > SHA256SUMS.txt)
+
+      - name: Upload Stage 0 results (${{ matrix.os }})
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hc3-stage0-${{ matrix.os }}
+          path: ${{ runner.temp }}/hc3-out
+          if-no-files-found: error
+
+      - name: Upload portable bundle for cross-OS E7 (${{ matrix.os }})
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hc3-e7-portable-${{ matrix.os }}
+          path: ${{ runner.temp }}/hc3-portable
+          if-no-files-found: error
+
+  hc3-e7-cross-os:
+    name: HC3-E7 Cross-OS (${{ matrix.peer }} -> ${{ matrix.os }})
+    needs: [hc3-matrix]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            peer: windows-2025
+          - os: windows-2025
+            peer: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout stage0 branch
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          path: stage0
+          persist-credentials: false
+          sparse-checkout: |
+            /scripts/t2-stage0/part-b/**
+          sparse-checkout-cone-mode: false
+
+      - name: Checkout pinned T1 baseline (b7bcf3bfe4)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          path: target
+          ref: b7bcf3bfe49a65ffe81bc584407fe367c1a036b2
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Download peer OS portable bundle (${{ matrix.peer }})
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hc3-e7-portable-${{ matrix.peer }}
+          path: ${{ runner.temp }}/hc3-peer-in
+
+      - name: Setup Vite+ and Node toolchain
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: target/package.json
+          cache: false
+          run-install: false
+
+      - name: Install dependencies in disposable target (CI only)
+        run: |
+          set -euo pipefail
+          (cd target && vp install --frozen-lockfile)
+
+      - name: Run cross-OS E7 verification
+        run: |
+          set -euo pipefail
+          native() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+          mkdir -p target/apps/server/src/__stage0_hc3__ "$RUNNER_TEMP/hc3-cross-out"
+          cp stage0/scripts/t2-stage0/part-b/* target/apps/server/src/__stage0_hc3__/
+          test -z "$(git -C target diff --stat)"
+          export HC3_PORTABLE_IN_DIR="$(native "$RUNNER_TEMP/hc3-peer-in")"
+          export HC3_PARTB_REPORT_DIR="$(native "$RUNNER_TEMP/hc3-cross-out")"
+          OUT_JSON="$(native "$RUNNER_TEMP/hc3-cross-out/e7-cross-os-vitest.json")"
+          (cd target/apps/server && vp test run src/__stage0_hc3__/hc3-part-b-e7-cross-os.test.ts \
+            --reporter=verbose --reporter=json --outputFile.json="$OUT_JSON") 2>&1 | tee "$RUNNER_TEMP/hc3-cross-out/e7-cross-os-vitest.log"
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            console.log(`e7-cross-os summary: passed=${r.numPassedTests} failed=${r.numFailedTests} skipped=${r.numPendingTests}`);
+            if (r.numPassedTests !== 1 || r.numFailedTests !== 0) process.exit(1);
+          ' "$OUT_JSON"
+          (cd "$RUNNER_TEMP/hc3-cross-out" && find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%P\0' | sort -z | xargs -0 -r sha256sum -- > SHA256SUMS.txt)
+
+      - name: Upload cross-OS E7 result (${{ matrix.os }})
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hc3-e7-cross-os-${{ matrix.os }}
+          path: ${{ runner.temp }}/hc3-cross-out
+          if-no-files-found: error
+
+  hc3-consolidate:
+    name: Consolidate and Verify Checksums
+    needs: [hc3-matrix, hc3-e7-cross-os]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download all Stage 0 artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/all-artifacts
+
+      - name: Verify checksums, trial matrix, and PII hygiene
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/consolidated"
+          mkdir -p "$OUT"
+          for dir in "$RUNNER_TEMP/all-artifacts"/hc3-stage0-* "$RUNNER_TEMP/all-artifacts"/hc3-e7-cross-os-*; do
+            echo "Verifying SHA256SUMS.txt in $dir"
+            (cd "$dir" && sha256sum -c SHA256SUMS.txt)
+          done
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const root = path.join(process.env.RUNNER_TEMP, "all-artifacts");
+            const outDir = path.join(process.env.RUNNER_TEMP, "consolidated");
+            const readJson = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
+            const oses = ["ubuntu-latest", "windows-2025"];
+            const summary = {
+              schema: "hc3-stage0-consolidated/1",
+              repositorySha: "b7bcf3bfe49a65ffe81bc584407fe367c1a036b2",
+              authorizationRef: "Ordem Executiva T2 (2026-12-25), D2a/D2b",
+              partA: {},
+              partB: {},
+              partBE10b: {},
+              crossOsE7: {},
+              allPassed: true,
+              piiHits: 0,
+            };
+            for (const osName of oses) {
+              const dir = path.join(root, `hc3-stage0-${osName}`);
+              const a = readJson(path.join(dir, "hc3-report.json"));
+              const b = readJson(path.join(dir, "hc3-part-b-report.json"));
+              const e10b = readJson(path.join(dir, "hc3-part-b-e10b-report.json"));
+              const cross = readJson(path.join(root, `hc3-e7-cross-os-${osName}`, "hc3-e7-cross-os-report.json"));
+              summary.partA[osName] = a;
+              summary.partB[osName] = b;
+              summary.partBE10b[osName] = e10b;
+              summary.crossOsE7[osName] = cross;
+              if (!a.results || a.results.length !== 10 || a.results.some((r) => r.status !== "PASS")) summary.allPassed = false;
+              if (!b.results || b.results.length !== 10 || b.results.some((r) => r.status !== "PASS")) summary.allPassed = false;
+              if (e10b.status !== "PASS") summary.allPassed = false;
+              if (cross.status !== "PASS") summary.allPassed = false;
+            }
+            const piiRegex = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g;
+            const scan = (d) => {
+              for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+                const p = path.join(d, ent.name);
+                if (ent.isDirectory()) scan(p);
+                else if (/\.(json|log|txt|md)$/i.test(ent.name)) {
+                  const text = fs.readFileSync(p, "utf8");
+                  const m = text.match(piiRegex);
+                  if (m) { summary.piiHits += m.length; console.error(`Token hit in ${ent.name}`); }
+                }
+              }
+            };
+            scan(root);
+            const lines = [
+              "# HC3-E1..E10 Consolidated Summary",
+              "",
+              `- Baseline: \`${summary.repositorySha}\``,
+              `- All passed: \`${summary.allPassed}\``,
+              `- Token scan hits: \`${summary.piiHits}\``,
+              "",
+              "| Trial | Part A (Ubuntu) | Part A (Win 2025) | Part B (Ubuntu) | Part B (Win 2025) |",
+              "| --- | --- | --- | --- | --- |",
+            ];
+            for (let i = 1; i <= 10; i++) {
+              const id = `HC3-E${i}`;
+              const paU = summary.partA["ubuntu-latest"].results.find((r) => r.id === id)?.status ?? "MISSING";
+              const paW = summary.partA["windows-2025"].results.find((r) => r.id === id)?.status ?? "MISSING";
+              const pbU = summary.partB["ubuntu-latest"].results.find((r) => r.id === id)?.status ?? "MISSING";
+              const pbW = summary.partB["windows-2025"].results.find((r) => r.id === id)?.status ?? "MISSING";
+              lines.push(`| ${id} | ${paU} | ${paW} | ${pbU} | ${pbW} |`);
+            }
+            lines.push(
+              "",
+              `- E10b real Migrations.ts 181->182: Ubuntu=${summary.partBE10b["ubuntu-latest"].status}, Windows=${summary.partBE10b["windows-2025"].status}`,
+              `- E7 cross-OS: to-Ubuntu=${summary.crossOsE7["ubuntu-latest"].status}, to-Windows=${summary.crossOsE7["windows-2025"].status}`,
+            );
+            fs.writeFileSync(path.join(outDir, "consolidated-summary.json"), JSON.stringify(summary, null, 2) + "\n");
+            fs.writeFileSync(path.join(outDir, "consolidated-summary.md"), lines.join("\n") + "\n");
+            console.log(lines.join("\n"));
+            if (!summary.allPassed || summary.piiHits > 0) process.exit(1);
+          '
+          (cd "$OUT" && find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%P\0' | sort -z | xargs -0 -r sha256sum -- > SHA256SUMS.txt)
+
+      - name: Upload consolidated Stage 0 summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hc3-stage0-consolidated
+          path: ${{ runner.temp }}/consolidated
+          if-no-files-found: error
