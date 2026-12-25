@@ -30,6 +30,7 @@ import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as RpcTest from "effect/rpc/RpcTest";
 
@@ -1001,4 +1002,30 @@ it.effect("requires provider management to send /logout through chat", () =>
       "manager",
     ]);
   }).pipe(Effect.scoped),
+);
+
+it.effect("unregisters a missing worktree only with source control write access", () =>
+  Effect.gen(function* () {
+    expect(RPC_REQUIRED_SCOPES[WS_METHODS.vcsUnregisterMissingWorktree]).toBe(
+      AuthSourceControlWriteScope,
+    );
+    const rpc = WsRpcGroup.requests.get(WS_METHODS.vcsUnregisterMissingWorktree)!;
+    const decode = Schema.decodeUnknownEffect(Schema.toCodecJson(rpc.errorSchema));
+    const wire = {
+      _tag: "GitCommandError",
+      operation: "GitVcsDriver.pruneWorktrees",
+      command: "git worktree remove",
+      cwd: "/repo",
+      detail: "Confirm before unregistering it.",
+      worktreePath: "/repo-worktree",
+    };
+    expect(
+      yield* decode({ ...wire, reason: "worktree_unregister_confirmation_required" }),
+    ).toMatchObject({
+      reason: "worktree_unregister_confirmation_required",
+      worktreePath: "/repo-worktree",
+    });
+    // A reason this build does not know decodes as absent, as an older client sees this one.
+    expect(yield* decode({ ...wire, reason: "a_newer_reason" })).not.toHaveProperty("reason");
+  }),
 );

@@ -1936,3 +1936,53 @@ it.live("R01 rolls back the checkout made by a rejected layout without pruning i
     }),
   ),
 );
+
+it.live("releases a task folder's missing checkout only after confirmation", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, repository, worktreeCount } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api, web);
+      const { taskFolder } = yield* create("feature");
+      const root = taskFolder.root;
+      const missing = path.join(root, "web");
+      yield* fileSystem.remove(missing, { recursive: true });
+      const removeAll = taskFolders.removeWorktree({
+        cwd: api,
+        path: root,
+        force: false,
+        projectCommands: "permitted",
+      });
+
+      const refused = yield* Effect.flip(removeAll);
+      assert.equal(refused._tag, "TaskFolderError");
+      const cause = refused.cause as { reason?: string; worktreePath?: string } | undefined;
+      assert.equal(cause?.reason, "worktree_unregister_confirmation_required");
+      assert.equal(cause?.worktreePath, missing);
+      assert.equal(yield* worktreeCount(web), 2);
+
+      const preview = yield* taskFolders.unregisterMissingWorktree({ cwd: api, path: root });
+      if (preview.status !== "confirmation_required")
+        return assert.fail("expected confirmation_required, got " + preview.status);
+      assert.equal(preview.confirmation.path, missing);
+      const confirmation = { path: preview.confirmation.path, token: preview.confirmation.token };
+      const released = yield* taskFolders.unregisterMissingWorktree({
+        cwd: api,
+        path: root,
+        confirmation,
+      });
+      assert.equal(released.status, "unregistered");
+      assert.equal(yield* worktreeCount(web), 1);
+      assert.equal(
+        (yield* taskFolders.unregisterMissingWorktree({ cwd: api, path: root })).status,
+        "not_registered",
+      );
+      yield* removeAll;
+      assert.isFalse(yield* fileSystem.exists(root));
+    }),
+  ),
+);

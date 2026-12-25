@@ -1001,3 +1001,81 @@ it.effect(
       }).pipe(Effect.provide(layerTest));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.effect("refuses a file rewind that needs a confirmation before moving anything aside", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const parent = yield* fs.realPath(
+      yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-restore-leftover-" }),
+    );
+    const repoDir = path.join(parent, "repo");
+    const worktreesDir = path.join(parent, "worktrees");
+    const worktreePath = path.join(worktreesDir, "repo", "feature");
+    const threadId = ThreadId.make("restore-leftover");
+    const projectId = ProjectId.make("restore-project");
+    const providerThreadId = ProviderThreadId.make("restore-provider");
+    const providerSessionId = ProviderSessionId.make("restore-session");
+    const instanceId = ProviderInstanceId.make("restore-instance");
+    const checkpointId = CheckpointId.make("restore-checkpoint");
+    const scopeId = CheckpointScopeId.make("restore-scope");
+    const layerTest = makeRealGitRollbackLayer({ worktreesDir, instanceId });
+
+    yield* Effect.gen(function* () {
+      const git = yield* initGitRepo(repoDir, {
+        ".gitignore": ".env.local\n",
+        "README.md": "start\n",
+      });
+      yield* fs.makeDirectory(path.dirname(worktreePath), { recursive: true });
+      yield* git("worktree", "add", "-b", "feature", worktreePath);
+
+      // Give the captured checkpoint content distinct from the branch tip to prove restore ran.
+      yield* fs.writeFileString(path.join(worktreePath, "README.md"), "checkpoint\n");
+      yield* seedRealGitRollbackThread({
+        prefix: "leftover",
+        threadId,
+        projectId,
+        workspaceRoot: repoDir,
+        instanceId,
+        providerThreadId,
+        providerSessionId,
+        scopeId,
+        checkpointId,
+        worktreePath,
+        branch: "feature",
+      });
+
+      const leftover = path.join(worktreePath, "node_modules", "keep");
+      const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
+      const siblings = () => fs.readDirectory(path.dirname(worktreePath));
+      for (const folder of ["leftovers only", "absent"]) {
+        yield* fs.remove(worktreePath, { recursive: true, force: true });
+        if (folder === "leftovers only") {
+          yield* fs.makeDirectory(path.dirname(leftover), { recursive: true });
+          yield* fs.writeFileString(leftover, "mine");
+        }
+        const error = yield* Effect.flip(
+          service.execute({
+            threadId,
+            providerThreadId,
+            checkpointId,
+            scopeId,
+            restoreFiles: true,
+          }),
+        );
+        const cause = error.cause as { reason?: string; worktreePath?: string } | undefined;
+        assert.equal(cause?.reason, "worktree_unregister_confirmation_required", folder);
+        assert.include(
+          CheckpointRollbackService.rollbackFailureClientMessage(error),
+          "confirm",
+          folder,
+        );
+        assert.deepEqual(yield* siblings(), folder === "absent" ? [] : ["feature"], folder);
+        if (folder === "leftovers only") {
+          assert.equal(yield* fs.readFileString(leftover), "mine");
+        }
+        assert.isTrue(yield* fs.exists(path.join(repoDir, ".git", "worktrees", "feature")), folder);
+      }
+    }).pipe(Effect.provide(layerTest));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

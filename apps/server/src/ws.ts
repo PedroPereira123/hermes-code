@@ -293,6 +293,7 @@ import { parseBase64DataUrl } from "./imageMime.ts";
 import { deletePendingAttachment, issueAttachmentUploadUrl } from "./assets/AttachmentUpload.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
+import type { TaskFolderError } from "@t3tools/contracts/workspaceFolders";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
 import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalWrites.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
@@ -2214,6 +2215,23 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     );
   },
 );
+
+const isGitCommandError = Schema.is(GitCommandError);
+
+/** Keeps the reason a client acts on when a task folder refusal becomes a Git error. */
+const taskFolderGitError =
+  (operation: string, cwd: string) => (error: TaskFolderError | GitCommandError) => {
+    if (error._tag !== "TaskFolderError") return error;
+    const cause = isGitCommandError(error.cause) ? error.cause : undefined;
+    return new GitCommandError({
+      operation,
+      command: "git worktree remove",
+      cwd,
+      detail: error.detail,
+      ...(cause?.reason === undefined ? {} : { reason: cause.reason }),
+      ...(cause?.worktreePath === undefined ? {} : { worktreePath: cause.worktreePath }),
+    });
+  };
 
 // A project's layout command is its owner's code: only a session that may already run
 // commands on the host has it run from a worktree request.
@@ -5036,16 +5054,7 @@ const layerWsRpc = (
                 projectCommands,
               })
               .pipe(
-                Effect.mapError((cause) =>
-                  cause._tag === "TaskFolderError"
-                    ? new GitCommandError({
-                        operation: "TaskFolders.remove",
-                        command: "git worktree remove",
-                        cwd: input.cwd,
-                        detail: cause.detail,
-                      })
-                    : cause,
-                ),
+                Effect.mapError(taskFolderGitError("TaskFolders.remove", input.cwd)),
                 // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a
                 // second refresh would queue behind this one and reread an unchanged repository.
                 // Subscribers of the removed checkout learn it is no longer a repository.
@@ -5056,7 +5065,16 @@ const layerWsRpc = (
                 ),
               ),
           [WS_METHODS.vcsUnregisterMissingWorktree]: (input) =>
-            gitWorkflow.unregisterMissingWorktree(input),
+            taskFolders.unregisterMissingWorktree(input).pipe(
+              Effect.mapError(taskFolderGitError("TaskFolders.unregister", input.cwd)),
+              Effect.tap((result) =>
+                result.status === "unregistered"
+                  ? vcsStatusBroadcaster
+                      .refreshLocalStatus(result.path)
+                      .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid)
+                  : Effect.void,
+              ),
+            ),
           [WS_METHODS.vcsCreateRef]: (input) =>
             (input.switchRef
               ? captureBeforeCheckout("GitWorkflowService.createRef", input.cwd).pipe(

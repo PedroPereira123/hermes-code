@@ -266,6 +266,22 @@ it.effect(
           yield* git(workspaceRoot, ["worktree", "prune"]);
           yield* git(workspaceRoot, ["branch", "-D", "feature/restore"]);
         }
+        if (scenario === "retained" || scenario === "leftover") {
+          // Git still lists the missing checkout, so recreating it waits for the person.
+          const refused = yield* Effect.flip(restore.restore(thread));
+          if (refused._tag !== "WorktreeRecreateError") return assert.fail(refused.message);
+          assert.equal(refused.reason, "worktree_unregister_confirmation_required", scenario);
+          assert.equal(refused.worktreePath, worktreePath, scenario);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const input = { cwd: workspaceRoot, path: worktreePath };
+          const preview = yield* driver.unregisterMissingWorktree(input);
+          if (preview.status !== "confirmation_required") return assert.fail(preview.status);
+          const { path: confirmed, token } = preview.confirmation;
+          yield* driver.unregisterMissingWorktree({
+            ...input,
+            confirmation: { path: confirmed, token },
+          });
+        }
         yield* restore.restore(thread);
         assert.equal(
           yield* git(worktreePath, ["branch", "--show-current"]),

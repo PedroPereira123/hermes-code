@@ -16,6 +16,7 @@ import {
   latestProviderTurnForAttempt,
   orchestrationV2RunWorkStartedAt,
   WORKSPACE_MISSING_ERROR_CODE,
+  WORKTREE_CONFIRMATION_ERROR_CODE,
   type OrchestrationV2NotificationSource,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ProviderGoal,
@@ -469,7 +470,8 @@ export function deriveResumableRunId(
     (run?.status === "failed" &&
       ((runtime?.lastErrorClass === "usage_limit" && failure?.class === "usage_limit") ||
         // The provider never saw the message; once the folder is restored or moved, resend it.
-        failure?.code === WORKSPACE_MISSING_ERROR_CODE));
+        failure?.code === WORKSPACE_MISSING_ERROR_CODE ||
+        failure?.code === WORKTREE_CONFIRMATION_ERROR_CODE));
   if (!resumable) return null;
   // Without native resume the server can only resend a message the provider never received.
   if (

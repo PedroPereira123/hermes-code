@@ -10793,6 +10793,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       return yield* withRegistrationLock(common, guard.unregister(input, common));
     });
 
+  const repairWorktree: GitVcsDriver.GitVcsDriver["Service"]["repairWorktree"] = Effect.fn(
+    "repairWorktree",
+  )(function* (input) {
+    const common = yield* readGitCommonDir(input.cwd);
+    const target = path.resolve(input.cwd, input.path);
+    if (common === null) return yield* guard.refuse(input.cwd, target);
+    yield* withRegistrationLock(common, guard.repair(input.cwd, target, common));
+  });
+
   const createWorktree = Effect.fn("createWorktree")(function* (
     input: VcsCreateWorktreeInput,
     options: GitVcsDriver.CreateWorktreeOptions | undefined,
@@ -12302,6 +12311,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }),
     pruneWorktrees: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(input.cwd, pruneWorktrees(input));
+    }),
+    repairWorktree: Effect.fnUntraced(function* (input) {
+      return yield* withListRefsInvalidation(input.cwd, repairWorktree(input));
     }),
     unregisterMissingWorktree: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(input.cwd, unregisterMissingWorktree(input));

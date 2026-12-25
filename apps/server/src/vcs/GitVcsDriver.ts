@@ -624,6 +624,11 @@ export class GitVcsDriver extends Context.Service<
       readonly path: string;
       readonly forRecreation?: boolean;
     }) => Effect.Effect<void, GitCommandError>;
+    /** Reattaches a folder that lost its `.git` file to the registration Git still holds. */
+    readonly repairWorktree: (input: {
+      readonly cwd: string;
+      readonly path: string;
+    }) => Effect.Effect<void, GitCommandError>;
     /** Previews, then with a matching confirmation drops, a missing checkout's registration. */
     readonly unregisterMissingWorktree: (
       input: VcsUnregisterMissingWorktreeInput,

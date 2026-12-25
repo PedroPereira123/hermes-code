@@ -1,4 +1,5 @@
 import { ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
+import { GitCommandError, GitCommandFailureReason } from "@t3tools/contracts/git";
 import type { OrchestrationV2LinkOrigin } from "@t3tools/contracts/orchestrationV2";
 import type { Project } from "@t3tools/contracts/project";
 import type { TerminalCwdNotFoundError } from "@t3tools/contracts/terminal";
@@ -31,6 +32,8 @@ export class WorktreeRecreateError extends Schema.TaggedError<WorktreeRecreateEr
   {
     worktreePath: Schema.String,
     branch: Schema.String,
+    /** Git's reason, such as a registration awaiting confirmation at `worktreePath`. */
+    reason: Schema.optional(GitCommandFailureReason),
     cause: Schema.Defect(),
   },
 ) {
@@ -38,6 +41,19 @@ export class WorktreeRecreateError extends Schema.TaggedError<WorktreeRecreateEr
     return `Could not recreate the worktree for branch '${this.branch}' at ${this.worktreePath}.`;
   }
 }
+
+const isGitCommandError = Schema.is(GitCommandError);
+const worktreeRecreateError = (input: {
+  readonly worktreePath: string;
+  readonly branch: string;
+  readonly cause: unknown;
+}) =>
+  new WorktreeRecreateError({
+    ...input,
+    ...(isGitCommandError(input.cause) && input.cause.reason !== undefined
+      ? { reason: input.cause.reason }
+      : {}),
+  });
 
 class WorktreeRecreateNoBaseError extends Schema.TaggedError<WorktreeRecreateNoBaseError>()(
   "WorktreeRecreateNoBaseError",
@@ -320,7 +336,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
               Effect.mapError((cause) =>
                 cause._tag === "WorktreeRecreateNoBaseError"
                   ? cause
-                  : new WorktreeRecreateError({
+                  : worktreeRecreateError({
                       worktreePath: checkout.worktreePath,
                       branch,
                       cause,
@@ -350,7 +366,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
             cause._tag === "WorktreeRecreateNoBaseError" ||
             cause._tag === "TaskFolderCheckoutBlockedError"
               ? cause
-              : new WorktreeRecreateError({ worktreePath, branch, cause }),
+              : worktreeRecreateError({ worktreePath, branch, cause }),
           ),
         );
       if (!removed || (yield* folderRemoved)) return;
@@ -362,7 +378,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     }
     const exists = yield* fileSystem.exists(worktreePath).pipe(
       Effect.timeout(5_000),
-      Effect.mapError((cause) => new WorktreeRecreateError({ worktreePath, branch, cause })),
+      Effect.mapError((cause) => worktreeRecreateError({ worktreePath, branch, cause })),
     );
     const leftover = exists && (yield* isLeftoverFolder(worktreePath));
     const pending = exists && !leftover && (yield* findPendingSubmodules(worktreePath)) !== null;
@@ -374,7 +390,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     if (project === undefined) return;
     if (pending) {
       yield* finishPendingSubmodules({ cwd: project.workspaceRoot, worktreePath }).pipe(
-        Effect.mapError((cause) => new WorktreeRecreateError({ worktreePath, branch, cause })),
+        Effect.mapError((cause) => worktreeRecreateError({ worktreePath, branch, cause })),
       );
     } else {
       yield* Effect.logWarning("recreating missing worktree", {
@@ -387,7 +403,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
         Effect.mapError((cause) =>
           cause._tag === "WorktreeRecreateNoBaseError"
             ? cause
-            : new WorktreeRecreateError({ worktreePath, branch, cause }),
+            : worktreeRecreateError({ worktreePath, branch, cause }),
         ),
       );
     }

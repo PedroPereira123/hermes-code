@@ -3,6 +3,8 @@ import {
   GitCommandError,
   type VcsCreateWorktreeInput,
   type VcsCreateWorktreeResult,
+  type VcsUnregisterMissingWorktreeInput,
+  type VcsUnregisterMissingWorktreeResult,
 } from "@t3tools/contracts/git";
 import {
   managedPolicyDeniedMessage,
@@ -52,6 +54,7 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
+import { isLeftoverWorktreeFolder } from "../vcs/worktreeGuard.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -132,7 +135,14 @@ export const leftOutRepositoriesDetail = (
 
 interface TaskFolderRemoval {
   readonly removed: ReadonlyArray<string>;
-  readonly kept: ReadonlyArray<{ readonly path: string; readonly reason: string }>;
+  readonly kept: ReadonlyArray<KeptCheckout>;
+}
+
+interface KeptCheckout {
+  readonly path: string;
+  readonly reason: string;
+  /** Set when the checkout is kept until the person confirms unregistering it. */
+  readonly confirmation?: GitCommandError;
 }
 
 /** One checkout of a task folder, as removal sees it. */
@@ -261,6 +271,14 @@ export class TaskFolders extends Context.Service<
       readonly force: boolean;
       readonly projectCommands: ProjectCommandsNow;
     }) => Effect.Effect<void, TaskFolderError | GitCommandError>;
+    /**
+     * Previews or confirms unregistering the missing worktree at `path`; at a task folder's root
+     * or project folder, its first missing checkout. Runs no layout command and allows the
+     * worktree to be in use, as the thread waiting to resume is what uses it.
+     */
+    readonly unregisterMissingWorktree: (
+      input: VcsUnregisterMissingWorktreeInput,
+    ) => Effect.Effect<VcsUnregisterMissingWorktreeResult, TaskFolderError | GitCommandError>;
     /**
      * Threads using the worktree at `worktreePath`, archived ones included: at it or in a folder
      * inside it, as written or once symbolic links are resolved.
@@ -1078,7 +1096,19 @@ const make = Effect.gen(function* () {
     const laidOut = failed?.layoutStarted ?? true;
     const keepBranchIn = failed?.hadBranch ?? new Set<string>();
     const removed: string[] = [];
-    const kept: Array<{ path: string; reason: string }> = [];
+    const kept: KeptCheckout[] = [];
+    const keptBy = (checkout: TaskFolderCheckout, cause: unknown) =>
+      Effect.sync(() => {
+        kept.push({
+          path: checkout.worktreePath,
+          reason: failureDetail(cause),
+          ...(isGitCommandError(cause) &&
+          cause.reason === "worktree_unregister_confirmation_required"
+            ? { confirmation: cause }
+            : {}),
+        });
+        return false;
+      });
     let remaining = taskFolder.repositories;
     const inspect = (checkout: TaskFolderCheckout, phase: "teardown" | "remove") =>
       input.inspect?.(checkout, phase) ??
@@ -1133,12 +1163,7 @@ const make = Effect.gen(function* () {
           .pruneWorktrees({ cwd: checkout.repositoryPath, path: checkout.worktreePath })
           .pipe(
             Effect.as(true),
-            Effect.catch((cause) =>
-              Effect.sync(() => {
-                kept.push({ path: checkout.worktreePath, reason: failureDetail(cause) });
-                return false;
-              }),
-            ),
+            Effect.catch((cause) => keptBy(checkout, cause)),
           );
       }
       const { keep, force, allowUntracked } = yield* inspect(checkout, "remove");
@@ -1157,12 +1182,7 @@ const make = Effect.gen(function* () {
       ).pipe(
         Effect.as(true),
         Effect.tap(() => Effect.sync(() => removed.push(checkout.worktreePath))),
-        Effect.catch((cause) =>
-          Effect.sync(() => {
-            kept.push({ path: checkout.worktreePath, reason: failureDetail(cause) });
-            return false;
-          }),
-        ),
+        Effect.catch((cause) => keptBy(checkout, cause)),
       );
     });
     const holders = [
@@ -1884,16 +1904,10 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const removeWorktreeLocked = Effect.fnUntraced(function* (
-    input: Parameters<TaskFolders["Service"]["removeWorktree"]>[0],
+  const requireNoProjectInside = Effect.fnUntraced(function* (
     target: string,
-    initialFound: TaskFolder | null,
+    taskFolder: TaskFolder | null,
   ) {
-    // Read again under the lease: another add or remove may have changed the folder.
-    const found = initialFound === null ? null : yield* store.findContaining(target);
-    const taskFolder =
-      found !== null && (target === found.root || target === found.projectPath) ? found : null;
-    if (initialFound !== null && found === null && !(yield* exists(target))) return;
     // A project added through a symbolic link into the worktree only matches once resolved.
     const removedPaths = (yield* Effect.forEach(
       taskFolder === null
@@ -1916,6 +1930,67 @@ const make = Effect.gen(function* () {
         });
       }
     }
+  });
+
+  const unregisterMissingLocked = Effect.fnUntraced(function* (
+    input: Parameters<TaskFolders["Service"]["unregisterMissingWorktree"]>[0],
+    target: string,
+    initialFound: TaskFolder | null,
+  ) {
+    const found = initialFound === null ? null : yield* store.findContaining(target);
+    const taskFolder =
+      found !== null && (target === found.root || target === found.projectPath) ? found : null;
+    yield* requireNoProjectInside(target, taskFolder);
+    if (taskFolder === null) return yield* git.unregisterMissingWorktree(input);
+    const checkouts: ReadonlyArray<TaskFolderCheckout> = [
+      ...taskFolder.repositories.toSorted(
+        (left, right) => depth(right.worktreePath) - depth(left.worktreePath),
+      ),
+      ...(taskFolder.projectIsWorktree
+        ? [{ worktreePath: taskFolder.projectPath, repositoryPath: taskFolder.projectRoot }]
+        : []),
+    ];
+    for (const checkout of checkouts) {
+      const info = yield* fileSystem.lstat(checkout.worktreePath).pipe(Effect.option);
+      // A real folder with files in it is a present checkout. Anything else is for the driver
+      // to judge, which refuses links and unreadable paths.
+      if (
+        Option.isSome(info) &&
+        info.value.type === "Directory" &&
+        !(yield* isLeftoverWorktreeFolder(fileSystem, path, checkout.worktreePath))
+      )
+        continue;
+      const result = yield* git.unregisterMissingWorktree({
+        cwd: checkout.repositoryPath,
+        path: checkout.worktreePath,
+        ...(input.confirmation === undefined ? {} : { confirmation: input.confirmation }),
+      });
+      if (result.status !== "not_registered") return result;
+    }
+    return { status: "not_registered" } as const;
+  });
+
+  const unregisterMissingWorktree: TaskFolders["Service"]["unregisterMissingWorktree"] = Effect.fn(
+    "TaskFolders.unregisterMissingWorktree",
+  )(function* (input) {
+    const target = path.resolve(input.cwd, input.path);
+    const found = yield* store.findContaining(target);
+    if (found === null)
+      return yield* withWorkspaceLease(target, unregisterMissingLocked(input, target, null));
+    return yield* locked(found, unregisterMissingLocked(input, target, found));
+  });
+
+  const removeWorktreeLocked = Effect.fnUntraced(function* (
+    input: Parameters<TaskFolders["Service"]["removeWorktree"]>[0],
+    target: string,
+    initialFound: TaskFolder | null,
+  ) {
+    // Read again under the lease: another add or remove may have changed the folder.
+    const found = initialFound === null ? null : yield* store.findContaining(target);
+    const taskFolder =
+      found !== null && (target === found.root || target === found.projectPath) ? found : null;
+    if (initialFound !== null && found === null && !(yield* exists(target))) return;
+    yield* requireNoProjectInside(target, taskFolder);
     // A client can attach a thread after the orphan check or before a forced retry.
     const checkUnused = Effect.gen(function* () {
       // A thread at the task folder root can use any checkout underneath it.
@@ -1938,9 +2013,11 @@ const make = Effect.gen(function* () {
       projectCommands: input.projectCommands,
     });
     if (kept.length > 0) {
+      const confirmation = kept.find((entry) => entry.confirmation !== undefined)?.confirmation;
       return yield* new TaskFolderError({
         operation: "remove",
         detail: `Kept ${kept.map((entry) => `${entry.path} (${entry.reason})`).join(", ")}.`,
+        ...(confirmation === undefined ? {} : { cause: confirmation }),
       });
     }
   });
@@ -2167,6 +2244,7 @@ const make = Effect.gen(function* () {
     find: store.findContaining,
     remove,
     removeWorktree,
+    unregisterMissingWorktree,
     worktreeThreadIds,
     renameBranch,
     restore,

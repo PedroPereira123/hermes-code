@@ -11,6 +11,7 @@ import {
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import {
   WORKSPACE_MISSING_ERROR_CODE,
+  WORKTREE_CONFIRMATION_ERROR_CODE,
   missingWorkspaceMessage,
   findProviderHandoffAtRewindBoundary,
   latestProviderTurnForAttempt,
@@ -1441,13 +1442,25 @@ export const layer: Layer.Layer<
         const stillMissing =
           worktreePath !== null &&
           !(yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => true)));
+        const needsConfirmation =
+          recreateResult.failure._tag === "WorktreeRecreateError" &&
+          recreateResult.failure.reason === "worktree_unregister_confirmation_required";
         yield* settleStartFailure({
           signal: "worktree-recreate-failure",
           title: "Couldn't recreate thread workspace",
           error: recreateResult.failure,
+          // Clients read the path from the missing-folder message, so it stays either way.
           ...(stillMissing
-            ? { code: WORKSPACE_MISSING_ERROR_CODE, message: missingWorkspaceMessage(worktreePath) }
-            : { message: recreateResult.failure.message }),
+            ? {
+                code: needsConfirmation
+                  ? WORKTREE_CONFIRMATION_ERROR_CODE
+                  : WORKSPACE_MISSING_ERROR_CODE,
+                message: missingWorkspaceMessage(worktreePath),
+              }
+            : {
+                message: recreateResult.failure.message,
+                ...(needsConfirmation ? { code: WORKTREE_CONFIRMATION_ERROR_CODE } : {}),
+              }),
         });
         return;
       }

@@ -4315,10 +4315,16 @@ describe("R01 offline worktree leftover preservation", () => {
           setThreads([]);
           const reportA = yield* service.runNow;
           expect(reportA.entries).toEqual(
-            expect.arrayContaining([expect.objectContaining({ path: wt, outcome: "removed" })]),
+            expect.arrayContaining([
+              expect.objectContaining({
+                path: wt,
+                outcome: "kept",
+                reason: expect.stringContaining("Confirm"),
+              }),
+            ]),
           );
-          expect(yield* fs.exists(adminDir)).toBe(false);
-          expect(yield* fs.exists(leftoversPath)).toBe(false);
+          expect(yield* fs.exists(path.join(adminDir, "index"))).toBe(true);
+          expect(yield* fs.exists(leftoversPath)).toBe(true);
 
           // Part B: non-Git debris left behind after Git already removed metadata files.
           const debrisAdmin = path.join(repo, ".git", "worktrees", "debris-only");
@@ -4358,6 +4364,44 @@ describe("R01 offline worktree leftover preservation", () => {
           );
           expect(yield* fs.exists(debrisAdmin)).toBe(false);
           expect(yield* fs.exists(leftoversPath)).toBe(false);
+
+          // Part C (RR-21): state without a gitdir backlink is neither released nor deleted.
+          const partialAdmin = path.join(repo, ".git", "worktrees", "partial");
+          yield* fs.makeDirectory(partialAdmin, { recursive: true });
+          yield* fs.writeFileString(path.join(partialAdmin, "HEAD"), "ref: refs/heads/partial\n");
+          const partialTarget = path.join(parent, "partial-gone");
+          yield* fs.writeFileString(
+            leftoversPath,
+            `${JSON.stringify([
+              {
+                adminDir: partialAdmin,
+                repository: repo,
+                entry: {
+                  kind: "worktree",
+                  outcome: "kept",
+                  reason: "earlier removal was interrupted",
+                  path: partialTarget,
+                  projectPath: repo,
+                  threadId: null,
+                  threadTitle: null,
+                  bytes: null,
+                  files: null,
+                },
+              },
+            ])}\n`,
+          );
+          const reportC = yield* service.runNow;
+          expect(reportC.entries).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                path: partialTarget,
+                outcome: "kept",
+                reason: expect.stringContaining("incomplete"),
+              }),
+            ]),
+          );
+          expect(yield* fs.exists(path.join(partialAdmin, "HEAD"))).toBe(true);
+          expect(yield* fs.exists(leftoversPath)).toBe(true);
         }),
       ),
   );

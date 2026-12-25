@@ -403,6 +403,54 @@ export function makeWorktreeGuard(
       ),
   );
 
+  // Rewrites the missing `.git` file of a checkout whose registration Git still holds.
+  const repair = Effect.fn("WorktreeRemoval.repair")(
+    function* (cwd: string, target: string, common: string) {
+      const failed = new GitCommandError({
+        operation: "GitVcsDriver.repairWorktree",
+        command: "git worktree repair",
+        cwd,
+        detail:
+          "Could not reattach '" +
+          target +
+          "' to Git, so nothing was changed. Move its files elsewhere, then retry.",
+      });
+      const admin = yield* registration(cwd, target, common);
+      if (admin === null || (yield* state(target)) !== "present") return yield* failed;
+      for (const name of ["locked", "index.lock"]) {
+        if ((yield* inspect(path.join(admin, name))) !== null) return yield* failed;
+      }
+      // Git exits 1 even after rewriting a missing `.git` file, so the result is checked on disk.
+      yield* execute({
+        operation: "GitVcsDriver.repairWorktree",
+        cwd,
+        args: ["worktree", "repair", "--", target],
+        timeoutMs: 15_000,
+        allowNonZeroExit: true,
+      });
+      if ((yield* inspect(path.join(target, ".git")))?.type !== "File") return yield* failed;
+      const resolved = yield* execute({
+        operation: "GitVcsDriver.repairWorktree",
+        cwd: target,
+        args: ["rev-parse", "--absolute-git-dir"],
+        timeoutMs: PROBE_TIMEOUT_MS,
+      });
+      if (
+        path.relative(yield* fs.realPath(resolved.stdout.trim()), yield* fs.realPath(admin)) !== ""
+      )
+        return yield* failed;
+    },
+    (effect, cwd, target) =>
+      effect.pipe(
+        Effect.timeout(30_000),
+        Effect.mapError((cause) =>
+          cause._tag === "GitCommandError" && cause.operation === "GitVcsDriver.repairWorktree"
+            ? cause
+            : refuse(cwd, target, cause),
+        ),
+      ),
+  );
+
   const release = Effect.fn("WorktreeRemoval.release")(function* (
     input: Parameters<GitVcsDriver["Service"]["pruneWorktrees"]>[0],
     common: string,
@@ -443,5 +491,5 @@ export function makeWorktreeGuard(
     if ((yield* registration(cwd, target, common)) !== null) return yield* refuse(cwd, target);
   });
 
-  return { state, release, unregister, prepareCreation, refuse };
+  return { state, release, unregister, repair, prepareCreation, refuse };
 }

@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   WORKSPACE_MISSING_ERROR_CODE,
+  WORKTREE_CONFIRMATION_ERROR_CODE,
   type OrchestrationV2RunStatus,
   type OrchestrationV2RuntimeRequest,
 } from "@t3tools/contracts/orchestrationV2";
@@ -272,6 +273,23 @@ describe("thread execution presentation", () => {
     expect(deriveResumableRunId(workspaceMissing, deriveThreadRuntime(workspaceMissing))).toBe(
       failed.id,
     );
+    const awaitingConfirmation = {
+      ...projection,
+      turnItems: [
+        {
+          ...item,
+          failure: {
+            ...item.failure,
+            class: "provider_error" as const,
+            code: WORKTREE_CONFIRMATION_ERROR_CODE,
+          },
+        },
+      ],
+    };
+    expect(WORKTREE_CONFIRMATION_ERROR_CODE).toBe("t3_worktree_confirmation_required");
+    expect(
+      deriveResumableRunId(awaitingConfirmation, deriveThreadRuntime(awaitingConfirmation)),
+    ).toBe(failed.id);
   });
 
   it("keeps live activity attached to an executing run when a newer run is queued", () => {

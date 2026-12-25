@@ -1,3 +1,4 @@
+import { GitCommandError } from "@t3tools/contracts/git";
 import {
   CheckpointId,
   CheckpointScopeId,
@@ -82,6 +83,7 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
 }
 
 const isCheckpointRollbackExecutionError = Schema.is(CheckpointRollbackExecutionError);
+const isGitCommandError = Schema.is(GitCommandError);
 const isVcsProcessExitError = Schema.is(VcsProcessExitError);
 const isCheckpointRestoreError = Schema.is(CheckpointRestoreError);
 const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingError);
@@ -93,6 +95,13 @@ const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingErro
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
   if (isRuntimePolicyAboveCeilingError(error.cause)) return error.cause.message;
+  // Both name what the person has to do about a worktree, in words written for them.
+  if (
+    isGitCommandError(error.cause) &&
+    (error.cause.reason === "worktree_unregister_confirmation_required" ||
+      error.cause.operation === "GitVcsDriver.repairWorktree")
+  )
+    return error.cause.detail;
   const restoreCause = isCheckpointRestoreError(error.cause) ? error.cause.cause : undefined;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL
     ? GIT_INDEX_LOCKED_DETAIL
@@ -373,24 +382,27 @@ export const layer: Layer.Layer<
               );
             if (leftover) {
               if (!(yield* isolated)) return yield* sharedWorkspace();
-              if (!(yield* isLeftoverWorktreeFolder(fileSystem, path, worktreePath)))
-                return yield* new CheckpointRollbackExecutionError({
-                  reason: "unexpected-failure",
-                  threadId: input.threadId,
-                  providerThreadId: input.providerThreadId,
-                  checkpointId: input.checkpointId,
-                });
-              yield* Effect.uninterruptible(
-                Effect.gen(function* () {
-                  const aside = yield* fileSystem.makeTempDirectory({
-                    directory: path.dirname(worktreePath),
-                    prefix: ".t3-replaced-",
-                  });
-                  yield* fileSystem.rename(worktreePath, path.join(aside, "folder"));
-                  setAside = { worktreePath, aside };
-                }),
-              );
-              yield* recreate;
+              const checkout = { cwd: project.value.workspaceRoot, path: worktreePath };
+              if (!(yield* isLeftoverWorktreeFolder(fileSystem, path, worktreePath))) {
+                // Files without a checkout: reattach Git's registration and rewind in place.
+                yield* gitWorkflow.repairWorktree(checkout);
+              } else {
+                // Nothing is set aside while the registration still awaits a confirmation.
+                const release = yield* gitWorkflow.unregisterMissingWorktree(checkout);
+                if (release.status === "confirmation_required")
+                  yield* gitWorkflow.pruneWorktrees({ ...checkout, forRecreation: true });
+                yield* Effect.uninterruptible(
+                  Effect.gen(function* () {
+                    const aside = yield* fileSystem.makeTempDirectory({
+                      directory: path.dirname(worktreePath),
+                      prefix: ".t3-replaced-",
+                    });
+                    yield* fileSystem.rename(worktreePath, path.join(aside, "folder"));
+                    setAside = { worktreePath, aside };
+                  }),
+                );
+                yield* recreate;
+              }
             } else {
               yield* recreate;
             }

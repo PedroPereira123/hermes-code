@@ -1527,23 +1527,44 @@ const make = Effect.gen(function* () {
     readonly entry: StorageCleanupReportEntry;
   }) {
     const { adminDir, entry, repository } = leftover;
-    if (entry.path === null || path.basename(path.dirname(adminDir)) !== "worktrees") return false;
+    const dropped = { removed: false } as const;
+    const removed = { removed: true } as const;
+    if (entry.path === null || path.basename(path.dirname(adminDir)) !== "worktrees")
+      return dropped;
     const repoCwd = inferRepositoryForAdminDir(adminDir, repository);
     const checkoutState = yield* worktreeGuard.state(entry.path);
-    if (checkoutState === "present") return false;
+    if (checkoutState === "present") return dropped;
     if (checkoutState === "inaccessible") {
       return yield* worktreeGuard.refuse(repoCwd, entry.path);
     }
     if (yield* hasLiveGitMetadata(adminDir)) {
       // Never delete live Git metadata outside Git; delegate to targeted guarded release.
-      yield* git.pruneWorktrees({ cwd: repoCwd, path: entry.path });
+      if ((yield* lstatOrNull(path.join(adminDir, "gitdir"))) === null) {
+        return {
+          removed: false,
+          kept: `Git metadata at ${adminDir} is incomplete (no gitdir), so it was left as it is`,
+        } as const;
+      }
+      const released = yield* git.pruneWorktrees({ cwd: repoCwd, path: entry.path }).pipe(
+        Effect.as(true),
+        Effect.catchIf(
+          (error) => error.reason === "worktree_unregister_confirmation_required",
+          () => Effect.succeed(false),
+        ),
+      );
+      if (!released) {
+        return {
+          removed: false,
+          kept: "The checkout folder is missing. Confirm unregistering it before Git forgets it",
+        } as const;
+      }
       if ((yield* lstatOrNull(adminDir)) !== null) {
         return yield* worktreeGuard.refuse(repoCwd, entry.path);
       }
-      return true;
+      return removed;
     }
     yield* fs.remove(adminDir, { recursive: true });
-    return true;
+    return removed;
   });
   const retryLeftovers = Effect.fn("StorageCleanup.retryLeftovers")(function* (
     entries: StorageCleanupReportEntry[],
@@ -1554,13 +1575,17 @@ const make = Effect.gen(function* () {
       const { adminDir, entry } = leftover;
       if (!(yield* fs.exists(adminDir).pipe(Effect.orElseSucceed(() => true)))) continue;
       const failure = yield* removeLeftover(leftover).pipe(
-        Effect.map((removed) => {
-          if (removed)
+        Effect.map((result) => {
+          if (result.removed)
             entries.push({
               ...entry,
               outcome: "removed",
               reason: "Deleted git metadata an earlier cleanup left behind",
             });
+          else if ("kept" in result) {
+            remaining.push(leftover);
+            entries.push({ ...entry, outcome: "kept", reason: result.kept });
+          }
           return null;
         }),
         Effect.catch((error) => Effect.succeed(error)),

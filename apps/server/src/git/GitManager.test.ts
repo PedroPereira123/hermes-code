@@ -5681,6 +5681,20 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           NodeFS.rmSync(deleted.worktreePath as string, { recursive: true });
           yield* runGit(repoDir, ["worktree", "add", "-b", "unmounted", unmountedPath]);
           NodeFS.renameSync(unmountedPath, `${unmountedPath}-away`);
+          const refused = yield* Effect.flip(prepare);
+          expect(refused).toMatchObject({
+            _tag: "GitCommandError",
+            reason: "worktree_unregister_confirmation_required",
+          });
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const release = { cwd: repoDir, path: deleted.worktreePath as string };
+          const preview = yield* driver.unregisterMissingWorktree(release);
+          if (preview.status !== "confirmation_required") throw new Error(preview.status);
+          const { path: confirmed, token } = preview.confirmation;
+          yield* driver.unregisterMissingWorktree({
+            ...release,
+            confirmation: { path: confirmed, token },
+          });
         }
         const preparing = yield* Effect.forkChild(prepare);
         if (localBranch === "checkout-race") {

@@ -471,6 +471,13 @@ export function createVcsEnvironmentAtoms<R, E>(
       concurrency: vcsCommandConcurrency,
       onSettled: invalidateRefs,
     }),
+    unregisterMissingWorktree: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vcs:unregister-missing-worktree",
+      tag: WS_METHODS.vcsUnregisterMissingWorktree,
+      scheduler: vcsCommandScheduler,
+      concurrency: vcsCommandConcurrency,
+      onSettled: invalidateRefs,
+    }),
     createRef: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:create-ref",
       tag: WS_METHODS.vcsCreateRef,

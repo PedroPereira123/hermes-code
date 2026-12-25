@@ -4758,7 +4758,11 @@ export const make = Effect.gen(function* () {
             // so the entry decides, not the reason. A locked entry stays and the refusal is reported.
             GitCommandError: (error) =>
               releaseDeletedWorktree().pipe(
-                Effect.orElseSucceed(() => false),
+                // A registration awaiting the person's confirmation is theirs to see.
+                Effect.catchIf(
+                  (cause) => cause.reason !== "worktree_unregister_confirmation_required",
+                  () => Effect.succeed(false),
+                ),
                 Effect.flatMap((released) => (released ? create : Effect.fail(error))),
               ),
           }),

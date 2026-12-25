@@ -574,6 +574,8 @@ const OrchestrationV2LastTitleRegeneration = Schema.Struct({
 });
 
 export const WORKSPACE_MISSING_ERROR_CODE = "t3_workspace_missing";
+/** Recreating the workspace first needs the person to confirm unregistering a missing worktree. */
+export const WORKTREE_CONFIRMATION_ERROR_CODE = "t3_worktree_confirmation_required";
 
 const MISSING_WORKSPACE_MESSAGE_PREFIX =
   "This thread's workspace folder no longer exists or is not a directory: ";
