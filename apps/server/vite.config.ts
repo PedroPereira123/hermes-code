@@ -152,6 +152,19 @@ export default mergeConfig(
         // One non-ASCII character makes V8 store a chunk's whole source as UTF-16.
         charset: "ascii",
         keepNames: true,
+        // The compile cache generator finds the server chunk by name, and contracts
+        // also has a server.ts that would emit a second server-*.mjs.
+        chunkFileNames(chunkInfo) {
+          if (
+            chunkInfo.name === "server" &&
+            !chunkInfo.moduleIds.some((id) =>
+              id.replaceAll("\\", "/").endsWith("/apps/server/src/server.ts"),
+            )
+          ) {
+            return "shared-server-[hash].mjs";
+          }
+          return "[name]-[hash].mjs";
+        },
         // The SEA main can only resolve built-ins; bin.ts serves the CLI's chunks from SEA assets.
         ...(packBootstrap ? { codeSplitting: false } : {}),
       },
