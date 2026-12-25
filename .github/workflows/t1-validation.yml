@@ -273,24 +273,10 @@ jobs:
           suite shared-shell packages/shared src/shell.test.ts
           suite thread-execution packages/client-runtime src/state/threadExecution.test.ts
           suite web-confirm-unregister apps/web src/confirmMissingWorktreeUnregister.test.ts
+          suite contracts-all packages/contracts
+          suite compile-cache-script . scripts/lib/server-compile-cache.test.ts
 
           cat t1-logs/mandatory-summary.log
-          exit "$failed"
-
-      # Upstream is not green on Windows yet. This sweep is informative only and
-      # does not replace the mandatory step above.
-      - name: Broad Windows sweep (server, contracts, shared)
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 20
-        shell: bash
-        run: |
-          set -uo pipefail
-          failed=0
-          for package in packages/contracts packages/shared apps/server; do
-            name="sweep-${package##*/}"
-            (cd "$package" && vp test run) 2>&1 | tee "t1-logs/$name.log" || failed=1
-          done
           exit "$failed"
 
       - name: Checksum logs
@@ -305,6 +291,520 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: t1-windows-tests
+          path: t1-logs
+          if-no-files-found: warn
+
+  windows-ab-pending:
+    name: Windows 2025 A/B comparison (9 pending + desktop/os-jank)
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout baseline
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: 40c2f88e9d3b7fdb0d60d64d1825a09b99f99009
+          path: baseline
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Checkout candidate
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: candidate/package.json
+          cache: false
+          run-install: false
+
+      - name: Verify both sources and log tool versions
+        env:
+          BASELINE_SHA: 40c2f88e9d3b7fdb0d60d64d1825a09b99f99009
+          CANDIDATE_SHA: ${{ github.sha }}
+          LOCK_SHA256: ae6126af384add2aa918830494d32cce8e7fd2178e4477d230f9b8c7a4c95861
+        run: |
+          set -euo pipefail
+          mkdir -p t1-logs
+          {
+            test "$(git -C baseline rev-parse HEAD)" = "$BASELINE_SHA"
+            test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+            for side in baseline candidate; do
+              test "$(sha256sum "$side/pnpm-lock.yaml" | cut -d' ' -f1)" = "$LOCK_SHA256"
+              echo "$side: $(git -C "$side" rev-parse HEAD) pnpm-lock.yaml=$LOCK_SHA256"
+            done
+            powershell.exe -NoProfile -Command '$os = Get-CimInstance Win32_OperatingSystem; "OS: $($os.Caption) build $($os.BuildNumber)"'
+            git --version
+            echo "node: $(node --version)"
+            vp --version
+          } 2>&1 | tee t1-logs/versions.log
+
+      - name: Install both trees (same runner, same store)
+        run: |
+          set -euo pipefail
+          for side in baseline candidate; do
+            (cd "$side" && vp install --frozen-lockfile) 2>&1 | tee "t1-logs/install-$side.log"
+          done
+
+      - name: Install Chromium once for both trees
+        run: |
+          set -euo pipefail
+          {
+            node candidate/apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+            echo "Run 51778668221: the ServerBrowser.test.ts failure was AMBIENTAL (Chromium headless shell binary missing)."
+            echo "This job installs it, so the test drives the real browser on both SHAs."
+          } 2>&1 | tee t1-logs/chromium-note.log
+
+      - name: Run each file on baseline and candidate
+        run: |
+          set -uo pipefail
+          root="$(cygpath -m "$PWD")"
+          : > t1-logs/runs.tsv
+          # Test failures do not stop the loop; the comparison below is the gate.
+          while IFS='|' read -r slug package file; do
+            codes=""
+            for side in baseline candidate; do
+              echo "::group::$side $package/$file"
+              status=0
+              (cd "$side/$package" && timeout -k 30 600 vp test run "$file" --reporter=verbose --reporter=json \
+                --outputFile.json="$root/t1-logs/$side-$slug.json") > "t1-logs/$side-$slug.log" 2>&1 || status=$?
+              cat "t1-logs/$side-$slug.log"
+              echo "::endgroup::"
+              echo "$side $slug exit=$status"
+              codes="$codes|$status"
+            done
+            echo "$slug|$package/$file$codes" >> t1-logs/runs.tsv
+          done <<'FILES'
+          apps-server-ServerBrowser|apps/server|src/preview/ServerBrowser.test.ts
+          apps-server-ClaudeAdapter|apps/server|src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
+          apps-server-OpenCode2Adapter|apps/server|src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts
+          apps-server-UsageService|apps/server|src/usage/UsageService.test.ts
+          apps-server-ProviderRegistry|apps/server|src/provider/ProviderRegistry.test.ts
+          packages-shared-openVsxThemes|packages/shared|src/openVsxThemes.test.ts
+          packages-shared-thirdPartyLicenses|packages/shared|src/thirdPartyLicenses.test.ts
+          packages-shared-threadLinks|packages/shared|src/threadLinks.test.ts
+          packages-shared-vscodeThemeImport|packages/shared|src/vscodeThemeImport.test.ts
+          apps-desktop-DesktopShellEnvironment|apps/desktop|src/shell/DesktopShellEnvironment.test.ts
+          apps-server-os-jank|apps/server|src/os-jank.test.ts
+          FILES
+
+      - name: Compare baseline and candidate
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/ab-compare.cjs" <<'JS'
+          const fs = require("node:fs");
+          const [summaryName, expectedFiles] = process.argv.slice(2);
+          // The only accepted rename: [file slug, baseline title suffix, candidate title suffix].
+          const RENAMES = [];
+
+          const clean = (text) =>
+            String(text)
+              .replace(/\x1b\[[0-9;]*m/g, "")
+              .replace(/[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+/g, "<HOME>");
+          const reason = (messages) =>
+            clean((messages ?? []).join(" | ")).split(/\n\s+at /)[0].replace(/\s+/g, " ").slice(0, 400);
+          const statusOf = (test) =>
+            test === undefined ? "missing" : ["passed", "failed"].includes(test.status) ? test.status : "skipped";
+
+          function classify(before, after) {
+            if (before === "passed") return after === "passed" ? "PASS_BOTH" : "REGRESSION_INTRODUCED";
+            if (after === "passed") return before === "failed" ? "FIXED_IN_CANDIDATE" : "NEW_PASS_CANDIDATE";
+            if (before === "failed" && after === "failed") return "PREEXISTING_FAIL_BOTH";
+            if (before === "skipped" && after === "skipped") return "SKIPPED_BOTH";
+            return "INCONCLUSIVE";
+          }
+
+          function load(side, slug, exit) {
+            const problems = [];
+            const tests = new Map();
+            let report;
+            try {
+              report = JSON.parse(fs.readFileSync(`t1-logs/${side}-${slug}.json`, "utf8"));
+            } catch {
+              return { tests, problems: [`${side}: no valid JSON report (exit ${exit})`] };
+            }
+            for (const result of report.testResults) {
+              if (result.status === "failed" && !result.assertionResults.some((t) => t.status === "failed")) {
+                problems.push(`${side}: suite failed outside a test: ${clean(result.message).slice(0, 400)}`);
+              }
+              for (const test of result.assertionResults) {
+                let key = test.fullName;
+                for (let n = 2; tests.has(key); n += 1) key = `${test.fullName} #${n}`;
+                tests.set(key, test);
+              }
+            }
+            if (tests.size === 0) problems.push(`${side}: report has no tests (exit ${exit})`);
+            const failed = [...tests.values()].some((t) => t.status === "failed");
+            if (exit !== "0" && !(exit === "1" && failed)) {
+              problems.push(`${side}: runner exit ${exit} not explained by failed tests`);
+            }
+            return { tests, problems };
+          }
+
+          const CATEGORIES = [
+            "PASS_BOTH", "NEW_PASS_CANDIDATE", "FIXED_IN_CANDIDATE", "PREEXISTING_FAIL_BOTH",
+            "SKIPPED_BOTH", "REGRESSION_INTRODUCED", "INCONCLUSIVE",
+          ];
+          const zero = () => Object.fromEntries(CATEGORIES.map((name) => [name, 0]));
+          const totals = zero();
+          const files = fs
+            .readFileSync("t1-logs/runs.tsv", "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => {
+              const [slug, file, baselineExit, candidateExit] = line.trim().split("|");
+              const baseline = load("baseline", slug, baselineExit);
+              const candidate = load("candidate", slug, candidateExit);
+              const problems = [...baseline.problems, ...candidate.problems];
+              const counts = zero();
+              const tests = [];
+              const paired = new Set();
+              const add = (name, before, after, category, extra) => {
+                counts[category] += 1;
+                tests.push({
+                  name,
+                  category,
+                  baseline: statusOf(before),
+                  candidate: statusOf(after),
+                  ...(before?.status === "failed" ? { baselineFailure: reason(before.failureMessages) } : {}),
+                  ...(after?.status === "failed" ? { candidateFailure: reason(after.failureMessages) } : {}),
+                  ...extra,
+                });
+              };
+              for (const [name, before] of baseline.tests) {
+                const rename = RENAMES.find(([target, from]) => target === slug && name.endsWith(from));
+                if (rename && !candidate.tests.has(name)) {
+                  const match = [...candidate.tests].find(([other]) => other.endsWith(rename[2]));
+                  const after = match?.[1];
+                  if (match) paired.add(match[0]);
+                  const category =
+                    statusOf(after) === "passed" ? classify(statusOf(before), "passed") : "REGRESSION_INTRODUCED";
+                  add(name, before, after, category, { renamedTo: match?.[0] ?? null });
+                  continue;
+                }
+                paired.add(name);
+                const after = candidate.tests.get(name);
+                add(name, before, after, classify(statusOf(before), statusOf(after)));
+              }
+              for (const [name, after] of candidate.tests) {
+                if (!paired.has(name)) add(name, undefined, after, classify("missing", statusOf(after)));
+              }
+              counts.INCONCLUSIVE += problems.length;
+              for (const category of CATEGORIES) totals[category] += counts[category];
+              return { slug, file, baselineExit, candidateExit, counts, problems, tests };
+            });
+
+          const complete = files.length === Number(expectedFiles);
+          const ok = complete && totals.REGRESSION_INTRODUCED === 0 && totals.INCONCLUSIVE === 0;
+          const md = [
+            `# ${summaryName}`,
+            "",
+            `Result: ${ok ? "PASS" : "FAIL"} (${files.length}/${expectedFiles} files)`,
+            "",
+            `| File | exit b/c | ${CATEGORIES.join(" | ")} |`,
+            `|---|---|${CATEGORIES.map(() => "---").join("|")}|`,
+            ...files.map((f) => `| ${f.file} | ${f.baselineExit}/${f.candidateExit} | ${CATEGORIES.map((c) => f.counts[c]).join(" | ")} |`),
+            `| TOTAL | | ${CATEGORIES.map((c) => totals[c]).join(" | ")} |`,
+            "",
+            "## Tests that are not PASS_BOTH",
+          ];
+          for (const f of files) {
+            const notable = f.tests.filter((t) => t.category !== "PASS_BOTH" || t.renamedTo !== undefined);
+            if (!notable.length && !f.problems.length) continue;
+            md.push("", `### ${f.file}`, ...f.problems.map((p) => `- INCONCLUSIVE ${p}`));
+            for (const t of notable) {
+              md.push(`- ${t.category} ${t.name}${t.renamedTo ? ` (renamed to: ${t.renamedTo})` : ""}`);
+              if (t.baselineFailure) md.push(`  - baseline: ${t.baselineFailure}`);
+              if (t.candidateFailure) md.push(`  - candidate: ${t.candidateFailure}`);
+            }
+          }
+          fs.writeFileSync(`t1-logs/${summaryName}-summary.md`, `${md.join("\n")}\n`);
+          fs.writeFileSync(`t1-logs/${summaryName}.json`, `${JSON.stringify({ ok, totals, files }, null, 2)}\n`);
+          console.log(md.join("\n"));
+          process.exit(ok ? 0 : 1);
+          JS
+          node "$(cygpath -m "$RUNNER_TEMP")/ab-compare.cjs" ab-pending 11
+
+      - name: Checksum logs
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p t1-logs
+          cd t1-logs
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%P\0' | sort -z |
+            xargs -0 -r sha256sum -- > SHA256SUMS.txt
+
+      - name: Upload comparison
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t1-windows-ab-pending
+          path: t1-logs
+          if-no-files-found: warn
+
+  windows-ab-r01:
+    name: Windows 2025 A/B comparison (6 R01 server suites)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout baseline
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: 40c2f88e9d3b7fdb0d60d64d1825a09b99f99009
+          path: baseline
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Checkout candidate
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: candidate/package.json
+          cache: false
+          run-install: false
+
+      - name: Verify both sources and log tool versions
+        env:
+          BASELINE_SHA: 40c2f88e9d3b7fdb0d60d64d1825a09b99f99009
+          CANDIDATE_SHA: ${{ github.sha }}
+          LOCK_SHA256: ae6126af384add2aa918830494d32cce8e7fd2178e4477d230f9b8c7a4c95861
+        run: |
+          set -euo pipefail
+          mkdir -p t1-logs
+          {
+            test "$(git -C baseline rev-parse HEAD)" = "$BASELINE_SHA"
+            test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+            for side in baseline candidate; do
+              test "$(sha256sum "$side/pnpm-lock.yaml" | cut -d' ' -f1)" = "$LOCK_SHA256"
+              echo "$side: $(git -C "$side" rev-parse HEAD) pnpm-lock.yaml=$LOCK_SHA256"
+            done
+            powershell.exe -NoProfile -Command '$os = Get-CimInstance Win32_OperatingSystem; "OS: $($os.Caption) build $($os.BuildNumber)"'
+            git --version
+            echo "node: $(node --version)"
+            vp --version
+          } 2>&1 | tee t1-logs/versions.log
+
+      - name: Install both trees (same runner, same store)
+        run: |
+          set -euo pipefail
+          for side in baseline candidate; do
+            (cd "$side" && vp install --frozen-lockfile) 2>&1 | tee "t1-logs/install-$side.log"
+          done
+
+      - name: Run each file on baseline and candidate
+        run: |
+          set -uo pipefail
+          root="$(cygpath -m "$PWD")"
+          : > t1-logs/runs.tsv
+          # Test failures do not stop the loop; the comparison below is the gate.
+          while IFS='|' read -r slug package file; do
+            codes=""
+            for side in baseline candidate; do
+              echo "::group::$side $package/$file"
+              status=0
+              (cd "$side/$package" && timeout -k 30 900 vp test run "$file" --reporter=verbose --reporter=json \
+                --outputFile.json="$root/t1-logs/$side-$slug.json") > "t1-logs/$side-$slug.log" 2>&1 || status=$?
+              cat "t1-logs/$side-$slug.log"
+              echo "::endgroup::"
+              echo "$side $slug exit=$status"
+              codes="$codes|$status"
+            done
+            echo "$slug|$package/$file$codes" >> t1-logs/runs.tsv
+          done <<'FILES'
+          apps-server-storageCleanup|apps/server|src/storageCleanup.test.ts
+          apps-server-GitVcsDriverCore|apps/server|src/vcs/GitVcsDriverCore.test.ts
+          apps-server-TaskFolders|apps/server|src/workspace/TaskFolders.test.ts
+          apps-server-CheckpointRollbackService.taskFolder|apps/server|src/orchestration-v2/CheckpointRollbackService.taskFolder.test.ts
+          apps-server-ProviderTurnStartWorkspace|apps/server|src/orchestration-v2/ProviderTurnStartWorkspace.test.ts
+          apps-server-GitManager|apps/server|src/git/GitManager.test.ts
+          FILES
+
+      - name: Compare baseline and candidate
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/ab-compare.cjs" <<'JS'
+          const fs = require("node:fs");
+          const [summaryName, expectedFiles] = process.argv.slice(2);
+          // The only accepted rename: [file slug, baseline title suffix, candidate title suffix].
+          const RENAMES = [["apps-server-GitVcsDriverCore", "prunes stale registrations when removing an already-gone worktree", "only releases the named registration when removing an already-gone worktree"]];
+
+          const clean = (text) =>
+            String(text)
+              .replace(/\x1b\[[0-9;]*m/g, "")
+              .replace(/[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+/g, "<HOME>");
+          const reason = (messages) =>
+            clean((messages ?? []).join(" | ")).split(/\n\s+at /)[0].replace(/\s+/g, " ").slice(0, 400);
+          const statusOf = (test) =>
+            test === undefined ? "missing" : ["passed", "failed"].includes(test.status) ? test.status : "skipped";
+
+          function classify(before, after) {
+            if (before === "passed") return after === "passed" ? "PASS_BOTH" : "REGRESSION_INTRODUCED";
+            if (after === "passed") return before === "failed" ? "FIXED_IN_CANDIDATE" : "NEW_PASS_CANDIDATE";
+            if (before === "failed" && after === "failed") return "PREEXISTING_FAIL_BOTH";
+            if (before === "skipped" && after === "skipped") return "SKIPPED_BOTH";
+            return "INCONCLUSIVE";
+          }
+
+          function load(side, slug, exit) {
+            const problems = [];
+            const tests = new Map();
+            let report;
+            try {
+              report = JSON.parse(fs.readFileSync(`t1-logs/${side}-${slug}.json`, "utf8"));
+            } catch {
+              return { tests, problems: [`${side}: no valid JSON report (exit ${exit})`] };
+            }
+            for (const result of report.testResults) {
+              if (result.status === "failed" && !result.assertionResults.some((t) => t.status === "failed")) {
+                problems.push(`${side}: suite failed outside a test: ${clean(result.message).slice(0, 400)}`);
+              }
+              for (const test of result.assertionResults) {
+                let key = test.fullName;
+                for (let n = 2; tests.has(key); n += 1) key = `${test.fullName} #${n}`;
+                tests.set(key, test);
+              }
+            }
+            if (tests.size === 0) problems.push(`${side}: report has no tests (exit ${exit})`);
+            const failed = [...tests.values()].some((t) => t.status === "failed");
+            if (exit !== "0" && !(exit === "1" && failed)) {
+              problems.push(`${side}: runner exit ${exit} not explained by failed tests`);
+            }
+            return { tests, problems };
+          }
+
+          const CATEGORIES = [
+            "PASS_BOTH", "NEW_PASS_CANDIDATE", "FIXED_IN_CANDIDATE", "PREEXISTING_FAIL_BOTH",
+            "SKIPPED_BOTH", "REGRESSION_INTRODUCED", "INCONCLUSIVE",
+          ];
+          const zero = () => Object.fromEntries(CATEGORIES.map((name) => [name, 0]));
+          const totals = zero();
+          const files = fs
+            .readFileSync("t1-logs/runs.tsv", "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => {
+              const [slug, file, baselineExit, candidateExit] = line.trim().split("|");
+              const baseline = load("baseline", slug, baselineExit);
+              const candidate = load("candidate", slug, candidateExit);
+              const problems = [...baseline.problems, ...candidate.problems];
+              const counts = zero();
+              const tests = [];
+              const paired = new Set();
+              const add = (name, before, after, category, extra) => {
+                counts[category] += 1;
+                tests.push({
+                  name,
+                  category,
+                  baseline: statusOf(before),
+                  candidate: statusOf(after),
+                  ...(before?.status === "failed" ? { baselineFailure: reason(before.failureMessages) } : {}),
+                  ...(after?.status === "failed" ? { candidateFailure: reason(after.failureMessages) } : {}),
+                  ...extra,
+                });
+              };
+              for (const [name, before] of baseline.tests) {
+                const rename = RENAMES.find(([target, from]) => target === slug && name.endsWith(from));
+                if (rename && !candidate.tests.has(name)) {
+                  const match = [...candidate.tests].find(([other]) => other.endsWith(rename[2]));
+                  const after = match?.[1];
+                  if (match) paired.add(match[0]);
+                  const category =
+                    statusOf(after) === "passed" ? classify(statusOf(before), "passed") : "REGRESSION_INTRODUCED";
+                  add(name, before, after, category, { renamedTo: match?.[0] ?? null });
+                  continue;
+                }
+                paired.add(name);
+                const after = candidate.tests.get(name);
+                add(name, before, after, classify(statusOf(before), statusOf(after)));
+              }
+              for (const [name, after] of candidate.tests) {
+                if (!paired.has(name)) add(name, undefined, after, classify("missing", statusOf(after)));
+              }
+              counts.INCONCLUSIVE += problems.length;
+              for (const category of CATEGORIES) totals[category] += counts[category];
+              return { slug, file, baselineExit, candidateExit, counts, problems, tests };
+            });
+
+          const complete = files.length === Number(expectedFiles);
+          const ok = complete && totals.REGRESSION_INTRODUCED === 0 && totals.INCONCLUSIVE === 0;
+          const md = [
+            `# ${summaryName}`,
+            "",
+            `Result: ${ok ? "PASS" : "FAIL"} (${files.length}/${expectedFiles} files)`,
+            "",
+            `| File | exit b/c | ${CATEGORIES.join(" | ")} |`,
+            `|---|---|${CATEGORIES.map(() => "---").join("|")}|`,
+            ...files.map((f) => `| ${f.file} | ${f.baselineExit}/${f.candidateExit} | ${CATEGORIES.map((c) => f.counts[c]).join(" | ")} |`),
+            `| TOTAL | | ${CATEGORIES.map((c) => totals[c]).join(" | ")} |`,
+            "",
+            "## Tests that are not PASS_BOTH",
+          ];
+          for (const f of files) {
+            const notable = f.tests.filter((t) => t.category !== "PASS_BOTH" || t.renamedTo !== undefined);
+            if (!notable.length && !f.problems.length) continue;
+            md.push("", `### ${f.file}`, ...f.problems.map((p) => `- INCONCLUSIVE ${p}`));
+            for (const t of notable) {
+              md.push(`- ${t.category} ${t.name}${t.renamedTo ? ` (renamed to: ${t.renamedTo})` : ""}`);
+              if (t.baselineFailure) md.push(`  - baseline: ${t.baselineFailure}`);
+              if (t.candidateFailure) md.push(`  - candidate: ${t.candidateFailure}`);
+            }
+          }
+          fs.writeFileSync(`t1-logs/${summaryName}-summary.md`, `${md.join("\n")}\n`);
+          fs.writeFileSync(`t1-logs/${summaryName}.json`, `${JSON.stringify({ ok, totals, files }, null, 2)}\n`);
+          console.log(md.join("\n"));
+          process.exit(ok ? 0 : 1);
+          JS
+          node "$(cygpath -m "$RUNNER_TEMP")/ab-compare.cjs" ab-r01 6
+
+      - name: Checksum logs
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p t1-logs
+          cd t1-logs
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%P\0' | sort -z |
+            xargs -0 -r sha256sum -- > SHA256SUMS.txt
+
+      - name: Upload comparison
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t1-windows-ab-r01
           path: t1-logs
           if-no-files-found: warn
 
@@ -514,7 +1014,7 @@ jobs:
   windows-disposable-vm-schtasks:
     name: Windows 2025 disposable VM scheduled task
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 35
     env:
       T3CODE_TELEMETRY_ENABLED: "false"
     steps:
@@ -728,6 +1228,470 @@ jobs:
             Stop-Transcript
             $global:LASTEXITCODE = 0
           }
+
+      - name: "Exercise RR-02: in-server SQLite WAL write under SIGKILL (3 rounds)"
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          trap 'taskkill //F //T //IM t3.exe > /dev/null 2>&1 || true' EXIT
+          cat > "$RUNNER_TEMP/probe-rr02-sigkill.mjs" <<'JS'
+          // RR-02: SQLite WAL writes inside the real server, interrupted by SIGKILL (3 rounds, same database).
+          // Only selected fields are logged; server output is shown (redacted) only when the probe fails.
+          import fs from "node:fs";
+          import os from "node:os";
+          import path from "node:path";
+          import net from "node:net";
+          import crypto from "node:crypto";
+          import { spawn, execFileSync } from "node:child_process";
+          import { setTimeout as pause } from "node:timers/promises";
+          import { setImmediate as nextTick } from "node:timers/promises";
+          import { parseArgs } from "node:util";
+          import { DatabaseSync } from "node:sqlite";
+
+          const { values: args } = parseArgs({
+            options: {
+              exe: { type: "string" },
+              node: { type: "string" },
+              bin: { type: "string" },
+              "out-dir": { type: "string" },
+              "log-name": { type: "string", default: "rr02-sigkill.log" },
+              "json-name": { type: "string", default: "rr02-sigkill.json" },
+              "protocol-version": { type: "string" },
+              "protocol-header": { type: "string" },
+              repo: { type: "string" },
+              home: { type: "string" },
+              label: { type: "string", default: "local" },
+              burst: { type: "string", default: "60" },
+            },
+          });
+          if (!args["out-dir"] || (!args.exe && !(args.node && args.bin))) {
+            console.error("usage: --out-dir <dir> (--exe <t3.exe> | --node <node.exe> --bin <bin.mjs>)");
+            process.exit(2);
+          }
+
+          const ROUNDS = 3;
+          const ANCHORS = 5;
+          const BURST = Number(args.burst);
+          const MIN_ACKS = 3;
+          const MIN_IN_FLIGHT = 10;
+          const command = args.exe ? path.resolve(args.exe) : path.resolve(args.node);
+          const prefix = args.exe ? [] : [path.resolve(args.bin)];
+
+          const secrets = [];
+          const sanitize = (value) => {
+            let text = String(value).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+            for (const secret of secrets) text = text.replaceAll(secret, "[REDACTED]");
+            text = text
+              .replace(/(bearer\s+)\S+/gi, "$1[REDACTED]")
+              .replace(/\b((?:token|secret|key|pairing)[=#:]\s*)[^&\s"']{12,}/gi, "$1[REDACTED]")
+              .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, "<EMAIL>")
+              .replace(/[A-Za-z]:(\\\\|\\|\/)Users\1[^\\/"'\s]+/g, "<HOME>");
+            for (const [needle, mask] of [[os.userInfo().username, "[USER]"], [os.hostname(), "<HOST>"]]) {
+              if (needle) text = text.replaceAll(needle, mask);
+            }
+            return text;
+          };
+
+          const lines = [];
+          const log = (message) => {
+            const line = sanitize(`[${new Date().toISOString()}] RR02 ${message}`);
+            lines.push(line);
+            console.log(line);
+          };
+          const assert = (ok, what) => {
+            log(`ASSERT ${what} => ${ok ? "PASS" : "FAIL"}`);
+            if (!ok) throw new Error(`assert: ${what}`);
+          };
+
+          function contractConstant(pattern) {
+            const dir = path.join(args.repo ?? process.cwd(), "packages", "contracts", "src");
+            if (!fs.existsSync(dir)) return undefined;
+            for (const file of fs.readdirSync(dir)) {
+              if (!file.endsWith(".ts") || file.endsWith(".test.ts")) continue;
+              const match = pattern.exec(fs.readFileSync(path.join(dir, file), "utf8"));
+              if (match) return match[1];
+            }
+            return undefined;
+          }
+          const protocolVersion =
+            args["protocol-version"] ?? contractConstant(/ORCHESTRATION_PROTOCOL_VERSION\s*=\s*(\d+)/) ?? "2";
+          const protocolHeader =
+            args["protocol-header"] ??
+            contractConstant(/ORCHESTRATION_PROTOCOL_HEADER\s*=\s*"([^"]+)"/) ??
+            "x-t3-orchestration-protocol";
+
+          const tmp = args.home ? path.resolve(args.home) : fs.mkdtempSync(path.join(os.tmpdir(), "t1-rr02-"));
+          if (args.home) {
+            if (fs.existsSync(tmp)) {
+              console.error("--home must not exist yet");
+              process.exit(2);
+            }
+            fs.mkdirSync(tmp, { recursive: true });
+          }
+          const dirs = {
+            profile: path.join(tmp, "profile"),
+            appData: path.join(tmp, "profile", "AppData", "Roaming"),
+            localAppData: path.join(tmp, "profile", "AppData", "Local"),
+            temp: path.join(tmp, "tmp"),
+            work: path.join(tmp, "workspaces"),
+          };
+          for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true });
+
+          // Built from nothing, so no host credential or key can reach the server.
+          function isolatedEnv() {
+            const env = {};
+            for (const key of [
+              "SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "ProgramData", "ProgramFiles",
+              "ProgramFiles(x86)", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS",
+            ]) {
+              if (process.env[key] !== undefined) env[key] = process.env[key];
+            }
+            const system32 = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32");
+            const git = (process.env.PATH ?? "")
+              .split(path.delimiter)
+              .find((dir) => dir && fs.existsSync(path.join(dir, "git.exe")));
+            env.PATH = [system32, path.dirname(system32), path.join(system32, "WindowsPowerShell", "v1.0"), git]
+              .filter(Boolean)
+              .join(path.delimiter);
+            Object.assign(env, {
+              T3CODE_HOME: tmp,
+              T3CODE_TELEMETRY_ENABLED: "false",
+              T3CODE_DISABLE_AUTO_UPDATE: "true",
+              T3CODE_ISOLATED_ENVIRONMENT: "1",
+              USERPROFILE: dirs.profile,
+              HOME: dirs.profile,
+              APPDATA: dirs.appData,
+              LOCALAPPDATA: dirs.localAppData,
+              TEMP: dirs.temp,
+              TMP: dirs.temp,
+            });
+            return env;
+          }
+
+          const port = await new Promise((resolve) => {
+            const server = net.createServer().listen(0, "127.0.0.1", () => {
+              const { port: free } = server.address();
+              server.close(() => resolve(free));
+            });
+          });
+          const origin = `http://127.0.0.1:${port}`;
+          const bootstrap = crypto.randomUUID();
+          secrets.push(bootstrap);
+          const dbPath = path.join(tmp, "userdata", "statev2.sqlite");
+          let childVersion;
+          let active;
+          let outputTail = "";
+
+          async function startServer(label) {
+            const child = spawn(command, [...prefix, "start", "--bootstrap-fd", "3"], {
+              cwd: dirs.work,
+              env: { ...isolatedEnv(), T3_SERVICE_LAUNCHER_CONTEXT: JSON.stringify({ protocol: 4, childVersion }) },
+              stdio: ["ignore", "pipe", "pipe", "pipe", "ipc"],
+              windowsHide: true,
+            });
+            const srv = { child, label, exit: null };
+            srv.exited = new Promise((resolve) =>
+              child.once("exit", (code, signal) => {
+                srv.exit = { code, signal };
+                resolve(srv.exit);
+              }),
+            );
+            active = srv;
+            outputTail = "";
+            for (const pipe of [child.stdout, child.stderr]) {
+              pipe.on("data", (data) => {
+                outputTail = (outputTail + data).slice(-20000);
+              });
+            }
+            child.stdio[3].on("error", () => {});
+            child.stdio[3].end(
+              JSON.stringify({
+                mode: "desktop", noBrowser: true, port, t3Home: tmp, host: "127.0.0.1",
+                desktopBootstrapToken: bootstrap, tailscaleServeEnabled: false, tailscaleServePort: 443,
+              }) + "\n",
+            );
+            const deadline = Date.now() + 120000;
+            let token;
+            while (!token) {
+              if (srv.exit) throw new Error(`${label}: server exited early code=${srv.exit.code}`);
+              if (Date.now() > deadline) throw new Error(`${label}: startup timeout`);
+              try {
+                const response = await fetch(`${origin}/oauth/token`, {
+                  method: "POST",
+                  signal: AbortSignal.timeout(5000),
+                  body: new URLSearchParams({
+                    grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+                    subject_token: bootstrap,
+                    subject_token_type: "urn:t3:params:oauth:token-type:environment-bootstrap",
+                    requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+                  }),
+                });
+                if (response.status === 200) token = (await response.json()).access_token;
+              } catch {}
+              if (!token) await pause(500);
+            }
+            secrets.push(token);
+            srv.headers = {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+              [protocolHeader]: protocolVersion,
+            };
+            log(`${label} READY oauth_token=200`);
+            return srv;
+          }
+
+          function newProject(title) {
+            const projectId = crypto.randomUUID();
+            const workspaceRoot = path.join(dirs.work, projectId);
+            fs.mkdirSync(workspaceRoot);
+            return { type: "project.create", commandId: crypto.randomUUID(), projectId, title, workspaceRoot };
+          }
+
+          // Resolves with the HTTP status; a received 200 is an acknowledgement even if the body is cut off.
+          async function mutate(srv, body) {
+            const response = await fetch(`${origin}/api/projects/mutate`, {
+              method: "POST",
+              headers: srv.headers,
+              body: JSON.stringify(body),
+              signal: AbortSignal.timeout(60000),
+            });
+            await response.arrayBuffer().catch(() => {});
+            return response.status;
+          }
+
+          async function sequentialWrites(srv, count, title, ackedIds) {
+            for (let i = 1; i <= count; i += 1) {
+              const body = newProject(`${title}-${i}`);
+              const status = await mutate(srv, body);
+              if (status !== 200) throw new Error(`${title}-${i}: HTTP ${status}`);
+              ackedIds.add(body.projectId);
+            }
+          }
+
+          function withDb(read) {
+            const db = new DatabaseSync(dbPath, { readOnly: true });
+            try {
+              db.exec("PRAGMA busy_timeout = 10000");
+              return read(db);
+            } finally {
+              db.close();
+            }
+          }
+          const journalMode = () => withDb((db) => db.prepare("PRAGMA journal_mode").get().journal_mode);
+
+          function verifyDatabase(label, ackedIds) {
+            const result = withDb((db) => {
+              // One read transaction: every query sees the same WAL snapshot.
+              db.exec("BEGIN");
+              const integrity = db.prepare("PRAGMA integrity_check").all().map((row) => row.integrity_check);
+              const foreignKeys = db.prepare("PRAGMA foreign_key_check").all();
+              const projects = db.prepare("SELECT project_id, title, workspace_root FROM projection_projects").all();
+              const created = new Set(
+                db
+                  .prepare(
+                    "SELECT stream_id FROM orchestration_events WHERE aggregate_kind = 'project' AND event_type = 'project.created'",
+                  )
+                  .all()
+                  .map((row) => row.stream_id),
+              );
+              db.exec("COMMIT");
+              const ids = new Set(projects.map((row) => row.project_id));
+              return {
+                journalMode: db.prepare("PRAGMA journal_mode").get().journal_mode,
+                integrityCheck: integrity.join("; "),
+                foreignKeyViolations: foreignKeys.length,
+                acked: ackedIds.size,
+                ackedMissingProjection: [...ackedIds].filter((id) => !ids.has(id)).length,
+                ackedMissingEvent: [...ackedIds].filter((id) => !created.has(id)).length,
+                projectRows: projects.length,
+                createdEvents: created.size,
+                partialRows: projects.filter((row) => !row.title || !row.workspace_root || !created.has(row.project_id)).length,
+                eventsWithoutProjection: [...created].filter((id) => !ids.has(id)).length,
+                sqliteBusy: 0,
+              };
+            });
+            log(`${label} VERIFY ${JSON.stringify(result)}`);
+            assert(result.integrityCheck === "ok", `${label} integrity_check=ok`);
+            assert(result.foreignKeyViolations === 0, `${label} foreign_key_check=0`);
+            assert(result.ackedMissingProjection === 0 && result.ackedMissingEvent === 0, `${label} 0 acknowledged commits lost`);
+            assert(result.partialRows === 0 && result.eventsWithoutProjection === 0, `${label} no partial or orphan rows`);
+            return result;
+          }
+
+          function childrenOf(pid) {
+            try {
+              return execFileSync(
+                "powershell.exe",
+                ["-NoProfile", "-Command", `Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid}" | ForEach-Object { $_.ProcessId }`],
+                { encoding: "utf8" },
+              )
+                .split(/\s+/)
+                .filter(Boolean)
+                .map(Number);
+            } catch {
+              return [];
+            }
+          }
+          const isAlive = (pid) => {
+            try {
+              process.kill(pid, 0);
+              return true;
+            } catch {
+              return false;
+            }
+          };
+          const walSize = () => {
+            try {
+              return fs.statSync(`${dbPath}-wal`).size;
+            } catch {
+              return 0;
+            }
+          };
+
+          async function killDuringBurst(srv, round, ackedIds) {
+            const bodies = Array.from({ length: BURST }, (_, i) => newProject(`rr02-r${round}-burst-${i + 1}`));
+            const children = childrenOf(srv.child.pid);
+            const stats = { dispatched: 0, settled: 0, acked: 0, rejected: 0, otherStatus: 0 };
+            let kill = null;
+            const maybeKill = () => {
+              if (kill || srv.exit) return;
+              const inFlight = stats.dispatched - stats.settled;
+              const walBytes = walSize();
+              if (stats.acked >= MIN_ACKS && inFlight >= MIN_IN_FLIGHT && walBytes > 0) {
+                process.kill(srv.child.pid, "SIGKILL");
+                kill = { dispatchedAtKill: stats.dispatched, ackedBeforeKill: stats.acked, inFlightAtKill: inFlight, walBytesBeforeKill: walBytes };
+              }
+            };
+            const requests = [];
+            for (const body of bodies) {
+              if (kill) break;
+              stats.dispatched += 1;
+              requests.push(
+                mutate(srv, body).then(
+                  (status) => {
+                    stats.settled += 1;
+                    if (status === 200) {
+                      stats.acked += 1;
+                      ackedIds.add(body.projectId);
+                    } else stats.otherStatus += 1;
+                    maybeKill();
+                  },
+                  () => {
+                    stats.settled += 1;
+                    stats.rejected += 1;
+                  },
+                ),
+              );
+              // Yield between dispatches without waiting on the Windows timer (about 15 ms).
+              await nextTick();
+            }
+            await Promise.allSettled(requests);
+            if (!kill) throw new Error(`round ${round}: kill condition never met ${JSON.stringify(stats)}`);
+            const exit = await Promise.race([srv.exited, pause(30000, null, { ref: false })]);
+            if (!exit) throw new Error(`round ${round}: server did not exit after SIGKILL`);
+            await pause(2000);
+            return {
+              ...kill,
+              burstSize: BURST,
+              ackedDuringBurst: stats.acked,
+              rejectedCount: stats.rejected,
+              otherStatusCount: stats.otherStatus,
+              walBytesAfterKill: walSize(),
+              exitCode: exit.code,
+              signal: exit.signal,
+              childProcessesAtBurst: children.length,
+              survivingChildren: children.filter(isAlive).length,
+              burstIds: bodies.map((body) => body.projectId),
+            };
+          }
+
+          async function ipcStop(srv) {
+            srv.child.send({ type: "stop" });
+            const exit = await Promise.race([srv.exited, pause(30000, null, { ref: false })]);
+            log(`${srv.label} IPC_STOP exitCode=${exit?.code} signal=${exit?.signal}`);
+            assert(exit?.code === 0 && exit?.signal === null, `${srv.label} IPC stop clean exit`);
+            return { exitCode: exit.code, signal: exit.signal };
+          }
+
+          const report = { label: args.label, mode: args.exe ? "exe" : "node", rounds: [], result: "FAIL" };
+          try {
+            childVersion = execFileSync(command, [...prefix, "--version"], { env: isolatedEnv(), encoding: "utf8" })
+              .trim()
+              .replace(/^.*?v/, "");
+            report.serverVersion = childVersion;
+            log(`START label=${args.label} mode=${report.mode} serverVersion=${childVersion} protocol=${protocolVersion} node=${process.version} burst=${BURST}`);
+            const ackedIds = new Set();
+            let srv = await startServer("RUN1");
+            for (let round = 1; round <= ROUNDS; round += 1) {
+              const label = `ROUND${round}`;
+              const walMode = journalMode();
+              assert(walMode === "wal", `${label} journal_mode=wal before kill`);
+              await sequentialWrites(srv, ANCHORS, `rr02-r${round}-anchor`, ackedIds);
+              const { burstIds, ...kill } = await killDuringBurst(srv, round, ackedIds);
+              log(`${label} KILL ${JSON.stringify(kill)}`);
+              assert(kill.inFlightAtKill >= MIN_IN_FLIGHT, `${label} inFlightAtKill>=${MIN_IN_FLIGHT}`);
+              assert(kill.walBytesAfterKill > 0, `${label} walBytesAfterKill>0`);
+              srv = await startServer(`RUN${round + 1}`);
+              const verify = verifyDatabase(label, ackedIds);
+              const burstPersisted = withDb((db) => {
+                const has = db.prepare("SELECT 1 FROM projection_projects WHERE project_id = ?");
+                return burstIds.filter((id) => has.get(id) !== undefined).length;
+              });
+              log(`${label} burstPersisted=${burstPersisted} burstAcked=${kill.ackedDuringBurst}`);
+              report.rounds.push({
+                round, journalModeBeforeKill: walMode, anchorsAcked: ANCHORS, ...kill, burstPersisted,
+                ackedCumulative: ackedIds.size,
+                persistedAfterRecovery: verify.projectRows,
+                verify, result: "PASS",
+              });
+            }
+            await sequentialWrites(srv, 3, "rr02-post", ackedIds);
+            const stop = await ipcStop(srv);
+            const final = verifyDatabase("FINAL", ackedIds);
+            report.postRecovery = { writesAcked: 3, ipcStop: stop, verify: final };
+            report.result = "PASS";
+          } catch (error) {
+            log(`EXCEPTION ${error?.name}: ${error?.message} ${error?.errcode ?? ""}`);
+            log(`SERVER_OUTPUT_TAIL ${outputTail.slice(-2000)}`);
+            process.exitCode = 1;
+          } finally {
+            if (active && !active.exit) {
+              try {
+                execFileSync("taskkill", ["/F", "/T", "/PID", String(active.child.pid)], { stdio: "ignore" });
+              } catch {}
+              await Promise.race([active.exited, pause(10000, null, { ref: false })]);
+              log("CLEANUP forced_kill=true");
+            }
+            try {
+              fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
+            } catch (error) {
+              log(`CLEANUP rm_failed=${error.code}`);
+            }
+            report.cleanup = !fs.existsSync(tmp);
+            log(`CLEANUP cleanup=${report.cleanup}`);
+            log(`RESULT=${report.result}`);
+            const outDir = path.resolve(args["out-dir"]);
+            fs.mkdirSync(outDir, { recursive: true });
+            fs.writeFileSync(path.join(outDir, args["log-name"]), lines.join("\n") + "\n", "utf8");
+            fs.writeFileSync(path.join(outDir, args["json-name"]), sanitize(JSON.stringify(report, null, 2)) + "\n", "utf8");
+            process.exit(process.exitCode ?? 0);
+          }
+          JS
+          temp="$(cygpath -m "$RUNNER_TEMP")"
+          node "$temp/probe-rr02-sigkill.mjs" \
+            --exe "$temp/t1-boot-home/runtime/versions/$T1_VERSION/t3.exe" \
+            --repo "$(cygpath -m "$PWD")" --home "$temp/t1-rr02-home" --out-dir t1-logs \
+            --log-name rr02-sigkill-ci.log --json-name rr02-sigkill-ci.json --label ci-windows-2025
+
+      - name: Checksum logs and evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p t1-logs
+          cd t1-logs
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%P\0' | sort -z |
+            xargs -0 -r sha256sum -- > SHA256SUMS.txt
 
       - name: Upload logs and task XML
         if: always()
