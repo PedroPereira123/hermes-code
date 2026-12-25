@@ -1,0 +1,635 @@
+# Non-publishing T1 validation on free standard runners. No secrets, no releases,
+# no packages: it only builds, tests and uploads logs and checksums as artifacts.
+name: T1 Validation
+
+on:
+  push:
+    branches:
+      - t1/remediation/t1-candidate
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: t1-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ubuntu-checks:
+    name: Ubuntu checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Ensure Electron runtime is installed
+        run: vp run --filter @t3tools/desktop ensure:electron
+
+      - name: Check unused code
+        run: |
+          mkdir -p t1-logs
+          vp run knip:check 2>&1 | tee t1-logs/knip.log
+
+      - name: Check i18n catalogs
+        if: ${{ !cancelled() }}
+        run: vp run i18n:check 2>&1 | tee t1-logs/i18n.log
+
+      - name: Check (format, lint and typecheck with Effect diagnostics)
+        if: ${{ !cancelled() }}
+        run: vpr check 2>&1 | tee t1-logs/vpr-check.log
+
+      - name: Diagnose plain vp lint against effect-tsgo vp lint
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          set +e
+          vp lint > t1-logs/lint-plain.log 2>&1
+          echo "vp lint exit: $?" | tee t1-logs/lint-diagnostic.log
+          vp exec effect-tsgo vp lint > t1-logs/lint-effect-tsgo.log 2>&1
+          echo "effect-tsgo vp lint exit: $?" | tee -a t1-logs/lint-diagnostic.log
+          if grep -q "Unknown plugin: 'effecttsgo'" t1-logs/lint-plain.log; then
+            echo "Confirmed: plain vp lint fails with Unknown plugin: 'effecttsgo'." | tee -a t1-logs/lint-diagnostic.log
+          else
+            echo "NOT confirmed: plain vp lint did not report the unknown plugin." | tee -a t1-logs/lint-diagnostic.log
+            tail -n 30 t1-logs/lint-plain.log
+            exit 1
+          fi
+
+      - name: Install Chromium for web browser tests
+        if: ${{ !cancelled() }}
+        run: node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
+
+      - name: Test contracts, shared, client-runtime and web
+        if: ${{ !cancelled() }}
+        run: |
+          failed=0
+          for package in contracts shared client-runtime web; do
+            echo "::group::@t3tools/$package"
+            vp run --filter "@t3tools/$package" test 2>&1 | tee "t1-logs/test-$package.log" || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"
+
+      - name: Checksum logs
+        if: always()
+        run: |
+          mkdir -p t1-logs
+          (cd t1-logs && sha256sum -- *.log > SHA256SUMS.txt) || true
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t1-ubuntu-checks
+          path: t1-logs
+          if-no-files-found: warn
+
+  windows-tests:
+    name: Windows 2025 tests
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Log tool versions
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force t1-logs | Out-Null
+          & {
+            Get-CimInstance Win32_OperatingSystem | ForEach-Object { "OS: $($_.Caption) $($_.Version) build $($_.BuildNumber)" }
+            "Windows PowerShell: $(powershell.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()')"
+            "pwsh: $($PSVersionTable.PSVersion)"
+            git --version
+            "node: $(node --version)"
+          } | Tee-Object t1-logs/versions.log
+
+      - name: Install
+        shell: bash
+        run: vp install 2>&1 | tee t1-logs/install.log
+
+      - name: Mandatory T1 suites
+        shell: bash
+        run: |
+          set -uo pipefail
+          root="$(cygpath -m "$PWD")"
+          failed=0
+          : > t1-logs/mandatory-summary.log
+
+          # A `-t` filter that matches nothing still exits 0, so every suite must report passed tests.
+          suite() {
+            local name="$1" dir="$2"
+            shift 2
+            local status=0
+            echo "::group::$name"
+            (cd "$dir" && vp test run "$@" --reporter=verbose --reporter=json \
+              --outputFile.json="$root/t1-logs/$name.json") 2>&1 | tee "t1-logs/$name.log" || status=$?
+            echo "::endgroup::"
+            node -e '
+              const [file, name, status] = process.argv.slice(1);
+              let report;
+              try { report = JSON.parse(require("fs").readFileSync(file, "utf8")); }
+              catch { console.log(`FAIL ${name}: no report (exit ${status})`); process.exit(1); }
+              const tests = report.testResults.flatMap((result) => result.assertionResults);
+              const skippedPowerShell = name.startsWith("setup-")
+                ? tests.filter((t) => t.status !== "passed" && t.status !== "failed" && /PowerShell/.test(t.fullName))
+                : [];
+              const ok = status === "0" && report.numFailedTests === 0 && report.numPassedTests > 0 && skippedPowerShell.length === 0;
+              console.log(`${ok ? "PASS" : "FAIL"} ${name}: passed=${report.numPassedTests} failed=${report.numFailedTests} skipped=${report.numPendingTests} skippedPowerShell=${skippedPowerShell.length} exit=${status}`);
+              for (const t of skippedPowerShell) console.log(`  skipped: ${t.fullName}`);
+              process.exit(ok ? 0 : 1);
+            ' "t1-logs/$name.json" "$name" "$status" | tee -a t1-logs/mandatory-summary.log || failed=1
+          }
+
+          suite git-r01 apps/server src/vcs/GitVcsDriverCore.r01.test.ts
+          suite storage-r01 apps/server src/storageCleanup.test.ts -t R01
+          suite ws-worktree-removal apps/server src/ws.worktreeRemoval.test.ts
+          suite setup-conpty apps/server src/project/ProjectSetupScriptRunner.conpty.test.ts
+          suite setup-runner apps/server src/project/ProjectSetupScriptRunner.test.ts
+          suite spawn-worker apps/server src/process/SpawnWorker.test.ts
+          suite server-stop apps/server src/cli/serverStop.test.ts
+          suite launcher-client-stop apps/server src/cloud/serviceLauncherClient.test.ts -t "stops the server"
+          suite git-manager-deleted-worktree apps/server src/git/GitManager.test.ts -t "deleted-worktree"
+          suite rpc-authorization apps/server src/auth/RpcAuthorization.test.ts
+          suite runtime-layer apps/server src/orchestration-v2/runtimeLayer.test.ts
+          suite os-jank-isolated apps/server src/os-jank.test.ts -t isolated
+          suite shared-shell packages/shared src/shell.test.ts
+          suite thread-execution packages/client-runtime src/state/threadExecution.test.ts
+          suite web-confirm-unregister apps/web src/confirmMissingWorktreeUnregister.test.ts
+
+          cat t1-logs/mandatory-summary.log
+          exit "$failed"
+
+      # Upstream is not green on Windows yet. This sweep is informative only and
+      # does not replace the mandatory step above.
+      - name: Broad Windows sweep (server, contracts, shared)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -uo pipefail
+          failed=0
+          for package in packages/contracts packages/shared apps/server; do
+            name="sweep-${package##*/}"
+            (cd "$package" && vp test run) 2>&1 | tee "t1-logs/$name.log" || failed=1
+          done
+          exit "$failed"
+
+      - name: Checksum logs
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p t1-logs
+          (cd t1-logs && sha256sum -- *.log > SHA256SUMS.txt) || true
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t1-windows-tests
+          path: t1-logs
+          if-no-files-found: warn
+
+  windows-native-and-nsis:
+    name: Windows 2025 native monitor and NSIS
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      T3CODE_DESKTOP_SIGNED: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install
+        shell: bash
+        run: |
+          mkdir -p t1-logs
+          vp install 2>&1 | tee t1-logs/install.log
+          vp run --filter @t3tools/desktop ensure:electron 2>&1 | tee t1-logs/ensure-electron.log
+
+      - name: Inspect MSVC and Spectre libraries
+        shell: pwsh
+        run: |
+          & {
+            $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+            $install = & $vswhere -latest -products * -property installationPath
+            "Visual Studio: $install"
+            "Version: $(& $vswhere -latest -products * -property installationVersion)"
+            foreach ($toolset in Get-ChildItem (Join-Path $install 'VC\Tools\MSVC') -Directory) {
+              "MSVC $($toolset.Name): spectre x64 = $(Test-Path (Join-Path $toolset.FullName 'lib\spectre\x64'))"
+            }
+            rustc -vV
+            cargo --version
+          } | Tee-Object t1-logs/msvc-spectre.log
+
+      - name: Test and build the resource monitor from source
+        shell: bash
+        run: |
+          manifest=native/resource-monitor/Cargo.toml
+          target=x86_64-pc-windows-msvc
+          cargo test --locked --manifest-path "$manifest" --target "$target" 2>&1 | tee t1-logs/cargo-test.log
+          cargo build --locked --release --manifest-path "$manifest" --target "$target" 2>&1 | tee t1-logs/cargo-build.log
+          (cd "native/resource-monitor/target/$target/release" && sha256sum t3-resource-monitor.exe) |
+            sed 's/t3-resource-monitor.exe/source-build\/t3-resource-monitor.exe/' | tee t1-logs/b2-ci-sha256.txt
+
+      - name: Smoke-test resource monitor (hello and snapshot)
+        shell: bash
+        env:
+          MONITOR: native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe
+          EXPECTED_ARCH: x86_64
+        run: |
+          node --input-type=module <<'JS' 2>&1 | tee t1-logs/monitor-smoke.log
+          import { spawn } from "node:child_process";
+          const monitor = spawn(process.env.MONITOR, { stdio: ["pipe", "pipe", "inherit"] });
+          monitor.stdout.setEncoding("utf8");
+          let output = "";
+          const exited = new Promise((resolve) => monitor.on("close", resolve));
+          const hello = await new Promise((resolve, reject) => {
+            monitor.on("error", reject);
+            monitor.on("close", () => reject(new Error(`Resource monitor exited before hello: ${output}`)));
+            monitor.stdout.on("data", (chunk) => {
+              output += chunk;
+              const end = output.indexOf("\n");
+              if (end !== -1) resolve(JSON.parse(output.slice(0, end)));
+            });
+          });
+          if (hello.type !== "hello" || hello.arch !== process.env.EXPECTED_ARCH) {
+            throw new Error(`Unexpected hello: ${JSON.stringify(hello)}`);
+          }
+          const send = (message) => monitor.stdin.write(`${JSON.stringify({ version: hello.version, ...message })}\n`);
+          send({ type: "configure", rootPid: process.pid, sampleIntervalMs: 1000 });
+          send({ type: "sampleNow", requestId: "verify" });
+          monitor.stdin.end();
+          const exitCode = await exited;
+          const sample = output
+            .split("\n")
+            .filter((line) => line.trim())
+            .map((line) => JSON.parse(line))
+            .find((message) => message.requestId === "verify");
+          if (exitCode !== 0 || sample?.type !== "snapshot" || !sample.processes.some((p) => p.pid === process.pid)) {
+            throw new Error(`Resource monitor exited ${exitCode} with: ${output}`);
+          }
+          console.log(`hello ${JSON.stringify(hello)}`);
+          console.log(`snapshot sampled ${sample.scannedProcessCount} processes.`);
+          JS
+
+      - name: Build desktop pipeline
+        shell: bash
+        run: vp run build:desktop 2>&1 | tee t1-logs/build-desktop.log
+
+      - name: Package unsigned NSIS installer
+        shell: bash
+        env:
+          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
+        run: |
+          vp run dist:desktop:artifact --platform win --target nsis --arch x64 --skip-build \
+            --output-dir release-t1 --verbose 2>&1 | tee t1-logs/package-nsis.log
+
+      - name: Install, verify, launch and uninstall
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Start-Transcript -Path t1-logs/install-uninstall-transcript.log
+          $installDir = Join-Path $env:RUNNER_TEMP 't1-install'
+          function Get-InstalledProcess {
+            Get-CimInstance Win32_Process |
+              Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$installDir\", 'OrdinalIgnoreCase') }
+          }
+          try {
+            $installers = @(Get-ChildItem release-t1 -Filter *.exe)
+            if ($installers.Count -ne 1) { throw "Expected one installer, found $($installers.Count)." }
+            $nsisExe = $installers[0].FullName
+            "$((Get-FileHash $nsisExe -Algorithm SHA256).Hash.ToLower())  installer/$($installers[0].Name)" |
+              Tee-Object -Append t1-logs/b2-ci-sha256.txt
+
+            # /D= must be the last argument and unquoted.
+            $install = Start-Process -Wait -PassThru -FilePath $nsisExe -ArgumentList '/S', "/D=$installDir"
+            Write-Host "Installer exit code: $($install.ExitCode)"
+            if ($install.ExitCode -ne 0) { throw "Installer failed with $($install.ExitCode)." }
+
+            $monitor = Join-Path $installDir 'resources\resource-monitor\t3-resource-monitor.exe'
+            $installedHash = (Get-FileHash $monitor -Algorithm SHA256).Hash.ToLower()
+            "$installedHash  installed/t3-resource-monitor.exe" | Tee-Object -Append t1-logs/b2-ci-sha256.txt
+            $sourceHash = (Get-FileHash native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe -Algorithm SHA256).Hash.ToLower()
+            if ($installedHash -ne $sourceHash) { throw "Installed monitor differs from the source build." }
+            Write-Host "Installed resource monitor matches the source build: $installedHash"
+
+            $apps = @(Get-ChildItem $installDir -Filter *.exe | Where-Object { $_.Name -notlike 'Uninstall*' })
+            Write-Host "Installed executables: $($apps.Name -join ', ')"
+            $app = $apps | Where-Object { $_.Name -like 'T3 Code*' } | Select-Object -First 1
+            if (-not $app) { throw 'The installed app executable was not found.' }
+
+            node scripts/smoke-desktop-app.ts --executable $app.FullName --artifacts-dir t1-logs/desktop-launch-check 2>&1 |
+              Tee-Object t1-logs/desktop-smoke.log
+            if ($LASTEXITCODE -ne 0) { throw "Desktop launch check failed with $LASTEXITCODE." }
+
+            $deadline = (Get-Date).AddSeconds(30)
+            while ((Get-InstalledProcess) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
+            $survivors = @(Get-InstalledProcess)
+            if ($survivors) {
+              $survivors | ForEach-Object { Write-Host "Survivor: $($_.ProcessId) $($_.CommandLine)" }
+              $survivors | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+              throw "$($survivors.Count) processes survived the app closing."
+            }
+            Write-Host 'No installed process survived the launch check.'
+
+            $uninstaller = Get-ChildItem $installDir -Filter 'Uninstall*.exe' | Select-Object -First 1
+            if (-not $uninstaller) { throw 'The uninstaller was not found.' }
+            $uninstall = Start-Process -Wait -PassThru -FilePath $uninstaller.FullName -ArgumentList '/S'
+            Write-Host "Uninstaller exit code: $($uninstall.ExitCode)"
+            if ($uninstall.ExitCode -ne 0) { throw "Uninstaller failed with $($uninstall.ExitCode)." }
+            # NSIS continues from a temporary copy of itself after the first process returns.
+            $deadline = (Get-Date).AddSeconds(120)
+            while ((Test-Path $installDir) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+            if (Test-Path $installDir) {
+              Get-ChildItem $installDir -Recurse | ForEach-Object { Write-Host "Leftover: $($_.FullName)" }
+              throw 'The install directory still exists after uninstalling.'
+            }
+            $entries = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+              Where-Object { $_.DisplayName -like 'T3 Code*' })
+            if ($entries) { throw "Uninstall registry entry remains: $($entries.DisplayName -join ', ')" }
+            Write-Host 'Uninstall removed the install directory and the registry entry.'
+          } finally {
+            Stop-Transcript
+          }
+
+      - name: Upload logs and checksums
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t1-windows-native-and-nsis
+          path: t1-logs
+          if-no-files-found: warn
+
+  windows-disposable-vm-schtasks:
+    name: Windows 2025 disposable VM scheduled task
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      T3CODE_TELEMETRY_ENABLED: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install
+        shell: bash
+        run: |
+          mkdir -p t1-logs
+          vp install 2>&1 | tee t1-logs/install.log
+
+      - name: Build resource monitor, server, single executable and CLI archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=x86_64-pc-windows-msvc
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "$target" 2>&1 |
+            tee t1-logs/cargo-build.log
+          vp run --filter t3 build 2>&1 | tee t1-logs/build-server.log
+          node apps/server/scripts/cli.ts build-exe --verbose 2>&1 | tee t1-logs/build-exe.log
+          monitor_dir="$RUNNER_TEMP/cli-resource-monitor/win32-x64"
+          mkdir -p "$monitor_dir"
+          cp "native/resource-monitor/target/$target/release/t3-resource-monitor.exe" "$monitor_dir/"
+          version="$(node -p 'require("./apps/server/package.json").version')"
+          node scripts/build-cli-archive.ts --platform win --arch x64 --version "$version" \
+            --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" --output-dir release-cli 2>&1 |
+            tee t1-logs/build-cli-archive.log
+          echo "T1_VERSION=$version" >> "$GITHUB_ENV"
+          (cd release-cli && sha256sum -- *) | tee t1-logs/b3-sha256.txt
+
+      - name: Exercise the scheduled task lifecycle
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Start-Transcript -Path t1-logs/schtasks-transcript.log
+          $task = 'HermesT1BootTest'
+          $version = $env:T1_VERSION
+          $base = Join-Path $env:RUNNER_TEMP 't1-boot-home'
+          $versionDir = Join-Path $base "runtime\versions\$version"
+          $exe = Join-Path $versionDir 't3.exe'
+          $logPath = Join-Path $base 'boot-service.log'
+          $bootXml = Join-Path (Resolve-Path t1-logs) 'boot.xml'
+          $disabledXml = Join-Path $env:RUNNER_TEMP 'boot-disabled.xml'
+
+          function Assert-Exit([int]$expected, [string]$what) {
+            Write-Host "$what -> exit $LASTEXITCODE"
+            if ($LASTEXITCODE -ne $expected) { throw "$what returned $LASTEXITCODE, expected $expected." }
+          }
+          function Get-T3 { @(Get-CimInstance Win32_Process -Filter "Name='t3.exe'") }
+          function Get-Launcher { @(Get-T3 | Where-Object { $_.CommandLine -match '__service-launcher' }) }
+          function Get-Server {
+            @(Get-T3 | Where-Object { $_.CommandLine -notmatch '__service-launcher' -and $_.CommandLine -match '\bserve\b' })
+          }
+          function Show-T3 { Get-T3 | ForEach-Object { Write-Host "  pid=$($_.ProcessId) parent=$($_.ParentProcessId) $($_.CommandLine)" } }
+          function Wait-Until([scriptblock]$condition, [int]$seconds) {
+            $deadline = (Get-Date).AddSeconds($seconds)
+            while ((Get-Date) -lt $deadline) {
+              if (& $condition) { return $true }
+              Start-Sleep -Seconds 1
+            }
+            return [bool](& $condition)
+          }
+
+          try {
+            Write-Host "Account: $(whoami); session id: $((Get-Process -Id $PID).SessionId)"
+            query.exe user 2>&1 | Write-Host
+
+            # The layout the launcher runs from: the release archive as an installed runtime.
+            New-Item -ItemType Directory -Force $versionDir, (Join-Path $base 'userdata') | Out-Null
+            $archive = (Get-ChildItem release-cli -Filter *.zip | Select-Object -First 1).FullName
+            & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $versionDir --strip-components 1
+            Assert-Exit 0 'Extracting the CLI archive'
+            Set-Content -NoNewline -Path (Join-Path $versionDir '.install-complete') -Value "$version`n"
+            Set-Content -NoNewline -Path (Join-Path $base 'runtime\service-state.json') -Value "{`"protocol`":4,`"activeVersion`":`"$version`"}"
+            Set-Content -Path (Join-Path $base 'service.env') -Value 'T3CODE_HOST=127.0.0.1', 'T3CODE_PORT=47831', 'T3CODE_TELEMETRY_ENABLED=false'
+            & $exe --version
+            Assert-Exit 0 't3.exe --version'
+
+            $render = @'
+          import * as NodeFS from "node:fs";
+          import { renderBootServiceTask } from "./src/cloud/bootService.ts";
+          import { disabledServiceTask, encodeServiceTask } from "./src/cloud/serviceProtocol.ts";
+
+          const [entry, baseDir, logPath, userId, homeDir, conhostPath, taskPath, disabledPath] = process.argv.slice(2);
+          const xml = renderBootServiceTask(
+            { program: [entry, "__service-launcher"], baseDir, logPath, unitPath: taskPath },
+            { userId, homeDir, conhostPath },
+          );
+          NodeFS.writeFileSync(taskPath, encodeServiceTask(xml));
+          NodeFS.writeFileSync(disabledPath, encodeServiceTask(disabledServiceTask(xml)));
+          '@
+            Set-Content -Path apps/server/t1-render-boot-task.mjs -Value $render
+            Push-Location apps/server
+            node t1-render-boot-task.mjs $exe $base $logPath (whoami) $env:USERPROFILE "$env:SystemRoot\System32\conhost.exe" $bootXml $disabledXml
+            Assert-Exit 0 'renderBootServiceTask'
+            Pop-Location
+
+            schtasks.exe /Create /TN $task /XML $bootXml /F
+            Assert-Exit 0 'schtasks /Create'
+
+            schtasks.exe /Query /TN $task /V /FO LIST
+            Assert-Exit 0 'schtasks /Query /V'
+            $registered = (schtasks.exe /Query /TN $task /XML) -join "`n"
+            Assert-Exit 0 'schtasks /Query /XML'
+            Write-Host $registered
+            foreach ($expected in '<TimeTrigger>', '<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>', '--headless', '--base-dir', '--service-unit') {
+              if (-not $registered.Contains($expected)) { throw "Registered task lacks $expected." }
+              Write-Host "Registered task contains $expected"
+            }
+
+            schtasks.exe /Run /TN $task
+            Assert-Exit 0 'schtasks /Run'
+            $runtimeState = Join-Path $base 'userdata\server-runtime.json'
+            if (-not (Wait-Until { (Test-Path $runtimeState) -and (Get-Server).Count -eq 1 } 90)) {
+              schtasks.exe /Query /TN $task /V /FO LIST
+              Show-T3
+              throw 'The task did not bring up a server within 90s. See Last Result above.'
+            }
+            $origin = (Get-Content $runtimeState -Raw | ConvertFrom-Json).origin
+            $response = Invoke-WebRequest -Uri $origin -TimeoutSec 60 -SkipHttpErrorCheck
+            Write-Host "Server at $origin answered HTTP $($response.StatusCode)"
+            if ($response.StatusCode -ge 500) { throw 'The server is not ready.' }
+            Show-T3
+            if ((Get-Launcher).Count -ne 1) { throw "Expected 1 launcher, found $((Get-Launcher).Count)." }
+            $launcherPid = (Get-Launcher)[0].ProcessId
+
+            # IgnoreNew: a second run of the same task starts nothing.
+            schtasks.exe /Run /TN $task
+            Write-Host "Second schtasks /Run -> exit $LASTEXITCODE"
+            Start-Sleep -Seconds 15
+            Show-T3
+            if ((Get-Launcher).Count -ne 1 -or (Get-Launcher)[0].ProcessId -ne $launcherPid -or (Get-Server).Count -ne 1) {
+              throw 'A second run changed the launcher or server processes.'
+            }
+            Write-Host 'IgnoreNew kept one launcher and one server.'
+
+            # A second server on the same home is refused with SERVER_EXIT_CODE_STATE_DIR_OWNED.
+            $server = Start-Process -FilePath $exe -PassThru -NoNewWindow `
+              -ArgumentList 'serve', '--base-dir', $base, '--host', '127.0.0.1', '--port', '47832' `
+              -RedirectStandardOutput t1-logs/concurrent-server.out.log -RedirectStandardError t1-logs/concurrent-server.err.log
+            $null = $server.Handle
+            if (-not $server.WaitForExit(120000)) { $server.Kill($true); throw 'The concurrent server did not exit.' }
+            Get-Content t1-logs/concurrent-server.out.log, t1-logs/concurrent-server.err.log | Write-Host
+            Write-Host "Concurrent server exit code: $($server.ExitCode)"
+            if ($server.ExitCode -ne 78) { throw "Concurrent server returned $($server.ExitCode), expected 78." }
+
+            # A second launcher waits up to two minutes for the lock, then exits 1 without a server.
+            $second = Start-Process -FilePath $exe -PassThru -NoNewWindow `
+              -ArgumentList '__service-launcher', '--base-dir', $base `
+              -RedirectStandardOutput t1-logs/concurrent-launcher.out.log -RedirectStandardError t1-logs/concurrent-launcher.err.log
+            $null = $second.Handle
+            if (-not $second.WaitForExit(240000)) { $second.Kill($true); throw 'The concurrent launcher did not exit.' }
+            $secondError = Get-Content t1-logs/concurrent-launcher.err.log -Raw
+            Write-Host "Concurrent launcher exit code: $($second.ExitCode)`n$secondError"
+            if ($second.ExitCode -ne 1 -or $secondError -notmatch 'Another T3 Code service launcher still runs') {
+              throw "Concurrent launcher returned $($second.ExitCode), expected 1 with the lock message."
+            }
+            Show-T3
+            if ((Get-Launcher).Count -ne 1 -or (Get-Launcher)[0].ProcessId -ne $launcherPid -or (Get-Server).Count -ne 1) {
+              throw 'The concurrent attempts disturbed the running service.'
+            }
+
+            # As the product stops it: disable first, or the repeating trigger restarts the service.
+            schtasks.exe /Create /TN $task /XML $disabledXml /F
+            Assert-Exit 0 'Disabling the task'
+            schtasks.exe /End /TN $task
+            Assert-Exit 0 'schtasks /End'
+            if (-not (Wait-Until { (Get-T3).Count -eq 0 } 60)) {
+              Show-T3
+              throw 't3.exe processes survived schtasks /End.'
+            }
+            Write-Host 'No t3.exe survived schtasks /End.'
+
+            schtasks.exe /Delete /TN $task /F
+            Assert-Exit 0 'schtasks /Delete'
+            $query = schtasks.exe /Query /TN $task 2>&1
+            Write-Host "Query after delete -> exit $LASTEXITCODE $query"
+            if ($LASTEXITCODE -eq 0) { throw 'The task still exists after /Delete.' }
+            Write-Host 'B3 scheduled task lifecycle passed.'
+          } finally {
+            if (Test-Path $logPath) {
+              Write-Host '--- launcher and server log ---'
+              Get-Content $logPath | Write-Host
+              Copy-Item $logPath t1-logs/boot-service.log
+            }
+            schtasks.exe /Delete /TN $task /F 2>&1 | Out-Null
+            Get-T3 | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Stop-Transcript
+            $global:LASTEXITCODE = 0
+          }
+
+      - name: Upload logs and task XML
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t1-windows-disposable-vm-schtasks
+          path: t1-logs
+          if-no-files-found: warn
