@@ -381,8 +381,10 @@ describe("HC3 Stage 0 Part B — Real T3 Code Persistence Integration", () => {
       const emptyHome = path.join(baseDir, "empty-home");
       fs.mkdirSync(emptyHome, { recursive: true });
       const { sqliteLayer } = makeDbOwnershipLayer(baseDir, workspaceDir);
-      let t3HashBeforeHermes = "";
+      let t3SnapshotInsideBefore: Record<string, string> = {};
+      let t3SnapshotInsideAfter: Record<string, string> = {};
       let hermesApplied: Array<number> = [];
+      const isT3File = (name: string) => name.startsWith("statev2.sqlite");
       await Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
@@ -395,7 +397,7 @@ describe("HC3 Stage 0 Part B — Real T3 Code Persistence Integration", () => {
               rows.map((r) => [r.id, r.name]),
               migrationManifest.map(([id, name]) => [id, name]),
             );
-            t3HashBeforeHermes = fileHash(t3DbPath);
+            t3SnapshotInsideBefore = snapshotDir(stateDir, isT3File);
             const started = startHermes(stateDir);
             assert.equal(started.available, true, "Hermes deveria iniciar junto ao T3");
             if (!started.available) throw new Error(started.reason);
@@ -409,13 +411,35 @@ describe("HC3 Stage 0 Part B — Real T3 Code Persistence Integration", () => {
             } finally {
               started.close();
             }
+            t3SnapshotInsideAfter = snapshotDir(stateDir, isT3File);
             assert.ok(fs.existsSync(path.join(stateDir, "server-owner.sqlite")));
             assert.ok(fs.existsSync(path.join(stateDir, LOCK_FILE)));
           }).pipe(Effect.provide(sqliteLayer), Effect.provide(layerBase)),
         ),
       );
       assert.deepEqual(hermesApplied, [1, 2]);
-      assert.equal(fileHash(t3DbPath), t3HashBeforeHermes, "statev2.sqlite inalterado por escritas Hermes");
+      assert.deepEqual(
+        t3SnapshotInsideAfter,
+        t3SnapshotInsideBefore,
+        "statev2.sqlite* inalterado por escritas Hermes enquanto T3 está ativo",
+      );
+      // Confirm closed/checkpointed T3 database is also byte-identical across subsequent Hermes writes
+      const t3SnapshotClosedBefore = snapshotDir(stateDir, isT3File);
+      withHermes(stateDir, (db) => {
+        renameProject(db, {
+          projectId: "hp-1",
+          subject: "s",
+          key: "k-e1-closed",
+          title: "Editado após fechamento do T3",
+          expectedRevision: 1,
+          lineage: lineageOf(db),
+        });
+      });
+      assert.deepEqual(
+        snapshotDir(stateDir, isT3File),
+        t3SnapshotClosedBefore,
+        "statev2.sqlite* inalterado por escritas Hermes após fechamento do T3",
+      );
       withDb(
         t3DbPath,
         (db) => {
@@ -1084,10 +1108,14 @@ describe("HC3 Stage 0 Part B — Real T3 Code Persistence Integration", () => {
               (other.prepare("SELECT title FROM projects WHERE id = 'hp-1'").get() as { title: string }).title,
               `Título ${writes}`,
             );
-            assert.throws(
-              () => other.exec("BEGIN IMMEDIATE"),
-              (err) => (((err as { errcode?: number }).errcode ?? 0) & 0xff) === 5,
-            );
+            let busyThrown = false;
+            try {
+              other.exec("BEGIN IMMEDIATE");
+            } catch (err) {
+              busyThrown = true;
+              assert.equal(((err as { errcode?: number }).errcode ?? 0) & 0xff, 5, "esperado SQLITE_BUSY");
+            }
+            assert.equal(busyThrown, true, "segundo escritor deveria receber SQLITE_BUSY");
             db.exec("ROLLBACK");
           });
           assert.equal(count(db, "events"), writes);
