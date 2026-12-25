@@ -9790,9 +9790,58 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         });
 
         assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), "feature/stale");
-        yield* driver.removeWorktree({ cwd, path: stalePath });
+        const refused = yield* Effect.flip(driver.removeWorktree({ cwd, path: stalePath }));
+        assert.equal(refused.reason, "worktree_unregister_confirmation_required");
+        const preview = yield* driver.unregisterMissingWorktree({ cwd, path: stalePath });
+        assert.equal(preview.status, "confirmation_required");
+        if (preview.status !== "confirmation_required") return;
+        const { path: confirmed, token } = preview.confirmation;
+        yield* driver.unregisterMissingWorktree({
+          cwd,
+          path: stalePath,
+          confirmation: { path: confirmed, token },
+        });
         const registered = yield* git(cwd, ["worktree", "list", "--porcelain"]);
         assert.notInclude(registered, "stale");
+      }),
+    );
+
+    it.effect("finishes its own removal without asking when Git keeps the registration", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const pathService = yield* Path.Path;
+        const worktreePath = pathService.join(yield* makeTmpDir("git-worktrees-"), "half-removed");
+        const realDriver = yield* GitVcsDriver.GitVcsDriver;
+        yield* realDriver.createWorktree({
+          cwd,
+          path: worktreePath,
+          refName: initialBranch,
+          newRefName: "feature/half-removed",
+        });
+
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        let failures = 0;
+        const spawner = ChildProcessSpawner.make((command) =>
+          ChildProcess.isStandardCommand(command) &&
+          command.args.includes("worktree") &&
+          command.args.includes("remove") &&
+          failures++ === 0
+            ? Effect.succeed(
+                ChildProcessSpawner.makeHandle({
+                  ...makeSuccessfulHandle(""),
+                  exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(128)),
+                }),
+              )
+            : delegate.spawn(command),
+        );
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+
+        yield* driver.removeWorktree({ cwd, path: worktreePath });
+        assert.equal(failures, 2);
+        assert.notInclude(yield* git(cwd, ["worktree", "list", "--porcelain"]), "half-removed");
       }),
     );
 

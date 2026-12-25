@@ -31,6 +31,8 @@ import {
   type VcsListRefsResult,
   type VcsPullResult,
   type VcsRemoveWorktreeInput,
+  type VcsUnregisterMissingWorktreeInput,
+  type VcsUnregisterMissingWorktreeResult,
   type VcsStatusInput,
   type VcsStatusResult,
 } from "@t3tools/contracts/git";
@@ -622,6 +624,10 @@ export class GitVcsDriver extends Context.Service<
       readonly path: string;
       readonly forRecreation?: boolean;
     }) => Effect.Effect<void, GitCommandError>;
+    /** Previews, then with a matching confirmation drops, a missing checkout's registration. */
+    readonly unregisterMissingWorktree: (
+      input: VcsUnregisterMissingWorktreeInput,
+    ) => Effect.Effect<VcsUnregisterMissingWorktreeResult, GitCommandError>;
     /** `include` skips registrations before their per-worktree Git probe. */
     readonly listWorktreePaths: (
       cwd: string,

@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import type { GitCommandError } from "@t3tools/contracts/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -95,6 +96,59 @@ function check<E>(
 const fails = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.isFailure(effect).pipe(Effect.map(assert.isTrue));
 
+const preview = (driver: GitVcsDriver["Service"], cwd: string, path: string) =>
+  Effect.gen(function* () {
+    const result = yield* driver.unregisterMissingWorktree({ cwd, path });
+    if (result.status !== "confirmation_required")
+      return yield* Effect.die(new Error("expected confirmation_required, got " + result.status));
+    return result.confirmation;
+  });
+
+const confirm = (driver: GitVcsDriver["Service"], cwd: string, path: string) =>
+  Effect.gen(function* () {
+    const { token, path: confirmed } = yield* preview(driver, cwd, path);
+    const result = yield* driver.unregisterMissingWorktree({
+      cwd,
+      path,
+      confirmation: { path: confirmed, token },
+    });
+    assert.equal(result.status, "unregistered");
+  });
+
+const needsConfirmation = <A, R>(effect: Effect.Effect<A, GitCommandError, R>, path: string) =>
+  Effect.gen(function* () {
+    const error = yield* Effect.flip(effect);
+    assert.equal(error.reason, "worktree_unregister_confirmation_required");
+    assert.equal(NodePath.relative(error.worktreePath ?? "", path), "");
+  });
+
+const adminDirOf = (worktree: string) =>
+  NodePath.resolve(git(worktree, "rev-parse", "--absolute-git-dir"));
+
+function snapshot(directory: string) {
+  const files: Record<string, string> = {};
+  for (const entry of NodeFS.readdirSync(directory, { recursive: true, withFileTypes: true })) {
+    const file = NodePath.join(entry.parentPath, entry.name);
+    files[NodePath.relative(directory, file)] = entry.isFile()
+      ? NodeFS.readFileSync(file).toString("hex")
+      : "";
+  }
+  return files;
+}
+
+const commit = (cwd: string, message: string) =>
+  git(
+    cwd,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.test",
+    "commit",
+    "--allow-empty",
+    "-m",
+    message,
+  );
+
 check(
   "releases only the named deleted checkout and handles an unregistered retry",
   ({ root, cwd, add, driver }) =>
@@ -105,7 +159,10 @@ check(
       const reconnect = disconnect(sibling);
       yield* driver.removeWorktree({ cwd, path: NodePath.join(root, "never-registered") });
       assert.include(git(cwd, "worktree", "list", "--porcelain"), "refs/heads/gone");
-      yield* driver.pruneWorktrees({ cwd, path: target });
+      yield* needsConfirmation(driver.pruneWorktrees({ cwd, path: target }), target);
+      yield* needsConfirmation(driver.removeWorktree({ cwd, path: target }), target);
+      assert.include(git(cwd, "worktree", "list", "--porcelain"), "refs/heads/gone");
+      yield* confirm(driver, cwd, target);
       yield* driver.removeWorktree({ cwd, path: target });
       assert.notInclude(git(cwd, "worktree", "list", "--porcelain"), "refs/heads/gone");
       reconnect();
@@ -225,10 +282,11 @@ check(
       yield* Effect.forEach(
         targets,
         (target) =>
-          driver.pruneWorktrees({
+          confirm(
+            driver,
             cwd,
-            path: platform === "win32" ? target.toUpperCase().replaceAll("\\", "/") : target,
-          }),
+            platform === "win32" ? target.toUpperCase().replaceAll("\\", "/") : target,
+          ),
         { concurrency: "unbounded", discard: true },
       );
       const list = git(cwd, "worktree", "list", "--porcelain");
@@ -308,7 +366,7 @@ check(
       const target = NodePath.join(parent, "checkout");
       git(cwd, "worktree", "add", "-b", "alias-test", target);
       NodeFS.rmSync(target, { recursive: true });
-      yield* driver.pruneWorktrees({ cwd, path: NodePath.join(alias, "checkout") });
+      yield* confirm(driver, cwd, NodePath.join(alias, "checkout"));
       assert.notInclude(git(cwd, "worktree", "list", "--porcelain"), "refs/heads/alias-test");
     }),
 );
@@ -339,7 +397,8 @@ check(
       const reconnect = disconnect(add("reserved"));
       NodeFS.rmSync(missing, { recursive: true });
       yield* driver.removeWorktree({ cwd, path: linked });
-      yield* driver.removeWorktree({ cwd, path: missing });
+      yield* needsConfirmation(driver.removeWorktree({ cwd, path: missing }), missing);
+      yield* confirm(driver, cwd, missing);
       assert.isFalse(NodeFS.existsSync(linked));
       const registrations = git(cwd, "worktree", "list", "--porcelain");
       assert.notInclude(registrations, "refs/heads/connected");
@@ -362,7 +421,7 @@ check(
       yield* driver.createWorktree({ cwd, path: fresh, refName: "main", newRefName: "fresh" });
       assert.isTrue(NodeFS.existsSync(NodePath.join(fresh, ".git")));
 
-      yield* driver.pruneWorktrees({ cwd, path: gone });
+      yield* confirm(driver, cwd, gone);
       assert.notInclude(git(cwd, "worktree", "list", "--porcelain"), "refs/heads/gone");
 
       yield* driver.pruneWorktrees({ cwd, path: NodePath.join(root, "broken-sibling") });
@@ -410,7 +469,7 @@ check(
       });
       assert.isTrue(NodeFS.existsSync(NodePath.join(task2Api, ".git")));
 
-      yield* driver.pruneWorktrees({ cwd, path: task1Api });
+      yield* confirm(driver, cwd, task1Api);
       assert.notInclude(git(cwd, "worktree", "list", "--porcelain"), "refs/heads/task-1-api");
 
       NodeFS.renameSync(NodePath.join(root, "task-2"), NodePath.join(root, "task-2-offline"));
@@ -457,7 +516,7 @@ check(
       });
       assert.isTrue(NodeFS.existsSync(NodePath.join(afterCorrupt, ".git")));
 
-      yield* driver.pruneWorktrees({ cwd, path: cleanGone });
+      yield* confirm(driver, cwd, cleanGone);
       assert.notInclude(git(cwd, "worktree", "list", "--porcelain"), "refs/heads/clean-gone");
 
       assert.isTrue(NodeFS.existsSync(NodePath.join(emptyAdmin, "HEAD")));
@@ -485,4 +544,266 @@ check(
         assert.include(git(cwd, "worktree", "list", "--porcelain"), "refs/heads/" + folder);
       }
     }),
+);
+
+check(
+  "A1=c keeps a clean missing registration byte for byte until it is confirmed",
+  ({ cwd, add, driver }) =>
+    Effect.gen(function* () {
+      const target = add("gone");
+      const sibling = add("sibling");
+      const admin = adminDirOf(target);
+      const siblingAdmin = adminDirOf(sibling);
+      NodeFS.rmSync(target, { recursive: true });
+      const before = snapshot(admin);
+      const siblingBefore = snapshot(siblingAdmin);
+
+      yield* needsConfirmation(driver.removeWorktree({ cwd, path: target, force: true }), target);
+      yield* needsConfirmation(driver.pruneWorktrees({ cwd, path: target }), target);
+      const confirmation = yield* preview(driver, cwd, target);
+      assert.deepEqual(snapshot(admin), before);
+      assert.equal(NodePath.relative(confirmation.path, target), "");
+      assert.equal(NodePath.relative(confirmation.adminDir, admin), "");
+      assert.equal(confirmation.branch, "gone");
+      assert.equal(confirmation.head, git(cwd, "rev-parse", "gone"));
+      assert.include(confirmation.risks, "backlink");
+      assert.notInclude(confirmation.risks, "staged-changes");
+      assert.isNotEmpty(confirmation.willRemove);
+      assert.isNotEmpty(confirmation.irreversible);
+      assert.match(confirmation.token, /^[0-9a-f]{64}$/);
+      assert.equal((yield* preview(driver, cwd, target)).token, confirmation.token);
+
+      const result = yield* driver.unregisterMissingWorktree({
+        cwd,
+        path: target,
+        confirmation: { path: confirmation.path, token: confirmation.token },
+      });
+      assert.equal(result.status, "unregistered");
+      assert.isFalse(NodeFS.existsSync(admin));
+      assert.deepEqual(snapshot(siblingAdmin), siblingBefore);
+      assert.include(git(cwd, "show-ref"), "refs/heads/gone");
+      assert.equal(
+        (yield* driver.unregisterMissingWorktree({ cwd, path: target })).status,
+        "not_registered",
+      );
+    }),
+);
+
+check("A1=c removes nothing for a stale token or a swapped path", ({ cwd, add, driver }) =>
+  Effect.gen(function* () {
+    const target = add("one");
+    const other = add("two");
+    const admin = adminDirOf(target);
+    const otherAdmin = adminDirOf(other);
+    NodeFS.rmSync(target, { recursive: true });
+    NodeFS.rmSync(other, { recursive: true });
+    const first = yield* preview(driver, cwd, target);
+    NodeFS.writeFileSync(NodePath.join(admin, "MERGE_HEAD"), git(cwd, "rev-parse", "main"));
+    const stale = yield* driver.unregisterMissingWorktree({
+      cwd,
+      path: target,
+      confirmation: { path: first.path, token: first.token },
+    });
+    assert.equal(stale.status, "confirmation_required");
+    const second = yield* preview(driver, cwd, other);
+    for (const confirmation of [
+      { path: second.path, token: second.token },
+      { path: first.path, token: second.token },
+    ]) {
+      const swapped = yield* driver.unregisterMissingWorktree({
+        cwd,
+        path: target,
+        confirmation,
+      });
+      assert.equal(swapped.status, "confirmation_required");
+    }
+    assert.isTrue(NodeFS.existsSync(admin));
+    assert.isTrue(NodeFS.existsSync(otherAdmin));
+  }),
+);
+
+check("A1=c reports every risk of the registration it would drop", ({ cwd, add, driver }) =>
+  Effect.gen(function* () {
+    const risksOf = (name: string, prepare: (target: string, admin: string) => void) =>
+      Effect.gen(function* () {
+        const target = add(name);
+        const admin = adminDirOf(target);
+        prepare(target, admin);
+        NodeFS.rmSync(target, { recursive: true, force: true });
+        return [...(yield* preview(driver, cwd, target)).risks];
+      });
+
+    assert.includeMembers(
+      yield* risksOf("staged", (target) => {
+        NodeFS.writeFileSync(NodePath.join(target, "file"), "staged");
+        git(target, "add", "file");
+      }),
+      ["staged-changes"],
+    );
+    assert.includeMembers(
+      yield* risksOf("modules", (_, admin) => NodeFS.mkdirSync(NodePath.join(admin, "modules"))),
+      ["submodules"],
+    );
+    assert.includeMembers(
+      yield* risksOf("gitlink", (target) =>
+        git(target, "update-index", "--add", "--cacheinfo", "160000," + "1".repeat(40) + ",sub"),
+      ),
+      ["submodules"],
+    );
+    for (const marker of [
+      "rebase-merge",
+      "rebase-apply",
+      "REBASE_HEAD",
+      "MERGE_HEAD",
+      "CHERRY_PICK_HEAD",
+      "REVERT_HEAD",
+      "BISECT_START",
+      "BISECT_LOG",
+      "AUTO_MERGE",
+      "sequencer",
+    ]) {
+      assert.includeMembers(
+        yield* risksOf("op-" + marker.toLowerCase(), (_, admin) =>
+          NodeFS.writeFileSync(NodePath.join(admin, marker), git(cwd, "rev-parse", "main")),
+        ),
+        ["operation-in-progress"],
+        marker,
+      );
+    }
+    const reachable = yield* risksOf("reachable", (target) => git(target, "checkout", "--detach"));
+    assert.includeMembers(reachable, ["detached-head"]);
+    assert.notInclude(reachable, "detached-unreachable");
+    assert.includeMembers(
+      yield* risksOf("unreachable", (target) => {
+        git(target, "checkout", "--detach");
+        commit(target, "only here");
+      }),
+      ["detached-head", "detached-unreachable"],
+    );
+    assert.includeMembers(
+      yield* risksOf("state", (_, admin) => {
+        NodeFS.writeFileSync(NodePath.join(admin, "config.worktree"), "[core]\n");
+        NodeFS.mkdirSync(NodePath.join(admin, "refs", "worktree"), { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(admin, "refs", "worktree", "mine"),
+          git(cwd, "rev-parse", "main"),
+        );
+      }),
+      ["reflog", "worktree-config", "worktree-refs", "orig-head", "backlink"],
+    );
+    const bare = yield* risksOf("bare-state", (_, admin) => {
+      NodeFS.rmSync(NodePath.join(admin, "logs"), { recursive: true });
+      NodeFS.rmSync(NodePath.join(admin, "ORIG_HEAD"), { force: true });
+    });
+    assert.deepEqual([...bare], ["backlink"]);
+  }),
+);
+
+check("A1=c leaves a renamed checkout repairable while unconfirmed", ({ cwd, add, driver }) =>
+  Effect.gen(function* () {
+    const target = add("renamed");
+    const moved = target + "-moved";
+    NodeFS.renameSync(target, moved);
+    yield* needsConfirmation(driver.removeWorktree({ cwd, path: target }), target);
+    yield* preview(driver, cwd, target);
+    git(cwd, "worktree", "repair", moved);
+    assert.equal(git(moved, "rev-parse", "--abbrev-ref", "HEAD"), "renamed");
+  }),
+);
+
+check("A1=c keeps leftover folders until the release is confirmed", ({ cwd, add, driver }) =>
+  Effect.gen(function* () {
+    const target = add("leftover");
+    NodeFS.rmSync(target, { recursive: true });
+    const kept = NodePath.join(target, "node_modules", "keep");
+    NodeFS.mkdirSync(NodePath.dirname(kept), { recursive: true });
+    NodeFS.writeFileSync(kept, "mine");
+    yield* needsConfirmation(
+      driver.pruneWorktrees({ cwd, path: target, forRecreation: true }),
+      target,
+    );
+    const confirmation = yield* preview(driver, cwd, target);
+    assert.include(confirmation.risks, "leftover-folders");
+    assert.equal(NodeFS.readFileSync(kept, "utf8"), "mine");
+    const result = yield* driver.unregisterMissingWorktree({
+      cwd,
+      path: target,
+      confirmation: { path: confirmation.path, token: confirmation.token },
+    });
+    assert.equal(result.status, "unregistered");
+    assert.isFalse(NodeFS.existsSync(target));
+    assert.notInclude(git(cwd, "worktree", "list", "--porcelain"), "refs/heads/leftover");
+  }),
+);
+
+check(
+  "A1=c never confirms a locked, index-locked, linked or unreachable checkout",
+  ({ cwd, root, add, driver }) =>
+    Effect.gen(function* () {
+      const refused = (path: string, confirmation: { path: string; token: string }) =>
+        Effect.gen(function* () {
+          const error = yield* Effect.flip(
+            driver.unregisterMissingWorktree({ cwd, path, confirmation }),
+          );
+          assert.isUndefined(error.reason);
+        });
+      const prepare = (name: string, target = add(name)) =>
+        Effect.gen(function* () {
+          const admin = adminDirOf(target);
+          NodeFS.rmSync(target, { recursive: true });
+          const { token, path } = yield* preview(driver, cwd, target);
+          return { target, admin, confirmation: { path, token } };
+        });
+
+      for (const marker of ["locked", "index.lock"]) {
+        const held = yield* prepare("held-" + marker.replace(".", "-"));
+        NodeFS.writeFileSync(NodePath.join(held.admin, marker), "");
+        yield* refused(held.target, held.confirmation);
+        assert.isTrue(NodeFS.existsSync(held.admin));
+      }
+      const noIndex = yield* prepare("no-index");
+      NodeFS.rmSync(NodePath.join(noIndex.admin, "index"));
+      yield* refused(noIndex.target, noIndex.confirmation);
+      assert.isTrue(NodeFS.existsSync(noIndex.admin));
+
+      const linked = yield* prepare("linked");
+      const elsewhere = NodePath.join(root, "elsewhere");
+      NodeFS.mkdirSync(elsewhere);
+      NodeFS.symlinkSync(elsewhere, linked.target, "junction");
+      yield* refused(linked.target, linked.confirmation);
+      assert.isTrue(NodeFS.lstatSync(linked.target).isSymbolicLink());
+      assert.isTrue(NodeFS.existsSync(linked.admin));
+
+      const volume = NodePath.join(root, "volume");
+      const offline = NodePath.join(volume, "offline");
+      git(cwd, "worktree", "add", "-b", "offline", offline);
+      const gone = yield* prepare("offline", offline);
+      NodeFS.renameSync(volume, volume + "-detached");
+      yield* refused(gone.target, gone.confirmation);
+      assert.isTrue(NodeFS.existsSync(gone.admin));
+    }),
+);
+
+check("A1=c never deletes a checkout that reappears after the preview", ({ cwd, add, driver }) =>
+  Effect.gen(function* () {
+    const target = add("back");
+    const aside = target + "-aside";
+    NodeFS.renameSync(target, aside);
+    const { token, path } = yield* preview(driver, cwd, target);
+    NodeFS.renameSync(aside, target);
+    yield* fails(
+      driver.unregisterMissingWorktree({ cwd, path: target, confirmation: { path, token } }),
+    );
+    assert.isTrue(NodeFS.existsSync(NodePath.join(target, ".git")));
+    assert.include(git(cwd, "worktree", "list", "--porcelain"), "refs/heads/back");
+  }),
+);
+
+check("A1=c still removes a present clean checkout without asking", ({ cwd, add, driver }) =>
+  Effect.gen(function* () {
+    const target = add("clean");
+    yield* driver.removeWorktree({ cwd, path: target });
+    assert.isFalse(NodeFS.existsSync(target));
+    assert.notInclude(git(cwd, "worktree", "list", "--porcelain"), "refs/heads/clean");
+  }),
 );

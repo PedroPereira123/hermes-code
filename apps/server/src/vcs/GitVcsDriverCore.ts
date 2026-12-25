@@ -10525,7 +10525,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "--",
         registered,
       ]);
-      if (remove) yield* removeWorktree({ cwd, path: registered, force: true });
+      if (remove) yield* removeCreatedWorktree({ cwd, path: registered, force: true });
     }
   });
 
@@ -10773,7 +10773,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
   });
 
-  const guard = makeWorktreeGuard(fileSystem, path, execute);
+  const guard = makeWorktreeGuard(fileSystem, path, execute, digest);
   // Git unlinks gitdir before deleting its directory. Never inspect sibling registrations
   // midway through another release in this repository.
   const registrations = yield* KeyedLock.make<string>();
@@ -10786,6 +10786,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (common === null) return yield* guard.refuse(input.cwd, input.path);
     yield* withRegistrationLock(common, guard.release(input, common));
   });
+  const unregisterMissingWorktree: GitVcsDriver.GitVcsDriver["Service"]["unregisterMissingWorktree"] =
+    Effect.fn("unregisterMissingWorktree")(function* (input) {
+      const common = yield* readGitCommonDir(input.cwd);
+      if (common === null) return yield* guard.refuse(input.cwd, input.path);
+      return yield* withRegistrationLock(common, guard.unregister(input, common));
+    });
 
   const createWorktree = Effect.fn("createWorktree")(function* (
     input: VcsCreateWorktreeInput,
@@ -11001,7 +11007,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 Effect.onError(() =>
                   (lockReason
                     ? releaseWorktreeRegistration(input.cwd, resolveCommonDir, lockReason, true)
-                    : removeWorktree({ cwd: input.cwd, path: worktreePath, force: true })
+                    : removeCreatedWorktree({ cwd: input.cwd, path: worktreePath, force: true })
                   ).pipe(Effect.ignore),
                 ),
               );
@@ -11651,6 +11657,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     (effect, input) => withSharedConfigLock(input.cwd, effect),
   );
 
+  const releaseOwnRemoval = Effect.fn("releaseOwnRemoval")(function* (cwd: string, target: string) {
+    const common = yield* readGitCommonDir(cwd);
+    if (common === null) return yield* guard.refuse(cwd, target);
+    yield* withRegistrationLock(
+      common,
+      guard.release({ cwd, path: target }, common, { ownRemoval: true }),
+    );
+  });
+
   /**
    * Unlinks links under `target` without following them and removes the
    * directories that leaves empty. Returns false when anything else remains.
@@ -11672,17 +11687,23 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return empty && (yield* removeEmptyDirectory(target));
   });
 
-  const removeWorktree: GitVcsDriver.GitVcsDriver["Service"]["removeWorktree"] = Effect.fn(
-    "removeWorktree",
-  )(function* (input) {
+  // `ownRemoval` marks a checkout this same operation created, so releasing what is left of it
+  // needs no confirmation.
+  const removeWorktreeFolder = Effect.fn("removeWorktree")(function* (
+    input: Parameters<GitVcsDriver.GitVcsDriver["Service"]["removeWorktree"]>[0],
+    ownRemoval: boolean,
+  ) {
     // Git also matches a worktree by its short name, which can name a different
     // folder than this path. Resolving it once keeps Git, the folder deletion
     // in removeLinkedWorktree, and the leftover cleanup below on one directory.
     const target = path.resolve(input.cwd, input.path);
     const state = yield* guard.state(target);
     if (state === "inaccessible") return yield* guard.refuse(input.cwd, target);
-    if (state === "absent-confirmed")
-      return yield* pruneWorktrees({ cwd: input.cwd, path: target });
+    if (state === "absent-confirmed") {
+      return ownRemoval
+        ? yield* releaseOwnRemoval(input.cwd, target)
+        : yield* pruneWorktrees({ cwd: input.cwd, path: target });
+    }
     yield* FiberMap.remove(indexRefreshes, target);
     const result = yield* removeLinkedWorktree({
       operation: "GitVcsDriver.removeWorktree",
@@ -11727,7 +11748,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       return;
     }
     if ((yield* guard.state(target)) === "absent-confirmed") {
-      return yield* pruneWorktrees({ cwd: input.cwd, path: target });
+      return yield* releaseOwnRemoval(input.cwd, target);
     }
     yield* Effect.logWarning(
       `GitVcsDriver.removeWorktree: git worktree remove exited with code ${result.exitCode} for ${input.path} (stderr length ${result.stderr.length}).`,
@@ -11744,6 +11765,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       stderrLength: result.stderr.length,
     });
   });
+
+  const removeWorktree: GitVcsDriver.GitVcsDriver["Service"]["removeWorktree"] = (input) =>
+    removeWorktreeFolder(input, false);
+  const removeCreatedWorktree: GitVcsDriver.GitVcsDriver["Service"]["removeWorktree"] = (input) =>
+    removeWorktreeFolder(input, true);
 
   const deleteLocalBranch: GitVcsDriver.GitVcsDriver["Service"]["deleteLocalBranch"] = Effect.fn(
     "deleteLocalBranch",
@@ -12276,6 +12302,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }),
     pruneWorktrees: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(input.cwd, pruneWorktrees(input));
+    }),
+    unregisterMissingWorktree: Effect.fnUntraced(function* (input) {
+      return yield* withListRefsInvalidation(input.cwd, unregisterMissingWorktree(input));
     }),
     deleteLocalBranch: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(input.cwd, deleteLocalBranch(input));

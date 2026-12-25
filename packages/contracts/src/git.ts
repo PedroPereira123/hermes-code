@@ -191,6 +191,54 @@ export const VcsRemoveWorktreeInput = Schema.Struct({
 });
 export type VcsRemoveWorktreeInput = typeof VcsRemoveWorktreeInput.Type;
 
+/** Why unregistering a worktree whose folder is gone needs a person to confirm it. */
+export const MissingWorktreeRisk = Schema.Literals([
+  "staged-changes",
+  "submodules",
+  "operation-in-progress",
+  "detached-head",
+  "detached-unreachable",
+  "reflog",
+  "worktree-config",
+  "worktree-refs",
+  "orig-head",
+  "backlink",
+  "leftover-folders",
+]);
+export type MissingWorktreeRisk = typeof MissingWorktreeRisk.Type;
+
+export const MissingWorktreeConfirmation = Schema.Struct({
+  path: Schema.String,
+  adminDir: Schema.String,
+  /** Short branch name; null for a detached HEAD. */
+  branch: Schema.NullOr(Schema.String),
+  head: Schema.NullOr(Schema.String),
+  risks: Schema.Array(MissingWorktreeRisk),
+  willRemove: Schema.Array(Schema.String),
+  irreversible: Schema.Array(Schema.String),
+  /** Changes whenever the registration does; confirming echoes it back. */
+  token: Schema.String,
+});
+export type MissingWorktreeConfirmation = typeof MissingWorktreeConfirmation.Type;
+
+export const VcsUnregisterMissingWorktreeInput = Schema.Struct({
+  cwd: NonBlankString,
+  path: NonBlankString,
+  /** Omit to preview. */
+  confirmation: Schema.optional(Schema.Struct({ path: NonBlankString, token: NonBlankString })),
+});
+export type VcsUnregisterMissingWorktreeInput = typeof VcsUnregisterMissingWorktreeInput.Type;
+
+export const VcsUnregisterMissingWorktreeResult = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("not_registered") }),
+  Schema.Struct({
+    status: Schema.Literal("confirmation_required"),
+    confirmation: MissingWorktreeConfirmation,
+  }),
+  Schema.Struct({ status: Schema.Literal("unregistered"), path: Schema.String }),
+]);
+export type VcsUnregisterMissingWorktreeResult = typeof VcsUnregisterMissingWorktreeResult.Type;
+
 export const VcsCreateRefInput = Schema.Struct({
   cwd: NonBlankString,
   refName: GitRefName,
@@ -402,6 +450,7 @@ export const GitCommandFailureReason = Schema.Literals([
   "ref_not_found",
   "remote_unreachable",
   "tag_would_be_clobbered",
+  "worktree_unregister_confirmation_required",
 ]);
 export type GitCommandFailureReason = typeof GitCommandFailureReason.Type;
 
@@ -415,6 +464,8 @@ export class GitCommandError extends Schema.TaggedError<GitCommandError>()("GitC
   stderrLength: Schema.optional(Schema.Number),
   outputLength: Schema.optional(Schema.Number),
   reason: ForwardCompatibleOptional(GitCommandFailureReason),
+  /** The worktree awaiting confirmation. */
+  worktreePath: ForwardCompatibleOptional(Schema.String),
   detail: Schema.String,
   cause: Schema.optional(Schema.Defect()),
 }) {

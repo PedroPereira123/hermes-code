@@ -5055,6 +5055,8 @@ const layerWsRpc = (
                     .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
                 ),
               ),
+          [WS_METHODS.vcsUnregisterMissingWorktree]: (input) =>
+            gitWorkflow.unregisterMissingWorktree(input),
           [WS_METHODS.vcsCreateRef]: (input) =>
             (input.switchRef
               ? captureBeforeCheckout("GitWorkflowService.createRef", input.cwd).pipe(
