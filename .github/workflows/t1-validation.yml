@@ -100,6 +100,88 @@ jobs:
           path: t1-logs
           if-no-files-found: warn
 
+  # The whole apps/server suite, where symlinks and the POSIX layout work. Windows
+  # runners stop several task folder tests early on EPERM symlink and cmd.exe.
+  ubuntu-server-tests:
+    name: Ubuntu server tests ${{ matrix.shard }}/4
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    # Explicit bash enables pipefail, so `| tee` cannot hide a failed test.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+
+      # Same browser setup as test_server in ci.yml.
+      - name: Install Chromium for server browser integration tests
+        run: node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+
+      - name: Install missing Chromium system dependencies
+        run: |
+          set -euo pipefail
+          browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            node apps/server/node_modules/playwright-core/cli.js install-deps chromium
+          fi
+
+      - name: Test apps/server
+        timeout-minutes: 25
+        env:
+          T3CODE_TRANSFER_BUDGET_REPORT_PATH: ${{ runner.temp }}/t3code-transfer-budget.md
+          T3CODE_TRANSFER_BUDGET_RESULT_PATH: ${{ runner.temp }}/thread-transfer-result.json
+          T3CODE_TRANSFER_BUDGET_SCENARIOS_PATH: ${{ runner.temp }}/thread-transfer-scenarios.json
+          T3CODE_WIRE_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/t3code-wire-benchmark.md
+          T3CODE_WIRE_BENCHMARK_RESULT_PATH: ${{ runner.temp }}/wire-transfer-benchmark.json
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          mkdir -p t1-logs
+          cd apps/server
+          vp test run --shard "$SHARD/4" --reporter=verbose --reporter=json \
+            --outputFile.json="$root/t1-logs/server-shard-$SHARD.json" 2>&1 |
+            tee "$root/t1-logs/server-shard-$SHARD.log"
+
+      - name: Summarize and checksum logs
+        if: always()
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          mkdir -p t1-logs
+          if test -f "t1-logs/server-shard-$SHARD.json"; then
+            node -e '
+              const report = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+              console.log(`shard ${process.argv[2]}/4: files=${report.testResults.length} total=${report.numTotalTests} passed=${report.numPassedTests} failed=${report.numFailedTests} skipped=${report.numPendingTests} todo=${report.numTodoTests} success=${report.success}`);
+            ' "t1-logs/server-shard-$SHARD.json" "$SHARD" | tee "t1-logs/server-shard-$SHARD-summary.log"
+          fi
+          (cd t1-logs && sha256sum -- * > SHA256SUMS.txt) || true
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t1-ubuntu-server-tests-shard-${{ matrix.shard }}
+          path: t1-logs
+          if-no-files-found: warn
+
   windows-tests:
     name: Windows 2025 tests
     runs-on: windows-2025
@@ -126,17 +208,22 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force t1-logs | Out-Null
+          function Assert-Native { if ($LASTEXITCODE -ne 0) { throw "A native command exited with $LASTEXITCODE." } }
           & {
             Get-CimInstance Win32_OperatingSystem | ForEach-Object { "OS: $($_.Caption) $($_.Version) build $($_.BuildNumber)" }
             "Windows PowerShell: $(powershell.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()')"
             "pwsh: $($PSVersionTable.PSVersion)"
             git --version
+            Assert-Native
             "node: $(node --version)"
+            Assert-Native
           } | Tee-Object t1-logs/versions.log
 
       - name: Install
         shell: bash
-        run: vp install 2>&1 | tee t1-logs/install.log
+        run: |
+          set -euo pipefail
+          vp install 2>&1 | tee t1-logs/install.log
 
       - name: Mandatory T1 suites
         shell: bash
@@ -254,6 +341,7 @@ jobs:
       - name: Install
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p t1-logs
           vp install 2>&1 | tee t1-logs/install.log
           vp run --filter @t3tools/desktop ensure:electron 2>&1 | tee t1-logs/ensure-electron.log
@@ -261,6 +349,7 @@ jobs:
       - name: Inspect MSVC and Spectre libraries
         shell: pwsh
         run: |
+          function Assert-Native { if ($LASTEXITCODE -ne 0) { throw "A native command exited with $LASTEXITCODE." } }
           & {
             $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
             $install = & $vswhere -latest -products * -property installationPath
@@ -270,12 +359,15 @@ jobs:
               "MSVC $($toolset.Name): spectre x64 = $(Test-Path (Join-Path $toolset.FullName 'lib\spectre\x64'))"
             }
             rustc -vV
+            Assert-Native
             cargo --version
+            Assert-Native
           } | Tee-Object t1-logs/msvc-spectre.log
 
       - name: Test and build the resource monitor from source
         shell: bash
         run: |
+          set -euo pipefail
           manifest=native/resource-monitor/Cargo.toml
           target=x86_64-pc-windows-msvc
           cargo test --locked --manifest-path "$manifest" --target "$target" 2>&1 | tee t1-logs/cargo-test.log
@@ -289,6 +381,7 @@ jobs:
           MONITOR: native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe
           EXPECTED_ARCH: x86_64
         run: |
+          set -euo pipefail
           node --input-type=module <<'JS' 2>&1 | tee t1-logs/monitor-smoke.log
           import { spawn } from "node:child_process";
           const monitor = spawn(process.env.MONITOR, { stdio: ["pipe", "pipe", "inherit"] });
@@ -326,7 +419,9 @@ jobs:
 
       - name: Build desktop pipeline
         shell: bash
-        run: vp run build:desktop 2>&1 | tee t1-logs/build-desktop.log
+        run: |
+          set -euo pipefail
+          vp run build:desktop 2>&1 | tee t1-logs/build-desktop.log
 
       - name: Package unsigned NSIS installer
         shell: bash
@@ -335,6 +430,7 @@ jobs:
           # Same payload as release.yml, which packages Windows on Linux without the cache.
           T3CODE_DESKTOP_SKIP_COMPILE_CACHE: "true"
         run: |
+          set -euo pipefail
           vp run dist:desktop:artifact --platform win --target nsis --arch x64 --skip-build \
             --output-dir release-t1 --verbose 2>&1 | tee t1-logs/package-nsis.log
 
@@ -448,6 +544,7 @@ jobs:
       - name: Install
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p t1-logs
           vp install 2>&1 | tee t1-logs/install.log
 
