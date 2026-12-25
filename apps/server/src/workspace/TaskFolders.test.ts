@@ -1986,3 +1986,38 @@ it.live("releases a task folder's missing checkout only after confirmation", () 
     }),
   ),
 );
+
+it.live("resolves a child checkout of a task folder to the repository that owns it", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { path, tmp, repository, worktreeCount } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api, web);
+      const { taskFolder } = yield* create("feature");
+      const missing = path.join(taskFolder.root, "web");
+      // Windows can still hold the new folder for a moment.
+      yield* Effect.promise(() =>
+        NodeFSP.rm(missing, { recursive: true, maxRetries: 10, retryDelay: 200 }),
+      );
+
+      // A refused removal reports the child checkout, while the client still holds the `api` cwd.
+      const preview = yield* taskFolders.unregisterMissingWorktree({ cwd: api, path: missing });
+      if (preview.status !== "confirmation_required")
+        return assert.fail("expected confirmation_required, got " + preview.status);
+      assert.equal(preview.confirmation.path, missing);
+      const { path: confirmed, token } = preview.confirmation;
+      const released = yield* taskFolders.unregisterMissingWorktree({
+        cwd: api,
+        path: missing,
+        confirmation: { path: confirmed, token },
+      });
+      assert.equal(released.status, "unregistered");
+      assert.equal(yield* worktreeCount(web), 1);
+      assert.equal(yield* worktreeCount(api), 2);
+    }),
+  ),
+);

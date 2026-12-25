@@ -59,6 +59,8 @@ import {
   type GitManagerServiceError,
   type GitRunStackedActionInput,
   type GitRunStackedActionResult,
+  type VcsRemoveWorktreeInput,
+  type VcsUnregisterMissingWorktreeInput,
 } from "@t3tools/contracts/git";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
@@ -2232,6 +2234,52 @@ const taskFolderGitError =
       ...(cause?.worktreePath === undefined ? {} : { worktreePath: cause.worktreePath }),
     });
   };
+
+/** The worktree removal RPCs, which pass a pending confirmation's reason and path to the client. */
+export const makeWorktreeRemovalWsHandlers = ({
+  taskFolders,
+  vcsStatusBroadcaster,
+  projectCommands,
+}: {
+  readonly taskFolders: Pick<
+    TaskFolders.TaskFolders["Service"],
+    "removeWorktree" | "unregisterMissingWorktree"
+  >;
+  readonly vcsStatusBroadcaster: Pick<
+    VcsStatusBroadcaster.VcsStatusBroadcaster["Service"],
+    "refreshLocalStatus"
+  >;
+  readonly projectCommands: TaskFolders.ProjectCommandsNow;
+}) => {
+  // Subscribers of a removed checkout learn it is no longer a repository.
+  const refreshRemoved = (target: string) =>
+    vcsStatusBroadcaster
+      .refreshLocalStatus(target)
+      .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid);
+  return {
+    [WS_METHODS.vcsRemoveWorktree]: (input: VcsRemoveWorktreeInput) =>
+      taskFolders
+        .removeWorktree({
+          cwd: input.cwd,
+          path: input.path,
+          force: input.force === true,
+          projectCommands,
+        })
+        .pipe(
+          Effect.mapError(taskFolderGitError("TaskFolders.remove", input.cwd)),
+          // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a
+          // second refresh would queue behind this one and reread an unchanged repository.
+          Effect.tap(() => refreshRemoved(input.path)),
+        ),
+    [WS_METHODS.vcsUnregisterMissingWorktree]: (input: VcsUnregisterMissingWorktreeInput) =>
+      taskFolders.unregisterMissingWorktree(input).pipe(
+        Effect.mapError(taskFolderGitError("TaskFolders.unregister", input.cwd)),
+        Effect.tap((result) =>
+          result.status === "unregistered" ? refreshRemoved(result.path) : Effect.void,
+        ),
+      ),
+  };
+};
 
 // A project's layout command is its owner's code: only a session that may already run
 // commands on the host has it run from a worktree request.
@@ -5045,36 +5093,11 @@ const layerWsRpc = (
               ),
               Effect.tap(() => refreshStatusForCwd(input.cwd)),
             ),
-          [WS_METHODS.vcsRemoveWorktree]: (input) =>
-            taskFolders
-              .removeWorktree({
-                cwd: input.cwd,
-                path: input.path,
-                force: input.force === true,
-                projectCommands,
-              })
-              .pipe(
-                Effect.mapError(taskFolderGitError("TaskFolders.remove", input.cwd)),
-                // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a
-                // second refresh would queue behind this one and reread an unchanged repository.
-                // Subscribers of the removed checkout learn it is no longer a repository.
-                Effect.tap(() =>
-                  vcsStatusBroadcaster
-                    .refreshLocalStatus(input.path)
-                    .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
-                ),
-              ),
-          [WS_METHODS.vcsUnregisterMissingWorktree]: (input) =>
-            taskFolders.unregisterMissingWorktree(input).pipe(
-              Effect.mapError(taskFolderGitError("TaskFolders.unregister", input.cwd)),
-              Effect.tap((result) =>
-                result.status === "unregistered"
-                  ? vcsStatusBroadcaster
-                      .refreshLocalStatus(result.path)
-                      .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid)
-                  : Effect.void,
-              ),
-            ),
+          ...makeWorktreeRemovalWsHandlers({
+            taskFolders,
+            vcsStatusBroadcaster,
+            projectCommands,
+          }),
           [WS_METHODS.vcsCreateRef]: (input) =>
             (input.switchRef
               ? captureBeforeCheckout("GitWorkflowService.createRef", input.cwd).pipe(

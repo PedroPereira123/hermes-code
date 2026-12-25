@@ -1941,16 +1941,29 @@ const make = Effect.gen(function* () {
     const taskFolder =
       found !== null && (target === found.root || target === found.projectPath) ? found : null;
     yield* requireNoProjectInside(target, taskFolder);
-    if (taskFolder === null) return yield* git.unregisterMissingWorktree(input);
-    const checkouts: ReadonlyArray<TaskFolderCheckout> = [
-      ...taskFolder.repositories.toSorted(
+    const checkoutsOf = (folder: TaskFolder): ReadonlyArray<TaskFolderCheckout> => [
+      ...folder.repositories.toSorted(
         (left, right) => depth(right.worktreePath) - depth(left.worktreePath),
       ),
-      ...(taskFolder.projectIsWorktree
-        ? [{ worktreePath: taskFolder.projectPath, repositoryPath: taskFolder.projectRoot }]
+      ...(folder.projectIsWorktree
+        ? [{ worktreePath: folder.projectPath, repositoryPath: folder.projectRoot }]
         : []),
     ];
-    for (const checkout of checkouts) {
+    if (taskFolder === null) {
+      // A checkout inside a task folder belongs to its own repository, not to the caller's `cwd`.
+      const key = (value: string) =>
+        onWindows ? path.resolve(value).toLowerCase() : path.resolve(value);
+      const owner =
+        found === null
+          ? undefined
+          : checkoutsOf(found).find((checkout) => key(checkout.worktreePath) === key(target));
+      return yield* git.unregisterMissingWorktree(
+        owner === undefined
+          ? input
+          : { ...input, cwd: owner.repositoryPath, path: owner.worktreePath },
+      );
+    }
+    for (const checkout of checkoutsOf(taskFolder)) {
       const info = yield* fileSystem.lstat(checkout.worktreePath).pipe(Effect.option);
       // A real folder with files in it is a present checkout. Anything else is for the driver
       // to judge, which refuses links and unreadable paths.

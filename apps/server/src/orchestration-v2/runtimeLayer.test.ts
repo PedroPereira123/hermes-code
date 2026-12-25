@@ -54,6 +54,7 @@ import type {
   OrchestrationV2ShellSnapshot,
   OrchestrationV2RuntimeRequest,
 } from "@t3tools/contracts/orchestrationV2";
+import { WORKTREE_CONFIRMATION_ERROR_CODE } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
@@ -3128,6 +3129,87 @@ const writeHtmlRenderRun = Effect.fn("test.writeHtmlRenderRun")(function* (input
 });
 
 it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
+  it.effect("asks for confirmation when recreating a thread's missing worktree needs one", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const driver = yield* GitVcsDriver.GitVcsDriver.pipe(
+        Effect.provide(
+          layerGitVcsDriverTest.pipe(
+            Layer.provide(layerServerConfig),
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+      );
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmp = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-turn-confirm-" }),
+      );
+      const workspaceRoot = path.join(tmp, "repo");
+      const worktreesDirectory = path.join(tmp, "worktrees");
+      const worktreePath = path.join(worktreesDirectory, "repo", "feature");
+      yield* fileSystem.makeDirectory(workspaceRoot, { recursive: true });
+      const git = (...args: ReadonlyArray<string>) =>
+        driver.execute({ operation: "runtime-layer-confirm", cwd: workspaceRoot, args });
+      yield* git("init", "-b", "main");
+      yield* git("config", "user.email", "runtime@example.test");
+      yield* git("config", "user.name", "Runtime");
+      yield* git("commit", "--allow-empty", "-m", "initial");
+      yield* git("worktree", "add", "-b", "feature", worktreePath);
+      yield* fileSystem.remove(worktreePath, { recursive: true });
+      yield* settings.updateSettings({ worktreesDirectory });
+      const projectId = ProjectId.make("turn-confirm-project");
+      yield* seedProject({
+        projectId,
+        title: "Confirmation project",
+        workspaceRoot,
+        defaultModelSelection: modelSelection,
+        createdAt: DateTime.formatIso(yield* DateTime.now),
+      });
+      const threadId = ThreadId.make("turn-confirm-thread");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("turn-confirm-create"),
+        threadId,
+        projectId,
+        title: "Missing worktree",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: "feature",
+        worktreePath,
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("turn-confirm-message"),
+        threadId,
+        messageId: MessageId.make("turn-confirm-message"),
+        text: "Continue the work.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      // The first attempts are retried with a backoff before the run is settled.
+      for (let attempt = 0; attempt < 10; attempt++) {
+        yield* worker.drain();
+        const { runs } = yield* orchestrator.getThreadProjection(threadId);
+        if (runs[0]?.status !== "starting") break;
+        yield* TestClock.adjust("1 minute");
+      }
+      const { turnItems } = yield* orchestrator.getThreadProjection(threadId);
+      const failure = turnItems.flatMap((item) => (item.type === "error" ? [item.failure] : []))[0];
+      assert.equal(failure?.code, WORKTREE_CONFIRMATION_ERROR_CODE);
+      assert.include(failure?.message ?? "", worktreePath);
+      assert.isFalse(yield* fileSystem.exists(worktreePath));
+      yield* settings.updateSettings({ worktreesDirectory: "" });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("deleting a thread deletes nested and archived subagent threads", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
