@@ -1,0 +1,450 @@
+[
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "árvore vazia não é concluída",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "árvore vazia não é concluída",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "subárvore toda cancelada não é concluída",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "subárvore toda cancelada não é concluída",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "execução e conclusão efetiva são separadas",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "execução e conclusão efetiva são separadas",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "pesos inválidos valem 1 e são contados",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "pesos inválidos valem 1 e são contados",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "progresso desconhecido é contado e não inventado",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "progresso desconhecido é contado e não inventado",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "conclusão exige revisão, aprovação, critérios e ausência de bloqueio",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "conclusão exige revisão, aprovação, critérios e ausência de bloqueio",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "reabertura zera revisão e exige nova aprovação",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "reabertura zera revisão e exige nova aprovação",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "motor: bloqueada e dependente não são executáveis; paralelas aparecem com motivo",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "motor: bloqueada e dependente não são executáveis; paralelas aparecem com motivo",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "motor: dependência de grupo e dependência externa",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "motor: dependência de grupo e dependência externa",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "validação aponta problemas de integridade",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "validação aponta problemas de integridade",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "semente íntegra, com quatro projetos e ao menos 54 nós e 56 documentos",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "semente íntegra, com quatro projetos e ao menos 54 nós e 56 documentos",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "decisão de supervisão preserva histórico e separa eixos",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "decisão de supervisão preserva histórico e separa eixos",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "evidência declarada não nasce verificada",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "evidência declarada não nasce verificada",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "checkpoint registra o estado daquele momento",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "checkpoint registra o estado daquele momento",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "agente só aparece em execução com AgentRun aberto",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "agente só aparece em execução com AgentRun aberto",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "migração v1 preserva edições e separa os estados",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "migração v1 preserva edições e separa os estados",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "armazenamento migra a chave antiga sem apagá-la",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "armazenamento migra a chave antiga sem apagá-la",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "estado corrompido é guardado e a demonstração é recuperada",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "estado corrompido é guardado e a demonstração é recuperada",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "backup exporta, importa e recusa conteúdo inválido",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "backup exporta, importa e recusa conteúdo inválido",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "IDs e títulos da v0.1 permanecem estáveis",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "IDs e títulos da v0.1 permanecem estáveis",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "backup com identificador capaz de quebrar o HTML é recusado",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "backup com identificador capaz de quebrar o HTML é recusado",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "estado com decisão, edição e importação recarrega sem ser tratado como corrompido",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "estado com decisão, edição e importação recarrega sem ser tratado como corrompido",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/domain.test.mjs",
+    "oldName": "em item do GitHub só os metadados do Atlas são editáveis",
+    "newFile": "packages/hermes-core/test/domain.test.ts",
+    "newName": "em item do GitHub só os metadados do Atlas são editáveis",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/operations-v021.test.mjs",
+    "oldName": "D03: progresso sem nenhuma informação não é exibido como 0%",
+    "newFile": "packages/hermes-core/test/operations-v021.test.ts",
+    "newName": "D03: progresso sem nenhuma informação não é exibido como 0%",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/operations-v021.test.mjs",
+    "oldName": "solicitação de aprovação passa a exigir aprovação sem tocar na execução",
+    "newFile": "packages/hermes-core/test/operations-v021.test.ts",
+    "newName": "solicitação de aprovação passa a exigir aprovação sem tocar na execução",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/operations-v021.test.mjs",
+    "oldName": "aprovar uma entrega não executada não a conclui",
+    "newFile": "packages/hermes-core/test/operations-v021.test.ts",
+    "newName": "aprovar uma entrega não executada não a conclui",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/operations-v021.test.mjs",
+    "oldName": "decisão nova relaciona a anterior e só a substitui quando aprovada",
+    "newFile": "packages/hermes-core/test/operations-v021.test.ts",
+    "newName": "decisão nova relaciona a anterior e só a substitui quando aprovada",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/operations-v021.test.mjs",
+    "oldName": "vínculos explícitos: validação, persistência e remoção com histórico",
+    "newFile": "packages/hermes-core/test/operations-v021.test.ts",
+    "newName": "vínculos explícitos: validação, persistência e remoção com histórico",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/operations-v021.test.mjs",
+    "oldName": "revisar de novo limpa o aviso de aceite desatualizado e registra o evento",
+    "newFile": "packages/hermes-core/test/operations-v021.test.ts",
+    "newName": "revisar de novo limpa o aviso de aceite desatualizado e registra o evento",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/operations-v021.test.mjs",
+    "oldName": "atividade de projeto encerrado ou dependente de item inativo não é recomendada por engano",
+    "newFile": "packages/hermes-core/test/operations-v021.test.ts",
+    "newName": "atividade de projeto encerrado ou dependente de item inativo não é recomendada por engano",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/operations-v021.test.mjs",
+    "oldName": "contexto inclui a descrição real, estados externos, dependências e vínculos",
+    "newFile": "packages/hermes-core/test/operations-v021.test.ts",
+    "newName": "contexto inclui a descrição real, estados externos, dependências e vínculos",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/operations-v021.test.mjs",
+    "oldName": "contexto marca conteúdo desatualizado, sem descrição e omitido",
+    "newFile": "packages/hermes-core/test/operations-v021.test.ts",
+    "newName": "contexto marca conteúdo desatualizado, sem descrição e omitido",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/operations-v021.test.mjs",
+    "oldName": "conteúdo externo não altera a estrutura do pacote e segredos são removidos",
+    "newFile": "packages/hermes-core/test/operations-v021.test.ts",
+    "newName": "conteúdo externo não altera a estrutura do pacote e segredos são removidos",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/operations-v021.test.mjs",
+    "oldName": "trechos repetidos com diferenças de caixa e espaço entram uma vez",
+    "newFile": "packages/hermes-core/test/operations-v021.test.ts",
+    "newName": "trechos repetidos com diferenças de caixa e espaço entram uma vez",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/operations-v021.test.mjs",
+    "oldName": "evidência declarada continua declarada no contexto",
+    "newFile": "packages/hermes-core/test/operations-v021.test.ts",
+    "newName": "evidência declarada continua declarada no contexto",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "uma consulta consolidada dispensa chamadas REST por Issue",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "uma consulta consolidada dispensa chamadas REST por Issue",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "G01: corpo, datas, labels, responsáveis e rascunho com conteúdo",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "G01: corpo, datas, labels, responsáveis e rascunho com conteúdo",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "corpo gigante é limitado e sinalizado",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "corpo gigante é limitado e sinalizado",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "G02: todos os tipos de campo são preservados e número não vira percentual",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "G02: todos os tipos de campo são preservados e número não vira percentual",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "G02: mapeamento configurável de progresso, prioridade, prazo e estimativa",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "G02: mapeamento configurável de progresso, prioridade, prazo e estimativa",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "sugestão de mapeamento respeita o tipo e não escolhe progresso sozinha",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "sugestão de mapeamento respeita o tipo e não escolhe progresso sozinha",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "S01: nomes de campos externos não corrompem o estado salvo",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "S01: nomes de campos externos não corrompem o estado salvo",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "G03: troca, remoção, atualização e encerramento de marcos",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "G03: troca, remoção, atualização e encerramento de marcos",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "consulta parcial não remove associações de itens não consultados",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "consulta parcial não remove associações de itens não consultados",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "G04: dependência externa resolvida, pendente e desconhecida",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "G04: dependência externa resolvida, pendente e desconhecida",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "bloqueadores ocultos viram dependência desconhecida",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "bloqueadores ocultos viram dependência desconhecida",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "mais bloqueadores que uma página usam REST e falha marca parcial sem apagar relações",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "mais bloqueadores que uma página usam REST e falha marca parcial sem apagar relações",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "consulta completa por item remove vínculo antigo mesmo quando outro item é parcial",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "consulta completa por item remove vínculo antigo mesmo quando outro item é parcial",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "G05: pai e sub-issues fora do Project ficam como referência, sem criar tarefas",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "G05: pai e sub-issues fora do Project ficam como referência, sem criar tarefas",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "hierarquia em vários níveis, mudança de pai e consulta parcial",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "hierarquia em vários níveis, mudança de pai e consulta parcial",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "G06: PRs em três estados, commits com vínculo e nada vira verificado",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "G06: PRs em três estados, commits com vínculo e nada vira verificado",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "PR colocado no Project é referência e não conta como tarefa",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "PR colocado no Project é referência e não conta como tarefa",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "C03 e D01: removidos e arquivados saem do progresso ativo e das ações",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "C03 e D01: removidos e arquivados saem do progresso ativo e das ações",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "C05: falhas viram estados distintos sem excluir nada",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "C05: falhas viram estados distintos sem excluir nada",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "em consulta parcial, o que não veio fica desatualizado",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "em consulta parcial, o que não veio fica desatualizado",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "C01: mudança relevante invalida o aceite e preserva o histórico",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "C01: mudança relevante invalida o aceite e preserva o histórico",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "mudança irrelevante não invalida; evidência nova apenas sinaliza",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "mudança irrelevante não invalida; evidência nova apenas sinaliza",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "repetição idêntica não gera mudanças nem duplicidades e preserva metadados do Atlas",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "repetição idêntica não gera mudanças nem duplicidades e preserva metadados do Atlas",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "SEC01: lista de repositórios oculta itens e referências fora do escopo",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "SEC01: lista de repositórios oculta itens e referências fora do escopo",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "sincronização automática: desligada por padrão, sem sobreposição, offline e recuo",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "sincronização automática: desligada por padrão, sem sobreposição, offline e recuo",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/sync-v021.test.mjs",
+    "oldName": "SEC01: PRs e commits de repositório não autorizado não saem do servidor",
+    "newFile": "packages/hermes-core/test/sync-v021.test.ts",
+    "newName": "SEC01: PRs e commits de repositório não autorizado não saem do servidor",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/v03-context.test.mjs",
+    "oldName": "mudanças documentais expõem metadados e seções com dados das versões",
+    "newFile": "packages/hermes-core/test/v03-context.test.ts",
+    "newName": "mudanças documentais expõem metadados e seções com dados das versões",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/v03-context.test.mjs",
+    "oldName": "handoff exporta somente documentos selecionados da revisão confirmada",
+    "newFile": "packages/hermes-core/test/v03-context.test.ts",
+    "newName": "handoff exporta somente documentos selecionados da revisão confirmada",
+    "category": "PRES"
+  },
+  {
+    "oldFile": "tests/v03-context.test.mjs",
+    "oldName": "relatório inclui somente o diff da comparação selecionada e declara a proveniência",
+    "newFile": "packages/hermes-core/test/v03-context.test.ts",
+    "newName": "relatório inclui somente o diff da comparação selecionada e declara a proveniência",
+    "category": "PRES"
+  }
+]

@@ -917,6 +917,23 @@ export default defineConfig({
         rules: { "t3code/no-hermes-unsupported-apis": "error" },
       },
       {
+        // The domain core reaches its runtime only through ports.
+        files: ["packages/hermes-core/src/**"],
+        rules: { "t3code/no-hermes-core-runtime-imports": "error" },
+      },
+      {
+        // hermes-core may not import Effect, so rules that ask for its functions and errors
+        // cannot apply. Clock, random, console, timer, and process rules stay on.
+        files: ["packages/hermes-core/**"],
+        rules: {
+          "t3code/prefer-effect-fn": "off",
+          "t3code/prefer-catch-tags": "off",
+          "effecttsgo/effect-fn-opportunity": "off",
+          "effecttsgo/extends-native-error": "off",
+          "effecttsgo/prefer-schema-tagged-error": "off",
+        },
+      },
+      {
         // Directives hide bailouts from mobile's compiler-coverage check; retain hooks until its allowlist is empty.
         files: ["apps/mobile/src/**/*.{ts,tsx}"],
         rules: { "t3code/no-manual-memo": ["error", { allowMemoHooks: true }] },

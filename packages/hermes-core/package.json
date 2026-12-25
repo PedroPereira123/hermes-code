@@ -1,0 +1,32 @@
+{
+  "name": "@t3tools/hermes-core",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./actions": "./src/actions.ts",
+    "./autosync": "./src/autosync.ts",
+    "./branchMemory": "./src/branchMemory.ts",
+    "./canonical": "./src/canonical.ts",
+    "./changes": "./src/changes.ts",
+    "./context": "./src/context.ts",
+    "./memory": "./src/memory.ts",
+    "./ops": "./src/ops.ts",
+    "./ports": "./src/ports.ts",
+    "./progress": "./src/progress.ts",
+    "./redact": "./src/redact.ts",
+    "./schema": "./src/schema.ts",
+    "./states": "./src/states.ts",
+    "./store": "./src/store.ts",
+    "./supervision": "./src/supervision.ts",
+    "./sync": "./src/sync.ts",
+    "./types": "./src/types.ts",
+    "./validate": "./src/validate.ts"
+  },
+  "scripts": {
+    "test": "vp test run"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

@@ -1,0 +1,548 @@
+export type Execution = "not_started" | "in_progress" | "executed" | "cancelled";
+export type Review = "not_requested" | "awaiting" | "in_review" | "approved" | "changes_requested";
+export type Approval = "not_required" | "awaiting" | "approved" | "rejected";
+export type ApprovalStatus =
+  | "Aguardando aprovação"
+  | "Revisão solicitada"
+  | "Aprovada"
+  | "Rejeitada";
+export type DecisionStatus = "Proposta" | "Em análise" | "Aprovada" | "Rejeitada" | "Substituída";
+export type Verification = "declared" | "imported" | "verified";
+export type Nature =
+  | "fact"
+  | "agent_claim"
+  | "ai_suggestion"
+  | "human_decision"
+  | "sync"
+  | "evidence_import"
+  | "operation"
+  | "external_change";
+export type RunState =
+  | "started"
+  | "awaiting_approval"
+  | "awaiting_supervision"
+  | "paused"
+  | "interrupted"
+  | "finished";
+
+type Maybe<T> = T | null | undefined;
+
+/** A demo catalog index, or the persistent `usr-…` identity of an agent account. */
+export type AgentReference = number | string | null;
+
+export interface Criterion {
+  id: string;
+  text: string;
+  met: boolean;
+  required?: boolean | undefined;
+}
+
+export interface Blocked {
+  reason?: string | undefined;
+  source?: string | undefined;
+}
+
+export interface AcceptanceRecord {
+  at: string;
+  reason: string;
+  review: Review;
+  approval: Approval;
+  execution: Execution;
+}
+
+export interface ReviewStale {
+  at: string;
+  reason: string;
+  invalidated: boolean;
+}
+
+export interface PreviousIdentity {
+  nodeId: string;
+  repository: string | null;
+  issueNumber: number | null;
+  until: string;
+}
+
+export interface NodeExternal {
+  connectionId?: string | undefined;
+  createdAt?: Maybe<string>;
+  fingerprint?: string | undefined;
+  githubProjectId?: string | undefined;
+  issueId?: Maybe<number | string>;
+  issueNumber?: Maybe<number>;
+  mappedExecution?: Execution | undefined;
+  milestoneId?: Maybe<string>;
+  nodeId?: string | undefined;
+  ownedFields?: Array<string> | undefined;
+  parentIssueId?: Maybe<string>;
+  projectId?: string | undefined;
+  projectItemId?: Maybe<string>;
+  repository?: Maybe<string>;
+  repositoryId?: Maybe<string>;
+  state?: Maybe<string>;
+  stateReason?: Maybe<string>;
+  status?: Maybe<FieldValue>;
+  subIssuesTotal?: number | undefined;
+  type?: string | undefined;
+  updatedAt?: Maybe<string>;
+  url?: Maybe<string>;
+  previousIdentities?: Array<PreviousIdentity> | undefined;
+}
+
+export interface NodeSync {
+  state: string;
+  reason?: string | undefined;
+  lastSeen?: Maybe<string>;
+}
+
+export type FieldValue = string | number | boolean;
+
+export interface ExternalField {
+  fieldId?: Maybe<string>;
+  name: string;
+  type: string;
+  value: FieldValue | null;
+  optionId?: Maybe<string>;
+  iterationId?: Maybe<string>;
+  startDate?: Maybe<string>;
+  duration?: Maybe<number>;
+}
+
+/** The current list format, or the older name-to-value map. */
+export type ExternalFields = Array<ExternalField> | Record<string, FieldValue | null>;
+
+export interface Label {
+  name: string;
+  color: string;
+}
+
+export interface PullRequestReference {
+  id?: string | undefined;
+  number: number;
+  title: string;
+  url: string | null;
+  state: string;
+  isDraft?: boolean | undefined;
+  mergedAt?: Maybe<string>;
+}
+
+export interface CommitReference {
+  oid: string;
+  url: string | null;
+  message: string;
+  relation: string;
+  date?: Maybe<string>;
+}
+
+export interface OutsideParent {
+  ref: string | null;
+  title: string | null;
+  url: string | null;
+  state: string | null;
+  hidden?: boolean | undefined;
+}
+
+export interface HermesNode {
+  id: string;
+  p: string;
+  parent: string;
+  title: string;
+  weight: number;
+  execution: Execution;
+  /** `null` means unknown, which is not the same as zero. */
+  progress: number | null;
+  review: Review;
+  approval: Approval;
+  blocked: Blocked | null;
+  requiresReview?: boolean | undefined;
+  criteria?: Array<Criterion> | undefined;
+  priority?: number | undefined;
+  description?: string | undefined;
+  descriptionTruncated?: boolean | undefined;
+  kind?: string | undefined;
+  due?: Maybe<string>;
+  estimate?: Maybe<FieldValue>;
+  agent?: AgentReference | undefined;
+  requires?: Array<string> | undefined;
+  reviewStale?: ReviewStale | null | undefined;
+  acceptanceHistory?: Array<AcceptanceRecord> | undefined;
+  external?: NodeExternal | undefined;
+  fields?: ExternalFields | undefined;
+  labels?: Array<Label> | undefined;
+  assignees?: Array<string> | undefined;
+  pullRequests?: Array<PullRequestReference> | undefined;
+  commits?: Array<CommitReference> | undefined;
+  sync?: NodeSync | undefined;
+  preliminary?: boolean | undefined;
+  parentOutside?: OutsideParent | null | undefined;
+  childrenOutside?: number | undefined;
+}
+
+/** The v1 shape: one `status` text in place of the four separate dimensions. */
+export interface LegacyNode {
+  id: string;
+  p: string;
+  parent: string;
+  title: string;
+  weight: number;
+  progress: number;
+  status: string;
+  execution?: undefined;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  type: string;
+  description: string;
+  color: string;
+  code: string;
+  team: Array<number>;
+  origin: string;
+  url?: Maybe<string>;
+  closed?: boolean | undefined;
+}
+
+export interface HermesDocument {
+  id: string;
+  p: string;
+  title: string;
+  category: string;
+  cat?: string | undefined;
+  source: string;
+  version: string;
+  status: string;
+  author: number | string;
+  available?: boolean | undefined;
+  stale?: boolean | undefined;
+  content?: string | undefined;
+  created?: string | undefined;
+  updated: string;
+  origin?: string | undefined;
+  summary?: string | undefined;
+  ref?: { notionPageId?: Maybe<string>; url?: Maybe<string> } | undefined;
+  refs?: Array<string> | undefined;
+  nodes: Array<string>;
+  revisions?: Array<{ version: string; date: string; note: string }> | undefined;
+}
+
+export interface DecisionRelation {
+  type: string;
+  target: string;
+}
+
+export interface Decision {
+  id: string;
+  p: string;
+  title: string;
+  status: DecisionStatus;
+  category: string;
+  node: string;
+  nodes: Array<string>;
+  doc?: Maybe<string>;
+  date: string;
+  context: string;
+  problem: string;
+  alternatives: Array<string>;
+  rejected: Array<string>;
+  why: string;
+  consequence: string;
+  risks: Array<string>;
+  proposer: string;
+  approver: string | null;
+  effective: string | null;
+  evidence: Array<string>;
+  replaces?: Maybe<string>;
+  relations: Array<DecisionRelation>;
+  supersededBy?: string | undefined;
+  reason?: string | undefined;
+}
+
+export interface HermesEvent {
+  id: string;
+  p: string;
+  node?: string | undefined;
+  title: string;
+  date: string;
+  by: string;
+  source: string;
+  nature: Nature;
+  ai: boolean;
+  demo?: boolean | undefined;
+  entity?: string | undefined;
+  before?: string | undefined;
+  after?: string | undefined;
+  reason?: string | undefined;
+}
+
+export interface ApprovalHistoryEntry {
+  at: string;
+  by: string;
+  from: ApprovalStatus;
+  to: ApprovalStatus;
+  reason: string;
+}
+
+export interface ApprovalRequest {
+  id: string;
+  p: string;
+  node: string;
+  kind: string;
+  title: string;
+  decision: string | null;
+  status: ApprovalStatus;
+  reason: string;
+  gate: boolean;
+  priority: string;
+  impact: string;
+  created: string;
+  proposal: string;
+  justification: string;
+  alternatives: Array<string>;
+  consequences: string;
+  evidenceIds: Array<string>;
+  docs: Array<string>;
+  history?: Array<ApprovalHistoryEntry> | undefined;
+}
+
+export interface Dependency {
+  from: string;
+  to: string;
+  p?: string | undefined;
+  source?: string | undefined;
+  external?: boolean | undefined;
+  resolution?: string | undefined;
+  resolved?: boolean | undefined;
+  title?: Maybe<string>;
+  url?: Maybe<string>;
+  state?: Maybe<string>;
+  stateReason?: Maybe<string>;
+  updatedAt?: Maybe<string>;
+  checkedAt?: string | undefined;
+}
+
+export interface Evidence {
+  id: string;
+  p: string;
+  node: string;
+  criterion: string | null;
+  doc: string | null;
+  type: string;
+  title: string;
+  ref: string;
+  origin: string;
+  author: string;
+  date: string | null;
+  verification: Verification;
+  verifiedBy?: string | undefined;
+  verifiedAt?: string | undefined;
+  externalState?: string | undefined;
+  linked?: boolean | undefined;
+  ci?: boolean | undefined;
+  commit?: string | undefined;
+  repository?: string | undefined;
+  pullRequest?: Maybe<number>;
+}
+
+export interface Integration {
+  p: string;
+  source: string;
+  time: string;
+}
+
+export interface Milestone {
+  id: string;
+  p: string;
+  node: string | null;
+  title: string;
+  approval: Approval;
+  members?: Array<string> | undefined;
+  availability?: string | undefined;
+  checkedAt?: string | undefined;
+  closedAt?: Maybe<string>;
+  description?: string | undefined;
+  due?: Maybe<string>;
+  externalId?: string | undefined;
+  externalProgress?: Maybe<number>;
+  externalState?: Maybe<string>;
+  url?: Maybe<string>;
+}
+
+export interface AgentRun {
+  id: string;
+  p: string;
+  agent: AgentReference;
+  node: string;
+  start: string;
+  end: string | null;
+  state: RunState;
+  objective?: string | undefined;
+  context?: Array<string> | undefined;
+  actions?: Array<string> | undefined;
+  artifacts?: Array<string> | undefined;
+  errors?: Array<string> | undefined;
+  evidence?: Array<string> | undefined;
+  handoff?: string | undefined;
+  demo?: boolean | undefined;
+  ownerAccount?: Maybe<string>;
+  predecessor?: Maybe<string>;
+  lastSignal?: Maybe<string>;
+  declaredAt?: Maybe<string>;
+}
+
+export interface SnapshotNode {
+  id: string;
+  p: string;
+  parent: string;
+  title: string;
+  weight: number;
+  execution: Execution;
+  review: Review;
+  approval: Approval;
+  blocked: Blocked | null;
+  progress: number | null;
+  requiresReview: boolean | undefined;
+  criteria: Array<Criterion> | undefined;
+}
+
+export interface Snapshot {
+  id: string;
+  p: string;
+  label: string;
+  date: string;
+  kind: string;
+  metrics: { execution: number; completion: number; done: number; count: number; blocked: number };
+  nodes: Array<SnapshotNode>;
+}
+
+export interface Link {
+  id: string;
+  p: string;
+  node: string;
+  githubRef: string;
+  notionRef: string;
+  notionContent?: string | undefined;
+  doc: string;
+  decision: string;
+  evidence: string;
+  url?: string | undefined;
+  note?: string | undefined;
+  createdAt?: string | undefined;
+  createdBy?: string | undefined;
+  removedAt?: string | undefined;
+  demo?: boolean | undefined;
+}
+
+export interface SyncRun {
+  id: string;
+  p: string;
+  at: string;
+  complete: boolean;
+  added: number;
+  updated: number;
+  redacted: number;
+  errors: Array<string>;
+  changes: Array<string>;
+  changed: boolean;
+}
+
+export interface FieldMapping {
+  statusField: string;
+  statuses: Record<string, string>;
+  fields: {
+    priority: string | null;
+    due: string | null;
+    progress: string | null;
+    estimate: string | null;
+  };
+  progressScale: number;
+  priorities: Record<string, number>;
+}
+
+export interface SuggestedMapping extends FieldMapping {
+  available: Record<string, Array<string>>;
+}
+
+export interface ConnectionCounts {
+  items: number;
+  redacted: number;
+  outOfScope: number;
+  dependencies: number;
+  hierarchyOutside: number;
+}
+
+export interface Connection {
+  id: string;
+  p: string;
+  provider: string;
+  externalProjectId: string;
+  mode?: string | undefined;
+  status?: string | undefined;
+  failure?: string | null | undefined;
+  lastAttempt?: Maybe<string>;
+  lastSuccess?: Maybe<string>;
+  lastObservedAt?: Maybe<string>;
+  counts?: ConnectionCounts | undefined;
+  errors?: Array<string> | undefined;
+  mapping?: FieldMapping | undefined;
+  available?: Record<string, Array<string>> | undefined;
+  scope?: Maybe<string>;
+  projectClosed?: boolean | undefined;
+}
+
+export interface SupervisionRecord {
+  id: string;
+  p: string;
+  targetAgent?: Maybe<string>;
+  targetRun?: Maybe<string>;
+  kind: string;
+  reason?: string | undefined;
+  scope?: string | undefined;
+  result?: string | undefined;
+  at: string;
+}
+
+export interface LearningEntry {
+  id: string;
+  p: string;
+  run?: Maybe<string>;
+  problem?: string | undefined;
+  context?: string | undefined;
+  attempt?: string | undefined;
+  result?: string | undefined;
+  solution?: string | undefined;
+  refs?: Array<string> | undefined;
+  curation?: Maybe<string>;
+  at: string;
+}
+
+export interface Preset {
+  id: string;
+  p: string;
+}
+
+export interface HermesState {
+  version?: number;
+  epoch?: string;
+  projects: Array<Project>;
+  nodes: Array<HermesNode>;
+  docs: Array<HermesDocument>;
+  decisions: Array<Decision>;
+  events: Array<HermesEvent>;
+  approvals: Array<ApprovalRequest>;
+  dependencies: Array<Dependency>;
+  evidence: Array<Evidence>;
+  integrations: Array<Integration>;
+  milestones: Array<Milestone>;
+  agentRuns: Array<AgentRun>;
+  snapshots: Array<Snapshot>;
+  links: Array<Link>;
+  syncRuns: Array<SyncRun>;
+  connections: Array<Connection>;
+  presets: Array<Preset>;
+  supervision: Array<SupervisionRecord>;
+  learningLog: Array<LearningEntry>;
+}
+
+/** State where only the collections in `K` must exist; persisted older states lack the rest. */
+export type StateView<K extends keyof HermesState> = Pick<HermesState, K> & Partial<HermesState>;
