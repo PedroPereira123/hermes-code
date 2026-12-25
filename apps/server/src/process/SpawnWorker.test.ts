@@ -386,6 +386,36 @@ describe("SpawnWorker", () => {
     );
   });
 
+  it.live.each([
+    { unref: true, title: "preserves an unref'ed" },
+    { unref: false, title: "ends a referenced" },
+  ])("closing a pool $title child without pipes that is still launching", ({ unref }) =>
+    Effect.promise(async () => {
+      const pool = SpawnWorker.makePoolForTest(HostProcess.Platform.defaultValue());
+      let pid: number | undefined;
+      try {
+        // A booted launcher thread creates the process as soon as the message arrives.
+        const warm = pool.spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+        await new Promise((resolve) => warm.once("close", resolve));
+        const child = pool.spawn(process.execPath, ["-e", "setTimeout(()=>{},8000)"], {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+        });
+        const spawned = new Promise<void>((resolve) => child.once("spawn", () => resolve()));
+        if (unref) child.unref();
+        expect(child.pid).toBeUndefined();
+        await pool.close();
+        await spawned;
+        pid = child.pid!;
+        expect(isAlive(pid)).toBe(unref);
+      } finally {
+        end(pid);
+        await pool.close();
+      }
+    }),
+  );
+
   it.live.skipIf(notWindows)("a tree kill that misses its deadline ends the process itself", () =>
     Effect.promise(async () => {
       const target = NodeChildProcess.spawn(process.execPath, ["-e", "setTimeout(()=>{},8000)"], {

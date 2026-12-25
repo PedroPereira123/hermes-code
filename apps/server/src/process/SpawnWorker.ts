@@ -280,6 +280,9 @@ class WorkerChild
   }
 }
 
+// An unreferenced child without pipes, such as an opened editor, cannot block and keeps running.
+const isPreserved = (child: WorkerChild) => !child.referenced && !child.stdio.some(Boolean);
+
 class SpawnWorker implements ChildHost {
   readonly worker: NodeWorkerThreads.Worker;
   readonly children = new Map<number, WorkerChild>();
@@ -357,7 +360,7 @@ class SpawnWorker implements ChildHost {
         child.pid = message.pid;
         child.emit("spawn");
         // Launched while the pool was closing: nothing else will end it.
-        if (this.pool.isClosed) this.pool.terminateLate(child);
+        if (this.pool.isClosed && !isPreserved(child)) this.pool.terminateLate(child);
         break;
       case "error":
         if (!child.spawned) {
@@ -553,14 +556,12 @@ class SpawnWorkerPool {
 
   async #close(): Promise<void> {
     this.#closed = true;
-    // An unreferenced child without pipes, such as an opened editor, cannot block and keeps running.
-    const preserved = (child: WorkerChild) => !child.referenced && !child.stdio.some(Boolean);
     // A launch still in flight has no pid here, so only its worker can end it. A child with a pid
     // is left to the tree kill below: ending it first would orphan its grandchildren.
     for (const worker of this.workers) {
       const children = [...worker.children.values()];
       const preserveIds = children
-        .filter((child) => child.pid !== undefined || preserved(child))
+        .filter((child) => child.pid !== undefined || isPreserved(child))
         .map((child) => child.id);
       if (worker.launching > 0 || preserveIds.length < children.length)
         worker.post({ type: "shutdown", preserveIds });
@@ -572,11 +573,13 @@ class SpawnWorkerPool {
     // Windows until the reader is gone, which holds up its termination and the process's exit.
     const live = [...this.workers]
       .flatMap((worker) => [...worker.children.values()])
-      .filter((child) => !child.exited && child.pid !== undefined && !preserved(child));
+      .filter((child) => !child.exited && child.pid !== undefined && !isPreserved(child));
     await Promise.all([...live.map((child) => child.terminate()), ...this.#pendingTerminates]);
     await Promise.all([...this.workers].map((worker) => worker.close()));
   }
 }
+
+export const makePoolForTest = (platform: NodeJS.Platform) => new SpawnWorkerPool(platform);
 
 let sharedPool: SpawnWorkerPool | undefined;
 
