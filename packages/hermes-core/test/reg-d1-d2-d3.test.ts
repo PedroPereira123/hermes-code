@@ -2,10 +2,18 @@ import * as NodeAssert from "node:assert/strict";
 import { describe, it } from "vite-plus/test";
 
 import { nextActions } from "../src/actions.ts";
-import { addEvidence, updateNode, type NodePatch } from "../src/ops.ts";
+import {
+  addEvidence,
+  createApproval,
+  decideApproval,
+  updateNode,
+  type NodePatch,
+} from "../src/ops.ts";
 import { progressOf } from "../src/progress.ts";
+import { applyImport, DEFAULT_MAPPING } from "../src/sync.ts";
 import type { Criterion, Dependency, HermesNode, HermesState } from "../src/types.ts";
 import { validate } from "../src/validate.ts";
+import { demoSnapshot } from "./support/githubDemo.ts";
 import { seed } from "./support/seed.ts";
 import { EXECUTED, nodeById, projectIds, testNode, testState } from "./support/state.ts";
 import { FIXED_ISO, createTestDeps } from "./support/testPorts.ts";
@@ -69,7 +77,14 @@ function afterPatch(patch: NodePatch) {
 describe("D1: a material edit withdraws the acceptance of a local leaf", () => {
   it("REG-D1-01: a new criterion", () => {
     const added: Criterion = { id: "c3", text: "Novo critério", met: false };
-    NodeAssert.deepEqual(afterPatch({ criteria: [required, optional, added] }), WITHDRAWN);
+    const s = acceptedLeaf();
+    updateNode(s, "leaf", { criteria: [required, optional, added] }, createTestDeps());
+    NodeAssert.deepEqual(acceptance(s, "leaf"), WITHDRAWN);
+    NodeAssert.equal(nodeById(s, "leaf").reviewStale?.invalidated, true);
+    NodeAssert.equal(
+      s.events.some((event) => event.node === "leaf" && /Aceite desatualizado/.test(event.title)),
+      true,
+    );
   });
 
   it("REG-D1-02: the title, the description, or the text of a criterion", () => {
@@ -202,5 +217,123 @@ describe("D3: a group has an approval of its own", () => {
     const s = groupState("approved");
     updateNode(s, "g1", { title: "Outro conteúdo" }, createTestDeps());
     NodeAssert.deepEqual(acceptance(s, "g"), WITHDRAWN);
+    NodeAssert.equal(nodeById(s, "g").reviewStale?.invalidated, true);
+    NodeAssert.equal(
+      s.events.some((event) => event.node === "g" && /Aceite desatualizado/.test(event.title)),
+      true,
+    );
+  });
+});
+
+describe("cross-project isolation and mixed patches", () => {
+  it("refuses addEvidence targeting a node from another project", () => {
+    const s = acceptedLeaf();
+    s.projects.push({ ...PROJECT, id: "other-project", name: "Outro", code: "O" });
+    NodeAssert.throws(
+      () =>
+        addEvidence(
+          s,
+          {
+            p: "other-project",
+            node: "leaf",
+            type: "Commit",
+            title: "Evidência cruzada",
+            author: "Diretor",
+          },
+          createTestDeps(),
+        ),
+      /Etapa fora deste projeto/,
+    );
+    NodeAssert.equal(s.evidence.length, 0);
+    NodeAssert.deepEqual(acceptance(s, "leaf"), KEPT);
+  });
+
+  it("refuses decideApproval when the target node or decision belongs to another project", () => {
+    const s = testState(
+      [
+        testNode("leaf", "x", { ...EXECUTED, approval: "awaiting" }),
+        testNode("other-leaf", "y", { ...EXECUTED, p: "y", approval: "awaiting" }),
+      ],
+      {
+        projects: [PROJECT, { ...PROJECT, id: "y", name: "Y", code: "Y" }],
+      },
+    );
+    const foreign = createApproval(
+      s,
+      {
+        p: "x",
+        node: "leaf",
+        kind: "Aprovação de entrega",
+        title: "Aprovar",
+        justification: "Teste",
+      },
+      createTestDeps(),
+    );
+    foreign.node = "other-leaf";
+    NodeAssert.throws(
+      () => decideApproval(s, foreign.id, "Rejeitar", "Cruzado", createTestDeps()),
+      /Etapa fora deste projeto/,
+    );
+    NodeAssert.equal(foreign.status, "Aguardando aprovação");
+    NodeAssert.equal(nodeById(s, "other-leaf").approval, "awaiting");
+    NodeAssert.equal(s.events.length, 1);
+
+    const sameIdState = testState(
+      [
+        testNode("dup", "x", { ...EXECUTED, approval: "awaiting" }),
+        testNode("dup", "y", { ...EXECUTED, p: "y", approval: "awaiting" }),
+      ],
+      {
+        projects: [PROJECT, { ...PROJECT, id: "y", name: "Y", code: "Y" }],
+      },
+    );
+    const second = createApproval(
+      sameIdState,
+      {
+        p: "y",
+        node: "dup",
+        kind: "Aprovação de entrega",
+        title: "Aprovar Y",
+        justification: "Teste",
+      },
+      createTestDeps(),
+    );
+    decideApproval(sameIdState, second.id, "Rejeitar", "Em Y", createTestDeps());
+    NodeAssert.equal(sameIdState.nodes[0]?.approval, "awaiting");
+    NodeAssert.equal(sameIdState.nodes[1]?.approval, "rejected");
+  });
+
+  it("refuses mixing a material change with review or approval in one updateNode patch", () => {
+    const s = acceptedLeaf();
+    NodeAssert.throws(
+      () => updateNode(s, "leaf", { title: "Novo", approval: "rejected" }, createTestDeps()),
+      /mesmo patch/,
+    );
+    NodeAssert.equal(nodeById(s, "leaf").title, "Entrega");
+    NodeAssert.deepEqual(acceptance(s, "leaf"), KEPT);
+  });
+
+  it("NB-03: invalid iteration startDate produces null due date instead of NaN-NaN-NaN", () => {
+    const s = seed();
+    const snap = demoSnapshot();
+    const first = snap.items[0];
+    if (!first) throw new Error("missing demo item");
+    first.fields = [
+      {
+        fieldId: "F_sprint",
+        name: "Sprint",
+        type: "iteration",
+        value: "Sprint X",
+        startDate: "not-a-date",
+        duration: 14,
+      },
+    ];
+    const mapping = {
+      ...structuredClone(DEFAULT_MAPPING),
+      fields: { ...DEFAULT_MAPPING.fields, due: "Sprint" },
+    };
+    const result = applyImport(s, snap, createTestDeps(), mapping);
+    const importedNode = s.nodes.find((n) => n.p === result.projectId && n.title === first.title);
+    NodeAssert.equal(importedNode?.due ?? null, null);
   });
 });

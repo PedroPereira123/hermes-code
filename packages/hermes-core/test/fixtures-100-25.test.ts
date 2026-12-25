@@ -154,6 +154,61 @@ describe("execution and completion are separate measures", () => {
     );
   });
 
+  it("nested subgroup blocks parent approval until the subgroup itself is complete", () => {
+    const deps = createTestDeps();
+    const s = testState(
+      [
+        testNode("parent", "x", { approval: "awaiting" }),
+        testNode("sub", "parent", { approval: "awaiting" }),
+        delivered("leaf", 1, "approved"),
+      ],
+      { projects: [PROJECT] },
+    );
+    const parentReq = createApproval(
+      s,
+      {
+        p: "x",
+        node: "parent",
+        kind: "Aprovação de entrega",
+        title: "Aprovar pai",
+        justification: "Teste",
+      },
+      deps,
+    );
+    decideApproval(s, parentReq.id, "Aprovar", "Ainda cedo", deps);
+    NodeAssert.equal(nodeById(s, "parent").approval, "awaiting");
+    NodeAssert.equal(progressOf(s, "parent").formalState, "open");
+
+    const subReq = createApproval(
+      s,
+      {
+        p: "x",
+        node: "sub",
+        kind: "Aprovação de entrega",
+        title: "Aprovar subgrupo",
+        justification: "Filha pronta",
+      },
+      deps,
+    );
+    decideApproval(s, subReq.id, "Aprovar", "Ok", deps);
+    NodeAssert.equal(progressOf(s, "sub").complete, true);
+
+    const parentRetry = createApproval(
+      s,
+      {
+        p: "x",
+        node: "parent",
+        kind: "Aprovação de entrega",
+        title: "Aprovar pai 2",
+        justification: "Subgrupo concluído",
+      },
+      deps,
+    );
+    decideApproval(s, parentRetry.id, "Aprovar", "Agora completo", deps);
+    NodeAssert.equal(nodeById(s, "parent").approval, "approved");
+    NodeAssert.equal(progressOf(s, "parent").formalState, "complete");
+  });
+
   it("incidental evidence warns without invalidating an accepted node", () => {
     const deps = createTestDeps();
     const s = testState([

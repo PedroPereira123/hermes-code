@@ -261,6 +261,7 @@ function dueDate(field: ExternalField): string | null {
   if (field.type === "date") return field.value ? String(field.value) : null;
   if (field.type !== "iteration" || !field.startDate || !field.duration) return null;
   const end = Date.parse(field.startDate) + (field.duration - 1) * 864e5;
+  if (!Number.isFinite(end)) return null;
   return isoDateFromEpochMs(end);
 }
 

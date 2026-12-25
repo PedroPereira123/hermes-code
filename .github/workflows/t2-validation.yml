@@ -30,6 +30,10 @@ env:
   SUMMARIZE_VITEST: |
     const fs = require("node:fs");
     const [name, output, ...runs] = process.argv.slice(1);
+    const cleanText = (text) =>
+      String(text)
+        .replace(/(?:file:\/+)?(?:[A-Za-z]:)?[\\/]+(?:home[\\/]+runner|Users[\\/]+[^\\/\s"'`:]+)/gi, "<home>")
+        .replace(/(?:file:\/+)?\b[A-Za-z]:[\\/]+a(?=[\\/])(?:[\\/]+[^\\/\s"'`:]+){0,2}/gi, "<workspace>");
     const suites = runs.map((run) => {
       const [suite, exitCode, file] = run.split("=");
       let report;
@@ -52,7 +56,7 @@ env:
       const ok =
         exitCode === "0" && report.success && counts.total > 0 && counts.passed > 0 &&
         counts.failed === 0 && skippedPowerShell === 0;
-      const failures = tests.filter((t) => t.status === "failed").map((t) => t.fullName).slice(0, 50);
+      const failures = tests.filter((t) => t.status === "failed").map((t) => cleanText(t.fullName)).slice(0, 50);
       return { suite, ok, exitCode: Number(exitCode), ...counts, skippedPowerShell, failures };
     });
     const sum = (key) => suites.reduce((total, suite) => total + (suite[key] ?? 0), 0);

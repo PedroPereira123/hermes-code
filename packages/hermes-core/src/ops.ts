@@ -144,7 +144,8 @@ function applyVerdictToDecision(
   if (approval.status !== "Aprovada") return;
   decision.approver = "Diretor";
   decision.effective = decision.date;
-  const old = decision.replaces && s.decisions.find((d) => d.id === decision.replaces);
+  const old =
+    decision.replaces && s.decisions.find((d) => d.id === decision.replaces && d.p === approval.p);
   if (old && !old.supersededBy) {
     old.status = "Substituída";
     old.supersededBy = decision.id;
@@ -164,6 +165,17 @@ export function decideApproval(
   if (!status) throw new Error("Decisão inválida");
   if (!reason?.trim()) throw new Error("Informe uma justificativa.");
   if (!OPEN_APPROVAL.includes(approval.status)) throw new Error("Solicitação já decidida");
+  const decision = approval.decision
+    ? s.decisions.find((d) => d.id === approval.decision && d.p === approval.p)
+    : undefined;
+  const foreignDecision =
+    approval.decision &&
+    s.decisions.some((d) => d.id === approval.decision && d.p !== approval.p);
+  if (foreignDecision) throw new Error("Decisão fora deste projeto.");
+  const node = s.nodes.find((n) => n.id === approval.node && n.p === approval.p);
+  if (approval.kind === DELIVERY_APPROVAL && !node) {
+    throw new Error("Etapa fora deste projeto.");
+  }
   const before = approval.status;
   const at = deps.clock.nowIso();
   approval.status = status;
@@ -175,10 +187,8 @@ export function decideApproval(
     to: status,
     reason: approval.reason,
   });
-  const decision = s.decisions.find((d) => d.id === approval.decision);
   if (decision) applyVerdictToDecision(s, decision, approval, at);
   // Only a delivery approval touches the node; scope and architecture verdicts do not.
-  const node = s.nodes.find((n) => n.id === approval.node);
   if (node && approval.kind === DELIVERY_APPROVAL) {
     const index = childIndex(s.nodes);
     const children = index.get(node.id);
@@ -243,6 +253,7 @@ export type EvidenceInput = Pick<Evidence, "p" | "node" | "type" | "title" | "au
 export function addEvidence(s: HermesState, input: EvidenceInput, deps: DomainDeps): Evidence {
   if (!EVIDENCE_TYPES.includes(input.type)) throw new Error("Tipo de evidência inválido");
   if (!input.title?.trim()) throw new Error("Descreva a evidência.");
+  const node = inProject(s.nodes, input.node, input.p, "Etapa fora deste projeto.");
   const evidence: Evidence = {
     origin: "Local",
     ref: "",
@@ -264,19 +275,16 @@ export function addEvidence(s: HermesState, input: EvidenceInput, deps: DomainDe
     },
     deps,
   );
-  const node = s.nodes.find((n) => n.id === evidence.node);
-  if (node) {
-    if (evidence.submitted === false) {
-      if (node.review === "approved" || node.approval === "approved") {
-        node.reviewStale = {
-          at: evidence.date ?? deps.clock.nowIso(),
-          reason: "Nova evidência incidental registrada após o aceite",
-          invalidated: false,
-        };
-      }
-    } else {
-      invalidateChanged(s, node, acceptanceOf(node), "Evidência acrescentada", deps);
+  if (evidence.submitted === false) {
+    if (node.review === "approved" || node.approval === "approved") {
+      node.reviewStale = {
+        at: evidence.date ?? deps.clock.nowIso(),
+        reason: "Nova evidência incidental registrada após o aceite",
+        invalidated: false,
+      };
     }
+  } else {
+    invalidateChanged(s, node, acceptanceOf(node), "Evidência acrescentada", deps);
   }
   return evidence;
 }
@@ -809,6 +817,9 @@ export function updateNode(
   ).filter((issue) => issue.id === node.id);
   if (problem) throw new Error(problem.message);
   const reason = materialChange(node, draft);
+  if (reason && (patch.review !== undefined || patch.approval !== undefined)) {
+    throw new Error("Alteração material não pode combinar revisão ou aprovação no mesmo patch.");
+  }
   const accepted = acceptanceOf(node);
   Object.assign(node, draft);
   if (reason) invalidateChanged(s, node, accepted, reason, deps);

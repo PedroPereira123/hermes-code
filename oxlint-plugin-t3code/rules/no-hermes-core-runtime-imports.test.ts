@@ -27,6 +27,7 @@ describe("t3code/no-hermes-core-runtime-imports", () => {
   rule.invalid("rejects import types", 'export type Program = import("effect").Effect;');
   rule.invalid("rejects dynamic imports", 'const sqlite = import("node:sqlite");');
   rule.invalid("rejects CommonJS imports", 'const effect = require("effect");');
+  rule.invalid("rejects import equals require", 'import fs = require("node:fs");');
   rule.invalid("rejects re-exports", 'export { render } from "react-dom";');
   rule.invalid("rejects star re-exports", 'export * from "node:path";');
 });
