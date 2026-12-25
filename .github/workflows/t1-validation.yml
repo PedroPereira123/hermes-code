@@ -328,6 +328,8 @@ jobs:
         shell: bash
         env:
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
+          # Same payload as release.yml, which packages Windows on Linux without the cache.
+          T3CODE_DESKTOP_SKIP_COMPILE_CACHE: "true"
         run: |
           vp run dist:desktop:artifact --platform win --target nsis --arch x64 --skip-build \
             --output-dir release-t1 --verbose 2>&1 | tee t1-logs/package-nsis.log

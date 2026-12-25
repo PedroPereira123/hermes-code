@@ -9,9 +9,16 @@ import { cacheKey, seedPreparedCache } from "./server-compile-cache.ts";
 it.each([
   { platform: "linux", hostArch: "x64", arch: 3, reason: "unexecutable target linux/arm64" },
   { platform: "darwin", hostArch: "arm64", arch: 3, reason: "untrusted bundle", untrusted: true },
+  {
+    platform: "win32",
+    hostArch: "x64",
+    arch: 1,
+    reason: "cache generation, disabled by environment",
+    optOut: true,
+  },
 ])(
   "skips cache generation for $reason",
-  async ({ platform, hostArch, arch, reason, untrusted }) => {
+  async ({ platform, hostArch, arch, reason, untrusted, optOut }) => {
     const { spawnSync } = await import("node:child_process");
     const hook = NodeURL.fileURLToPath(
       new URL("../prepare-server-compile-cache.cjs", import.meta.url),
@@ -26,7 +33,11 @@ it.each([
       ],
       {
         encoding: "utf8",
-        env: { ...process.env, T3CODE_DESKTOP_UNTRUSTED_BUNDLE: untrusted ? "true" : "" },
+        env: {
+          ...process.env,
+          T3CODE_DESKTOP_UNTRUSTED_BUNDLE: untrusted ? "true" : "",
+          T3CODE_DESKTOP_SKIP_COMPILE_CACHE: optOut ? "true" : "",
+        },
       },
     );
     expect(result.status, result.stderr).toBe(0);

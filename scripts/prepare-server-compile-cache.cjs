@@ -15,6 +15,12 @@ module.exports = async ({ appOutDir, electronPlatformName, arch, packager }) => 
     console.log("[server-compile-cache] Skipping untrusted bundle");
     return;
   }
+  // Official Windows installers are packaged on Linux and ship no cache. A native Windows
+  // host sets this to build the same payload, within the packaged file limit.
+  if (process.env.T3CODE_DESKTOP_SKIP_COMPILE_CACHE === "true") {
+    console.log("[server-compile-cache] Skipping cache generation, disabled by environment");
+    return;
+  }
   const targetArch = ["ia32", "x64", "armv7l", "arm64", "universal"][arch];
   const runsWithRosetta =
     electronPlatformName === "darwin" &&
