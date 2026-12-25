@@ -1,0 +1,144 @@
+{
+  "command": ["vp", "test", "run"],
+  "timeoutMs": 180000,
+  "suites": {
+    "authorization": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes"],
+      "tests": ["src/hermes/permissionTable.test.ts"]
+    },
+    "hermes-core": {
+      "cwd": "packages/hermes-core",
+      "copy": ["packages/hermes-core"],
+      "tests": ["test/reg-d1-d2-d3.test.ts", "test/fixtures-100-25.test.ts"]
+    }
+  },
+  "mutations": [
+    {
+      "id": "authorize-allow-mcp-client",
+      "target": "apps/server/src/hermes/authorize.ts",
+      "suite": "authorization",
+      "find": "if (session.subject === MCP_CLIENT_SUBJECT) return deny(\"mcp_client\");",
+      "replace": ""
+    },
+    {
+      "id": "authorize-skip-undeclared-field",
+      "target": "apps/server/src/hermes/authorize.ts",
+      "suite": "authorization",
+      "find": "if (undeclared !== undefined) return deny(\"undeclared_field\", undeclared);",
+      "replace": ""
+    },
+    {
+      "id": "authorize-skip-prototype-key",
+      "target": "apps/server/src/hermes/authorize.ts",
+      "suite": "authorization",
+      "find": "if (polluted !== undefined) return deny(\"prototype_key\", polluted);",
+      "replace": ""
+    },
+    {
+      "id": "authorize-skip-scope",
+      "target": "apps/server/src/hermes/authorize.ts",
+      "suite": "authorization",
+      "find": "if (!session.scopes.includes(scope)) return deny(\"missing_scope\");",
+      "replace": ""
+    },
+    {
+      "id": "authorize-allow-denied-collection",
+      "target": "apps/server/src/hermes/authorize.ts",
+      "suite": "authorization",
+      "find": "if (policy.rpcAccess === \"denied\") return deny(\"denied_collection\");",
+      "replace": ""
+    },
+    {
+      "id": "authorize-allow-read-only-write",
+      "target": "apps/server/src/hermes/authorize.ts",
+      "suite": "authorization",
+      "find": "if (policy.rpcAccess === \"read_only\" && !reads) return deny(\"read_only_collection\");",
+      "replace": ""
+    },
+    {
+      "id": "authorize-allow-server-field",
+      "target": "apps/server/src/hermes/authorize.ts",
+      "suite": "authorization",
+      "find": "if (rule === \"server\") return \"server_field\";",
+      "replace": ""
+    },
+    {
+      "id": "authorize-allow-stamp-field",
+      "target": "apps/server/src/hermes/authorize.ts",
+      "suite": "authorization",
+      "find": "if (rule === \"stamp\") return \"stamp_field\";",
+      "replace": ""
+    },
+    {
+      "id": "authorize-skip-project-match",
+      "target": "apps/server/src/hermes/authorize.ts",
+      "suite": "authorization",
+      "find": "if (current && owner !== projectId) return deny(\"cross_project\");",
+      "replace": ""
+    },
+    {
+      "id": "authorize-allow-forbidden-transition",
+      "target": "apps/server/src/hermes/authorize.ts",
+      "suite": "authorization",
+      "find": "if (!permitted) return deny(\"forbidden_transition\", field);",
+      "replace": ""
+    },
+    {
+      "id": "authorize-ignore-origin-lock",
+      "target": "apps/server/src/hermes/authorize.ts",
+      "suite": "authorization",
+      "find": "if (lock.fields === undefined || field !== undefined) return deny(\"locked_by_origin\", field);",
+      "replace": ""
+    },
+    {
+      "id": "table-evidence-born-verified",
+      "target": "apps/server/src/hermes/permissionTable.ts",
+      "suite": "authorization",
+      "find": "from === null ? to === \"declared\" : to === \"verified\"",
+      "replace": "to !== \"imported\""
+    },
+    {
+      "id": "core-ignore-group-approval",
+      "target": "packages/hermes-core/src/progress.ts",
+      "suite": "hermes-core",
+      "find": "return !node || isApprovalSettled(node) ? \"complete\" : \"awaiting_approval\";",
+      "replace": "return \"complete\";"
+    },
+    {
+      "id": "core-keep-stale-acceptance",
+      "target": "packages/hermes-core/src/ops.ts",
+      "suite": "hermes-core",
+      "find": "  resetAcceptance(node);\n  node.reviewStale = { at, reason, invalidated: true };",
+      "replace": "  node.reviewStale = { at, reason, invalidated: true };"
+    },
+    {
+      "id": "core-decide-foreign-node",
+      "target": "packages/hermes-core/src/ops.ts",
+      "suite": "hermes-core",
+      "find": "(n) => n.id === approval.node && n.p === approval.p",
+      "replace": "(n) => n.id === approval.node"
+    },
+    {
+      "id": "core-decide-foreign-decision",
+      "target": "packages/hermes-core/src/ops.ts",
+      "suite": "hermes-core",
+      "find": "if (approval.decision && hasForeign) throw new Error(\"Decisão fora deste projeto.\");",
+      "replace": ""
+    },
+    {
+      "id": "core-evidence-foreign-node",
+      "target": "packages/hermes-core/src/ops.ts",
+      "suite": "hermes-core",
+      "find": "const node = inProject(s.nodes, input.node, input.p, \"Etapa fora deste projeto.\");\n  const evidence",
+      "replace": "const node = s.nodes.find((n) => n.id === input.node)!;\n  const evidence"
+    },
+    {
+      "id": "core-accept-dependency-cycle",
+      "target": "packages/hermes-core/src/validate.ts",
+      "suite": "hermes-core",
+      "find": "add(\"dependency-cycle\", \"\", \"Dependência circular\");",
+      "replace": ""
+    }
+  ]
+}

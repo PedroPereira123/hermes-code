@@ -233,37 +233,86 @@ jobs:
     name: Contracts and authorization
     if: (github.event_name != 'workflow_dispatch' || inputs.refresh_lockfile != true) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[refresh-lockfile]'))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 30
     steps:
-      - name: Record that nothing ran
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Test the contracts, the authorization, and the mutation runner
         run: |
-          echo '{ "name": "contracts-auth", "status": "NOT_RUN", "reason": "Activates in Wave 2" }' |
-            tee contracts-auth-summary.json
+          set -euo pipefail
+          root="$PWD"
+          mkdir -p t2-raw t2-summary
+          runs=()
+          suite() {
+            local name="$1" dir="$2" status=0
+            shift 2
+            (cd "$dir" && vp test run "$@" --reporter=verbose --reporter=json \
+              --outputFile.json="$root/t2-raw/$name.json") || status=$?
+            runs+=("$name=$status=t2-raw/$name.json")
+          }
+          suite contracts packages/contracts
+          suite rpc-authorization apps/server src/auth/RpcAuthorization.test.ts
+          suite permission-table apps/server src/hermes/permissionTable.test.ts
+          suite hermes-rpc-auth apps/server src/hermes/hermesRpcAuth.test.ts
+          suite mutation-runner scripts --config ../vite.config.ts --dir . hermes/mutation-runner.test.ts
+          node -e "$SUMMARIZE_VITEST" contracts-auth t2-summary/contracts-auth-summary.json "${runs[@]}"
 
       - name: Upload summary
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: t2-summary-contracts-auth
-          path: contracts-auth-summary.json
-          if-no-files-found: error
+          path: t2-summary/contracts-auth-summary.json
+          if-no-files-found: warn
 
   mutations:
     name: Mutations
     if: (github.event_name != 'workflow_dispatch' || inputs.refresh_lockfile != true) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[refresh-lockfile]'))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 30
     steps:
-      - name: Record that nothing ran
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Run the mutations
         run: |
-          echo '{ "name": "mutations", "status": "NOT_RUN", "reason": "Activates in Wave 2" }' |
-            tee mutations-summary.json
+          set -euo pipefail
+          node scripts/hermes/mutation-runner.mjs \
+            --catalog scripts/hermes/t2-mutations.json \
+            --output t2-summary/mutations-summary.json
 
       - name: Upload summary
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: t2-summary-mutations
-          path: mutations-summary.json
-          if-no-files-found: error
+          path: t2-summary/mutations-summary.json
+          if-no-files-found: warn
 
   hermes-server:
     name: Hermes server
@@ -466,7 +515,7 @@ jobs:
             "t1-ubuntu-shard-4": "t1-ubuntu-regression",
             "t1-windows": "t1-windows-regression",
           };
-          const inactive = ["contracts-auth", "mutations", "hermes-server"];
+          const inactive = ["hermes-server"];
           const statuses = ["PASS", "FAIL", "NOT_RUN", "BLOCKED"];
 
           const cleanText = (text) =>

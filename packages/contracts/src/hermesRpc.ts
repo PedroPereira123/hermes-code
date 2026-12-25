@@ -1,0 +1,413 @@
+import * as Schema from "effect/Schema";
+import * as Rpc from "effect/rpc/Rpc";
+
+import { EnvironmentAuthorizationError } from "./auth.ts";
+import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  HermesApproval,
+  HermesApprovalRequest,
+  HermesAuthorizationError,
+  HermesBackupManifest,
+  HermesConflictError,
+  HermesCriterion,
+  HermesDecision,
+  HermesDecisionRelation,
+  HermesDecisionStatus,
+  HermesDependency,
+  HermesEvent,
+  HermesEvidence,
+  HermesExecution,
+  HermesId,
+  HermesLineageError,
+  HermesLinkState,
+  HermesMilestone,
+  HermesNode,
+  HermesNotFoundError,
+  HermesProgress,
+  HermesProject,
+  HermesRestoreReport,
+  HermesReview,
+  HermesRoadmapSummary,
+  HermesSnapshot,
+  HermesUnavailableError,
+  HermesValidationError,
+} from "./hermesDomain.ts";
+
+export const HERMES_WS_METHODS = {
+  projectsList: "hermes.projects.list",
+  projectsGet: "hermes.projects.get",
+  roadmapGet: "hermes.roadmap.get",
+  nodesGet: "hermes.nodes.get",
+  eventsList: "hermes.events.list",
+  snapshotsList: "hermes.snapshots.list",
+  backupVerify: "hermes.backup.verify",
+
+  projectsCreate: "hermes.projects.create",
+  projectsUpdate: "hermes.projects.update",
+  projectsDelete: "hermes.projects.delete",
+  nodesCreate: "hermes.nodes.create",
+  nodesUpdate: "hermes.nodes.update",
+  nodesDelete: "hermes.nodes.delete",
+  dependenciesCreate: "hermes.dependencies.create",
+  dependenciesDelete: "hermes.dependencies.delete",
+  milestonesCreate: "hermes.milestones.create",
+  milestonesUpdate: "hermes.milestones.update",
+  milestonesDelete: "hermes.milestones.delete",
+  approvalsCreate: "hermes.approvals.create",
+  approvalsDecide: "hermes.approvals.decide",
+  decisionsCreate: "hermes.decisions.create",
+  decisionsUpdate: "hermes.decisions.update",
+  evidenceCreate: "hermes.evidence.create",
+  evidenceVerify: "hermes.evidence.verify",
+  evidenceDelete: "hermes.evidence.delete",
+  snapshotsCreate: "hermes.snapshots.create",
+  backupCreate: "hermes.backup.create",
+  backupRestore: "hermes.backup.restore",
+} as const;
+
+/**
+ * Refuses unknown keys at every depth. By default Effect drops them, which would hide an attempt
+ * to write an undeclared field.
+ */
+export const HERMES_PARSE_OPTIONS = { onExcessProperty: "error" } as const;
+
+const Text = Schema.optionalKey(Schema.String);
+const Texts = Schema.optionalKey(Schema.Array(Schema.String));
+const Weight = Schema.Number.check(Schema.isGreaterThan(0));
+
+const project = { projectId: HermesId };
+const creation = {
+  ...project,
+  idempotencyKey: HermesId,
+  expectedRevision: Schema.optionalKey(NonNegativeInt),
+  lineageId: Schema.optionalKey(HermesId),
+};
+const change = { ...creation, expectedRevision: NonNegativeInt };
+const existing = { ...change, id: HermesId };
+
+const projectFields = {
+  type: Text,
+  description: Text,
+  color: Text,
+  code: Text,
+  team: Schema.optionalKey(Schema.Array(Schema.Number)),
+};
+const nodeFields = {
+  description: Text,
+  weight: Schema.optionalKey(Weight),
+  priority: Schema.optionalKey(Schema.Number),
+  due: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  estimate: Schema.optionalKey(
+    Schema.NullOr(Schema.Union([Schema.String, Schema.Number, Schema.Boolean])),
+  ),
+  agent: Schema.optionalKey(Schema.NullOr(Schema.Union([Schema.String, Schema.Number]))),
+  requiresReview: Schema.optionalKey(Schema.Boolean),
+  criteria: Schema.optionalKey(Schema.Array(HermesCriterion)),
+};
+const milestoneFields = {
+  node: Schema.optionalKey(Schema.NullOr(HermesId)),
+  members: Texts,
+  description: Text,
+  due: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  approval: Schema.optionalKey(HermesApproval),
+};
+const decisionFields = {
+  category: Text,
+  doc: Schema.optionalKey(Schema.NullOr(HermesId)),
+  context: Text,
+  problem: Text,
+  alternatives: Texts,
+  rejected: Texts,
+  why: Text,
+  consequence: Text,
+  risks: Texts,
+  replaces: Schema.optionalKey(Schema.NullOr(HermesId)),
+  relations: Schema.optionalKey(Schema.Array(HermesDecisionRelation)),
+};
+
+const HermesRpcInputs = {
+  // An empty struct accepts every object, so an empty record is what refuses unknown keys.
+  projectsList: Schema.Record(Schema.String, Schema.Never),
+  projectsGet: Schema.Struct(project),
+  roadmapGet: Schema.Struct(project),
+  nodesGet: Schema.Struct({ ...project, id: HermesId }),
+  eventsList: Schema.Struct({
+    ...project,
+    cursor: Schema.optionalKey(HermesId),
+    limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 200 }))),
+  }),
+  snapshotsList: Schema.Struct(project),
+  backupVerify: Schema.Struct({ ...project, backupId: HermesId }),
+
+  projectsCreate: Schema.Struct({
+    ...creation,
+    data: Schema.Struct({ ...projectFields, name: TrimmedNonEmptyString }),
+  }),
+  projectsUpdate: Schema.Struct({
+    ...change,
+    patch: Schema.Struct({ ...projectFields, name: Schema.optionalKey(TrimmedNonEmptyString) }),
+  }),
+  projectsDelete: Schema.Struct(change),
+  nodesCreate: Schema.Struct({
+    ...creation,
+    data: Schema.Struct({ ...nodeFields, title: TrimmedNonEmptyString, parent: HermesId }),
+  }),
+  nodesUpdate: Schema.Struct({
+    ...existing,
+    patch: Schema.Struct({
+      ...nodeFields,
+      title: Schema.optionalKey(TrimmedNonEmptyString),
+      parent: Schema.optionalKey(HermesId),
+      progress: Schema.optionalKey(
+        Schema.NullOr(Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 }))),
+      ),
+      execution: Schema.optionalKey(HermesExecution),
+      review: Schema.optionalKey(HermesReview),
+      approval: Schema.optionalKey(HermesApproval),
+      blocked: Schema.optionalKey(Schema.NullOr(Schema.Struct({ reason: TrimmedNonEmptyString }))),
+    }),
+  }),
+  nodesDelete: Schema.Struct(existing),
+  dependenciesCreate: Schema.Struct({ ...creation, from: HermesId, to: HermesId }),
+  dependenciesDelete: Schema.Struct({ ...change, from: HermesId, to: HermesId }),
+  milestonesCreate: Schema.Struct({
+    ...creation,
+    data: Schema.Struct({ ...milestoneFields, title: TrimmedNonEmptyString }),
+  }),
+  milestonesUpdate: Schema.Struct({
+    ...existing,
+    patch: Schema.Struct({ ...milestoneFields, title: Schema.optionalKey(TrimmedNonEmptyString) }),
+  }),
+  milestonesDelete: Schema.Struct(existing),
+  approvalsCreate: Schema.Struct({
+    ...creation,
+    data: Schema.Struct({
+      node: HermesId,
+      kind: TrimmedNonEmptyString,
+      title: TrimmedNonEmptyString,
+      justification: TrimmedNonEmptyString,
+      decision: Schema.optionalKey(HermesId),
+      gate: Schema.optionalKey(Schema.Boolean),
+      priority: Text,
+      impact: Text,
+      proposal: Text,
+      alternatives: Texts,
+      consequences: Text,
+      docs: Texts,
+    }),
+  }),
+  approvalsDecide: Schema.Struct({
+    ...existing,
+    verdict: Schema.Literals(["Aprovar", "Rejeitar", "Solicitar revisão"]),
+    reason: TrimmedNonEmptyString,
+  }),
+  decisionsCreate: Schema.Struct({
+    ...creation,
+    data: Schema.Struct({ ...decisionFields, node: HermesId, title: TrimmedNonEmptyString }),
+  }),
+  decisionsUpdate: Schema.Struct({
+    ...existing,
+    patch: Schema.Struct({
+      ...decisionFields,
+      node: Schema.optionalKey(HermesId),
+      title: Schema.optionalKey(TrimmedNonEmptyString),
+      status: Schema.optionalKey(HermesDecisionStatus),
+      reason: Text,
+    }),
+  }),
+  evidenceCreate: Schema.Struct({
+    ...creation,
+    data: Schema.Struct({
+      node: HermesId,
+      type: TrimmedNonEmptyString,
+      title: TrimmedNonEmptyString,
+      author: TrimmedNonEmptyString,
+      ref: Text,
+      criterion: Schema.optionalKey(Schema.NullOr(HermesId)),
+      doc: Schema.optionalKey(Schema.NullOr(HermesId)),
+      submitted: Schema.optionalKey(Schema.Boolean),
+    }),
+  }),
+  evidenceVerify: Schema.Struct(existing),
+  evidenceDelete: Schema.Struct(existing),
+  snapshotsCreate: Schema.Struct({
+    ...creation,
+    data: Schema.Struct({ label: TrimmedNonEmptyString }),
+  }),
+  backupCreate: Schema.Struct(creation),
+  backupRestore: Schema.Struct({ ...change, backupId: HermesId }),
+};
+
+const readErrors = [
+  EnvironmentAuthorizationError,
+  HermesAuthorizationError,
+  HermesValidationError,
+  HermesUnavailableError,
+  HermesNotFoundError,
+] as const;
+const HermesReadError = Schema.Union(readErrors);
+const HermesWriteError = Schema.Union([...readErrors, HermesConflictError, HermesLineageError]);
+
+const revision = { revision: NonNegativeInt };
+const written = <S extends Schema.Top>(record: S) =>
+  Schema.Struct({ ...revision, projectId: HermesId, lineageId: HermesId, record });
+const HermesDeleted = Schema.Struct({ ...revision, projectId: HermesId, lineageId: HermesId });
+
+const ProjectEntry = Schema.Struct({
+  ...revision,
+  record: HermesProject,
+  lineageId: HermesId,
+  linkState: HermesLinkState,
+});
+const SnapshotEntry = Schema.Struct({ ...revision, record: HermesSnapshot });
+
+/** Every Hermes RPC, seven reads and then twenty-one writes. */
+export const HermesWsRpcDefinitions = [
+  Rpc.make(HERMES_WS_METHODS.projectsList, {
+    payload: HermesRpcInputs.projectsList,
+    success: Schema.Struct({ projects: Schema.Array(ProjectEntry) }),
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.projectsGet, {
+    payload: HermesRpcInputs.projectsGet,
+    success: ProjectEntry,
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.roadmapGet, {
+    payload: HermesRpcInputs.roadmapGet,
+    success: HermesRoadmapSummary,
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.nodesGet, {
+    payload: HermesRpcInputs.nodesGet,
+    success: Schema.Struct({ ...revision, record: HermesNode, progress: HermesProgress }),
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.eventsList, {
+    payload: HermesRpcInputs.eventsList,
+    success: Schema.Struct({
+      events: Schema.Array(HermesEvent),
+      nextCursor: Schema.NullOr(HermesId),
+    }),
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.snapshotsList, {
+    payload: HermesRpcInputs.snapshotsList,
+    success: Schema.Struct({ snapshots: Schema.Array(SnapshotEntry) }),
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.backupVerify, {
+    payload: HermesRpcInputs.backupVerify,
+    success: Schema.Struct({
+      manifest: HermesBackupManifest,
+      valid: Schema.Boolean,
+      problems: Schema.Array(Schema.String),
+    }),
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.projectsCreate, {
+    payload: HermesRpcInputs.projectsCreate,
+    success: written(HermesProject),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.projectsUpdate, {
+    payload: HermesRpcInputs.projectsUpdate,
+    success: written(HermesProject),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.projectsDelete, {
+    payload: HermesRpcInputs.projectsDelete,
+    success: HermesDeleted,
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.nodesCreate, {
+    payload: HermesRpcInputs.nodesCreate,
+    success: written(HermesNode),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.nodesUpdate, {
+    payload: HermesRpcInputs.nodesUpdate,
+    success: written(HermesNode),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.nodesDelete, {
+    payload: HermesRpcInputs.nodesDelete,
+    success: HermesDeleted,
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.dependenciesCreate, {
+    payload: HermesRpcInputs.dependenciesCreate,
+    success: written(HermesDependency),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.dependenciesDelete, {
+    payload: HermesRpcInputs.dependenciesDelete,
+    success: HermesDeleted,
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.milestonesCreate, {
+    payload: HermesRpcInputs.milestonesCreate,
+    success: written(HermesMilestone),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.milestonesUpdate, {
+    payload: HermesRpcInputs.milestonesUpdate,
+    success: written(HermesMilestone),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.milestonesDelete, {
+    payload: HermesRpcInputs.milestonesDelete,
+    success: HermesDeleted,
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.approvalsCreate, {
+    payload: HermesRpcInputs.approvalsCreate,
+    success: written(HermesApprovalRequest),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.approvalsDecide, {
+    payload: HermesRpcInputs.approvalsDecide,
+    success: written(HermesApprovalRequest),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.decisionsCreate, {
+    payload: HermesRpcInputs.decisionsCreate,
+    success: written(HermesDecision),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.decisionsUpdate, {
+    payload: HermesRpcInputs.decisionsUpdate,
+    success: written(HermesDecision),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.evidenceCreate, {
+    payload: HermesRpcInputs.evidenceCreate,
+    success: written(HermesEvidence),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.evidenceVerify, {
+    payload: HermesRpcInputs.evidenceVerify,
+    success: written(HermesEvidence),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.evidenceDelete, {
+    payload: HermesRpcInputs.evidenceDelete,
+    success: HermesDeleted,
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.snapshotsCreate, {
+    payload: HermesRpcInputs.snapshotsCreate,
+    success: written(HermesSnapshot),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.backupCreate, {
+    payload: HermesRpcInputs.backupCreate,
+    success: HermesBackupManifest,
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.backupRestore, {
+    payload: HermesRpcInputs.backupRestore,
+    success: HermesRestoreReport,
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+] as const;

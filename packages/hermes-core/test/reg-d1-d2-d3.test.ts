@@ -5,6 +5,7 @@ import { nextActions } from "../src/actions.ts";
 import {
   addEvidence,
   createApproval,
+  createDecision,
   decideApproval,
   updateNode,
   type NodePatch,
@@ -301,6 +302,30 @@ describe("cross-project isolation and mixed patches", () => {
     decideApproval(sameIdState, second.id, "Rejeitar", "Em Y", createTestDeps());
     NodeAssert.equal(sameIdState.nodes[0]?.approval, "awaiting");
     NodeAssert.equal(sameIdState.nodes[1]?.approval, "rejected");
+
+    const foreignDec = createDecision(
+      s,
+      { p: "y", node: "other-leaf", title: "Decisão Y" },
+      createTestDeps(),
+    );
+    const crossDec = createApproval(
+      s,
+      {
+        p: "x",
+        node: "leaf",
+        kind: "Decisão arquitetural",
+        title: "Decisão cruzada",
+        justification: "Teste",
+      },
+      createTestDeps(),
+    );
+    crossDec.decision = foreignDec.id;
+    NodeAssert.throws(
+      () => decideApproval(s, crossDec.id, "Aprovar", "Cruzado", createTestDeps()),
+      /Decisão fora deste projeto/,
+    );
+    NodeAssert.equal(foreignDec.status, "Proposta");
+    NodeAssert.equal(crossDec.status, "Aguardando aprovação");
   });
 
   it("refuses mixing a material change with review or approval in one updateNode patch", () => {

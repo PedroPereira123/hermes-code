@@ -1,0 +1,452 @@
+import * as Schema from "effect/Schema";
+
+import { IsoDateTime, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+
+const maybe = <S extends Schema.Top>(schema: S) => Schema.optional(Schema.NullOr(schema));
+const Text = Schema.optional(Schema.String);
+const Flag = Schema.optional(Schema.Boolean);
+const Texts = Schema.Array(Schema.String);
+const OpenMap = Schema.Record(Schema.String, Schema.Unknown);
+
+/** Caps every identifier and retry key that a client may send. */
+export const HermesId = TrimmedNonEmptyString.check(Schema.isMaxLength(200));
+
+export const HermesExecution = Schema.Literals([
+  "not_started",
+  "in_progress",
+  "executed",
+  "cancelled",
+]);
+export const HermesReview = Schema.Literals([
+  "not_requested",
+  "awaiting",
+  "in_review",
+  "approved",
+  "changes_requested",
+]);
+export const HermesApproval = Schema.Literals(["not_required", "awaiting", "approved", "rejected"]);
+export const HermesFormalState = Schema.Literals([
+  "empty",
+  "cancelled",
+  "open",
+  "awaiting_approval",
+  "rejected",
+  "complete",
+]);
+/** Whether the T3 project behind a Hermes project still exists and can be reached. */
+export const HermesLinkState = Schema.Literals(["active", "orphan", "unavailable"]);
+export const HermesDecisionStatus = Schema.Literals([
+  "Proposta",
+  "Em análise",
+  "Aprovada",
+  "Rejeitada",
+  "Substituída",
+]);
+
+export const HermesCriterion = Schema.Struct({
+  id: HermesId,
+  text: Schema.String,
+  met: Schema.Boolean,
+  required: Flag,
+});
+
+export const HermesProject = Schema.Struct({
+  id: HermesId,
+  name: Schema.String,
+  type: Schema.String,
+  description: Schema.String,
+  color: Schema.String,
+  code: Schema.String,
+  team: Schema.Array(Schema.Number),
+  origin: Schema.String,
+  url: maybe(Schema.String),
+  closed: Flag,
+});
+
+export const HermesNode = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  parent: HermesId,
+  title: Schema.String,
+  weight: Schema.Number,
+  execution: HermesExecution,
+  /** `null` means unknown, which is not the same as zero. */
+  progress: Schema.NullOr(Schema.Number),
+  review: HermesReview,
+  approval: HermesApproval,
+  blocked: Schema.NullOr(Schema.Struct({ reason: Text, source: Text })),
+  requiresReview: Flag,
+  criteria: Schema.optional(Schema.Array(HermesCriterion)),
+  priority: Schema.optional(Schema.Number),
+  description: Text,
+  descriptionTruncated: Flag,
+  kind: Text,
+  due: maybe(Schema.String),
+  estimate: maybe(Schema.Union([Schema.String, Schema.Number, Schema.Boolean])),
+  agent: maybe(Schema.Union([Schema.String, Schema.Number])),
+  reviewStale: maybe(
+    Schema.Struct({ at: IsoDateTime, reason: Schema.String, invalidated: Schema.Boolean }),
+  ),
+  acceptanceHistory: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        at: IsoDateTime,
+        reason: Schema.String,
+        review: HermesReview,
+        approval: HermesApproval,
+        execution: HermesExecution,
+      }),
+    ),
+  ),
+  external: Schema.optional(OpenMap),
+  fields: Schema.optional(Schema.Union([Schema.Array(OpenMap), OpenMap])),
+  labels: Schema.optional(
+    Schema.Array(Schema.Struct({ name: Schema.String, color: Schema.String })),
+  ),
+  assignees: Schema.optional(Texts),
+  pullRequests: Schema.optional(Schema.Array(OpenMap)),
+  commits: Schema.optional(Schema.Array(OpenMap)),
+  sync: Schema.optional(
+    Schema.Struct({ state: Schema.String, reason: Text, lastSeen: maybe(IsoDateTime) }),
+  ),
+  preliminary: Flag,
+  parentOutside: maybe(OpenMap),
+  childrenOutside: Schema.optional(Schema.Number),
+});
+
+export const HermesDependency = Schema.Struct({
+  from: HermesId,
+  to: HermesId,
+  p: Schema.optional(HermesId),
+  source: Text,
+  external: Flag,
+  resolution: Text,
+  resolved: Flag,
+  title: maybe(Schema.String),
+  url: maybe(Schema.String),
+  state: maybe(Schema.String),
+  stateReason: maybe(Schema.String),
+  updatedAt: maybe(IsoDateTime),
+  checkedAt: Schema.optional(IsoDateTime),
+});
+
+export const HermesMilestone = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  node: Schema.NullOr(HermesId),
+  title: Schema.String,
+  approval: HermesApproval,
+  members: Schema.optional(Texts),
+  availability: Text,
+  checkedAt: Schema.optional(IsoDateTime),
+  closedAt: maybe(IsoDateTime),
+  description: Text,
+  due: maybe(Schema.String),
+  externalId: Text,
+  externalProgress: maybe(Schema.Number),
+  externalState: maybe(Schema.String),
+  url: maybe(Schema.String),
+});
+
+const HermesApprovalStatus = Schema.Literals([
+  "Aguardando aprovação",
+  "Revisão solicitada",
+  "Aprovada",
+  "Rejeitada",
+]);
+
+export const HermesApprovalRequest = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  node: HermesId,
+  kind: Schema.String,
+  title: Schema.String,
+  decision: Schema.NullOr(HermesId),
+  status: HermesApprovalStatus,
+  reason: Schema.String,
+  gate: Schema.Boolean,
+  priority: Schema.String,
+  impact: Schema.String,
+  created: Schema.String,
+  proposal: Schema.String,
+  justification: Schema.String,
+  alternatives: Texts,
+  consequences: Schema.String,
+  evidenceIds: Texts,
+  docs: Texts,
+  history: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        at: IsoDateTime,
+        by: Schema.String,
+        from: HermesApprovalStatus,
+        to: HermesApprovalStatus,
+        reason: Schema.String,
+        account: Text,
+      }),
+    ),
+  ),
+  account: Text,
+});
+
+export const HermesDecisionRelation = Schema.Struct({ type: Schema.String, target: HermesId });
+
+export const HermesDecision = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  title: Schema.String,
+  status: HermesDecisionStatus,
+  category: Schema.String,
+  node: HermesId,
+  nodes: Texts,
+  doc: maybe(Schema.String),
+  date: Schema.String,
+  context: Schema.String,
+  problem: Schema.String,
+  alternatives: Texts,
+  rejected: Texts,
+  why: Schema.String,
+  consequence: Schema.String,
+  risks: Texts,
+  proposer: Schema.String,
+  approver: Schema.NullOr(Schema.String),
+  effective: Schema.NullOr(Schema.String),
+  evidence: Texts,
+  replaces: maybe(Schema.String),
+  relations: Schema.Array(HermesDecisionRelation),
+  supersededBy: Text,
+  reason: Text,
+  account: Text,
+  approverAccount: Text,
+});
+
+export const HermesEvidence = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  node: HermesId,
+  criterion: Schema.NullOr(Schema.String),
+  doc: Schema.NullOr(Schema.String),
+  type: Schema.String,
+  title: Schema.String,
+  ref: Schema.String,
+  origin: Schema.String,
+  author: Schema.String,
+  date: Schema.NullOr(IsoDateTime),
+  verification: Schema.Literals(["declared", "imported", "verified"]),
+  verifiedBy: Text,
+  verifiedAt: Schema.optional(IsoDateTime),
+  verifiedAccount: Text,
+  account: Text,
+  externalState: Text,
+  linked: Flag,
+  ci: Flag,
+  commit: Text,
+  repository: Text,
+  pullRequest: maybe(Schema.Number),
+  submitted: Flag,
+});
+
+export const HermesSnapshot = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  label: Schema.String,
+  date: IsoDateTime,
+  kind: Schema.String,
+  metrics: Schema.Struct({
+    execution: Schema.Number,
+    completion: Schema.Number,
+    done: NonNegativeInt,
+    count: NonNegativeInt,
+    blocked: NonNegativeInt,
+  }),
+  nodes: Schema.Array(
+    HermesNode.mapFields((fields) => ({
+      id: fields.id,
+      p: fields.p,
+      parent: fields.parent,
+      title: fields.title,
+      weight: fields.weight,
+      execution: fields.execution,
+      review: fields.review,
+      approval: fields.approval,
+      blocked: fields.blocked,
+      progress: fields.progress,
+      requiresReview: fields.requiresReview,
+      criteria: fields.criteria,
+    })),
+  ),
+});
+
+export const HermesEvent = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  node: Text,
+  title: Schema.String,
+  date: IsoDateTime,
+  by: Schema.String,
+  source: Schema.String,
+  nature: Schema.Literals([
+    "fact",
+    "agent_claim",
+    "ai_suggestion",
+    "human_decision",
+    "sync",
+    "evidence_import",
+    "operation",
+    "external_change",
+  ]),
+  ai: Schema.Boolean,
+  demo: Flag,
+  entity: Text,
+  before: Text,
+  after: Text,
+  reason: Text,
+  account: Text,
+});
+
+/** Derived on the server from the tree on every read, and never stored. */
+export const HermesProgress = Schema.Struct({
+  execution: Schema.Number,
+  completion: Schema.Number,
+  count: NonNegativeInt,
+  done: NonNegativeInt,
+  blocked: NonNegativeInt,
+  cancelled: NonNegativeInt,
+  unknown: NonNegativeInt,
+  inactive: NonNegativeInt,
+  invalidWeights: NonNegativeInt,
+  state: Schema.Literals(["empty", "active", "cancelled"]),
+  formalState: HermesFormalState,
+  complete: Schema.Boolean,
+});
+
+const versioned = <S extends Schema.Top>(record: S) =>
+  Schema.Array(Schema.Struct({ record, revision: NonNegativeInt }));
+
+export const HermesRoadmapSummary = Schema.Struct({
+  projectId: HermesId,
+  lineageId: HermesId,
+  revision: NonNegativeInt,
+  linkState: HermesLinkState,
+  project: HermesProject,
+  progress: HermesProgress,
+  nodes: Schema.Array(
+    Schema.Struct({ record: HermesNode, revision: NonNegativeInt, progress: HermesProgress }),
+  ),
+  dependencies: versioned(HermesDependency),
+  milestones: versioned(HermesMilestone),
+  approvals: versioned(HermesApprovalRequest),
+  decisions: versioned(HermesDecision),
+  evidence: versioned(HermesEvidence),
+});
+
+export const HermesBackupManifest = Schema.Struct({
+  backupId: HermesId,
+  projectId: HermesId,
+  lineageId: HermesId,
+  revision: NonNegativeInt,
+  schemaVersion: NonNegativeInt,
+  createdAt: IsoDateTime,
+  sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+  records: Schema.Record(Schema.String, NonNegativeInt),
+});
+
+export const HermesRestoreReport = Schema.Struct({
+  backupId: HermesId,
+  projectId: HermesId,
+  /** A restore starts a new lineage, so writes prepared against the old one are refused. */
+  lineageId: HermesId,
+  previousLineageId: HermesId,
+  revision: NonNegativeInt,
+  restoredAt: IsoDateTime,
+  records: Schema.Record(Schema.String, NonNegativeInt),
+});
+
+const HermesDenialReason = Schema.Literals([
+  "mcp_client",
+  "undeclared_collection",
+  "undeclared_action",
+  "denied_collection",
+  "read_only_collection",
+  "action_not_allowed",
+  "missing_scope",
+  "project_required",
+  "cross_project",
+  "prototype_key",
+  "undeclared_field",
+  "server_field",
+  "stamp_field",
+  "key_field",
+  "fixed_field",
+  "denied_field",
+  "field_outside_act",
+  "undeclared_transition",
+  "forbidden_transition",
+  "locked_by_origin",
+]);
+export type HermesDenialReason = typeof HermesDenialReason.Type;
+
+export class HermesAuthorizationError extends Schema.TaggedError<HermesAuthorizationError>()(
+  "HermesAuthorizationError",
+  {
+    reason: HermesDenialReason,
+    collection: Schema.String,
+    action: Schema.String,
+    path: Schema.optionalKey(Schema.String),
+  },
+) {
+  override get message(): string {
+    return `Hermes refused ${this.action} on ${this.collection}: ${this.reason}.`;
+  }
+}
+
+/** Carries no cause, because the schema error repeats the rejected payload. */
+export class HermesValidationError extends Schema.TaggedError<HermesValidationError>()(
+  "HermesValidationError",
+  { operation: Schema.String },
+) {
+  override get message(): string {
+    return `The input of ${this.operation} does not match its contract.`;
+  }
+}
+
+export class HermesUnavailableError extends Schema.TaggedError<HermesUnavailableError>()(
+  "HermesUnavailableError",
+  { operation: Schema.String },
+) {
+  override get message(): string {
+    return "Hermes persistence is not initialized in Wave 2";
+  }
+}
+
+export class HermesNotFoundError extends Schema.TaggedError<HermesNotFoundError>()(
+  "HermesNotFoundError",
+  { collection: Schema.String, id: Schema.String },
+) {
+  override get message(): string {
+    return `No Hermes record ${this.id} exists in ${this.collection}.`;
+  }
+}
+
+export class HermesConflictError extends Schema.TaggedError<HermesConflictError>()(
+  "HermesConflictError",
+  {
+    collection: Schema.String,
+    id: Schema.String,
+    expectedRevision: Schema.NullOr(NonNegativeInt),
+    currentRevision: Schema.NullOr(NonNegativeInt),
+  },
+) {
+  override get message(): string {
+    return `The Hermes record ${this.id} changed since it was read.`;
+  }
+}
+
+export class HermesLineageError extends Schema.TaggedError<HermesLineageError>()(
+  "HermesLineageError",
+  { projectId: HermesId, expectedLineageId: HermesId, currentLineageId: HermesId },
+) {
+  override get message(): string {
+    return `The Hermes project ${this.projectId} was restored, so this write no longer applies.`;
+  }
+}
