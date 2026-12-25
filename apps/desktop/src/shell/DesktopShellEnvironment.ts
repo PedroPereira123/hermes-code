@@ -5,6 +5,7 @@ import {
 import {
   applyShellEnvironment,
   buildEnvironmentCaptureCommand,
+  isIsolatedEnvironment,
   listExistingPosixCliDirs,
   listLoginShellCandidates,
   mergePathValues,
@@ -491,6 +492,12 @@ const installWindowsEnvironment = Effect.fn("desktop.shellEnvironment.installWin
   function* (
     config: ShellEnvironmentConfig,
   ): Effect.fn.Return<ShellDiscovery, never, ChildProcessSpawner.ChildProcessSpawner> {
+    if (isIsolatedEnvironment(config.env)) {
+      // The published patch reads `PATH`; a `Path` spelling left as is would delete it.
+      const inheritedPath = readEnvPath(config.env);
+      if (Option.isSome(inheritedPath)) setWindowsPath(config.env, inheritedPath.value);
+      return { prepared: true, fromUserShell: true, profileKnown: true };
+    }
     const [{ environment: noProfile }, { environment: profile, fromFallback }] = yield* Effect.all(
       [
         readWindowsEnvironment(["PATH"], { loadProfile: false }, config.env, config.budget),
@@ -792,6 +799,8 @@ export const make = Effect.gen(function* () {
     inherited.ZDOTDIR ?? "",
   ]);
   const cachePath = path.join(environment.stateDir, "shell-environment-cache.json");
+  // A saved cache holds the host's PATH, and an isolated one must not replace it.
+  const isolated = environment.platform === "win32" && isIsolatedEnvironment(inherited);
   const changes = yield* PubSub.unbounded<DesktopShellEnvironmentSnapshot>();
   const latest = yield* Ref.make<Option.Option<DesktopShellEnvironmentSnapshot>>(Option.none());
   const discovered = yield* Deferred.make<ShellDiscovery>();
@@ -862,7 +871,7 @@ export const make = Effect.gen(function* () {
       if (prepared || Option.isNone(yield* Ref.get(latest))) {
         yield* publish(next, final, discovery.profileKnown);
       }
-      if (prepared && (Option.isNone(kept) || !kept.value.pathTrusted)) {
+      if (!isolated && prepared && (Option.isNone(kept) || !kept.value.pathTrusted)) {
         const cached = Object.fromEntries(
           CACHED_ENV_NAMES.flatMap((name) => {
             const value = next[name];
@@ -916,9 +925,11 @@ export const make = Effect.gen(function* () {
   );
   const installIntoProcess = yield* Effect.cached(
     Effect.gen(function* () {
-      const cache = yield* fileSystem
-        .readFileString(cachePath)
-        .pipe(Effect.flatMap(decodeCache), Effect.option);
+      const cache = isolated
+        ? Option.none()
+        : yield* fileSystem
+            .readFileString(cachePath)
+            .pipe(Effect.flatMap(decodeCache), Effect.option);
       if (Option.isSome(cache) && cache.value.key === key) {
         const cached = Object.fromEntries(
           CACHED_ENV_NAMES.flatMap((name) => {

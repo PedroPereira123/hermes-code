@@ -873,6 +873,30 @@ effectIt.layer(NodeServices.layer)("resolveWindowsEnvironment", (it) => {
       expect(commandAvailable).toHaveBeenCalledTimes(1);
     }),
   );
+
+  it.effect.each([
+    { flag: "1", probes: 0, patched: false },
+    { flag: "0", probes: 2, patched: true },
+  ])(
+    "reads the host PATH only outside an isolated environment (T3CODE_ISOLATED_ENVIRONMENT=$flag)",
+    ({ flag, probes, patched }) =>
+      Effect.gen(function* () {
+        const readEnvironment = vi.fn(() => ({ PATH: "C:\\Host\\Bin" }));
+        const commandAvailable = vi.fn(() => Effect.succeed(false));
+        const env = { PATH: "C:\\Isolated\\Bin", T3CODE_ISOLATED_ENVIRONMENT: flag };
+
+        const patch = yield* withWindowsEnvironmentMocks(
+          resolveWindowsEnvironment(env),
+          readEnvironment,
+          commandAvailable,
+        );
+
+        expect(readEnvironment).toHaveBeenCalledTimes(probes);
+        expect(patch.PATH?.includes("C:\\Host\\Bin") ?? false).toBe(patched);
+        expect(env.PATH).toBe("C:\\Isolated\\Bin");
+        if (!patched) expect(patch).toEqual({});
+      }),
+  );
 });
 
 describe("desktop shell environment updates", () => {

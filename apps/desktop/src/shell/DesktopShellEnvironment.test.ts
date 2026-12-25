@@ -981,4 +981,53 @@ describe("DesktopShellEnvironment", () => {
       assert.deepEqual(env, { PATH: "C:\\Shell\\Bin;C:\\Windows\\System32" });
     }),
   );
+
+  it.effect("skips host probes and the saved cache in an isolated Windows environment", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped();
+      const cachePath = `${stateDir}/shell-environment-cache.json`;
+      const cache = encodeCache({
+        version: 1,
+        key: JSON.stringify(["win32", "/test-home", "", ""]),
+        environment: { PATH: "C:\\Host\\Cached" },
+        fromUserShell: true,
+      });
+      yield* fs.writeFileString(cachePath, cache);
+      const env: NodeJS.ProcessEnv = {
+        Path: "C:\\Isolated",
+        T3CODE_ISOLATED_ENVIRONMENT: "1",
+      };
+      let probes = 0;
+      let registryReads = 0;
+
+      yield* runShellEnvironment({
+        env,
+        platform: "win32",
+        stateDir,
+        windowsPath: async () => {
+          registryReads += 1;
+          return [{ value: "C:\\Host\\Registry", expand: false }];
+        },
+        handler: () => {
+          probes += 1;
+          return envOutput({ PATH: "C:\\Host\\Profile" });
+        },
+        use: (service) =>
+          Effect.gen(function* () {
+            yield* service.installIntoProcess;
+            assert.notInclude(env.PATH ?? env.Path ?? "", "Cached");
+            assert.isTrue(yield* service.awaitDiscovery);
+            assert.isTrue(yield* service.awaitUserShellDiscovery);
+            assert.isTrue(yield* service.discoveryFinished);
+            return true;
+          }),
+      });
+
+      assert.equal(probes, 0);
+      assert.equal(registryReads, 0);
+      assert.deepEqual(env, { PATH: "C:\\Isolated", T3CODE_ISOLATED_ENVIRONMENT: "1" });
+      assert.equal(yield* fs.readFileString(cachePath), cache);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

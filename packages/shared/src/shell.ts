@@ -1697,9 +1697,14 @@ function mergeWindowsEnv(
   return nextEnv;
 }
 
+/** Opt-in that keeps the host's Windows registry and profile PATH out of this environment. */
+export const isIsolatedEnvironment = (env: NodeJS.ProcessEnv) =>
+  env.T3CODE_ISOLATED_ENVIRONMENT === "1";
+
 export const resolveWindowsEnvironment = Effect.fn("shell.resolveWindowsEnvironment")(function* (
   env: NodeJS.ProcessEnv,
 ): Effect.fn.Return<Partial<NodeJS.ProcessEnv>, never, FileSystem.FileSystem | Path.Path> {
+  if (isIsolatedEnvironment(env)) return {};
   const readEnvironment = yield* WindowsShellEnvironment;
   const commandAvailable = yield* CommandAvailability;
   const inheritedPath = readEnvPath(env);

@@ -2,6 +2,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   buildEnvironmentCaptureCommand,
   extractEnvironmentValues,
+  isIsolatedEnvironment,
   listExistingPosixCliDirs,
   listLoginShellCandidates,
   makeWindowsPathReader,
@@ -320,6 +321,7 @@ export const readLoginShellVariables = Effect.fn("readLoginShellVariables")(func
 export const refreshWindowsPath = Effect.fn("refreshWindowsPath")(function* () {
   if ((yield* HostProcess.Platform) !== "win32") return false;
   const env = yield* HostProcess.Environment;
+  if (isIsolatedEnvironment(env)) return false;
   const readEnvironment = yield* WindowsShellEnvironment;
   const { PATH: registryPath } = yield* readEnvironment(["PATH"], { loadProfile: false }).pipe(
     Effect.provideService(WindowsPathRegistry, readWindowsPath),

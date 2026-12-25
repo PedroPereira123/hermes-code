@@ -215,3 +215,23 @@ it.effect("adds a directory an installer wrote to the registry after launch", ()
     assert.deepEqual(env, { PATH: `C:\\Tools;C:\\Windows;${installed}` });
   }),
 );
+
+it.effect("leaves an isolated environment's PATH alone instead of reading the host's", () =>
+  Effect.gen(function* () {
+    const env: NodeJS.ProcessEnv = { Path: "C:\\Isolated", T3CODE_ISOLATED_ENVIRONMENT: "1" };
+    let reads = 0;
+
+    const changed = yield* refreshWindowsPath().pipe(
+      Effect.provideService(HostProcess.Platform, "win32"),
+      Effect.provideService(HostProcess.Environment, env),
+      Effect.provideService(WindowsShellEnvironment, () => {
+        reads += 1;
+        return Effect.succeed({ PATH: "C:\\Host" });
+      }),
+    );
+
+    assert.equal(changed, false);
+    assert.equal(reads, 0);
+    assert.deepEqual(env, { Path: "C:\\Isolated", T3CODE_ISOLATED_ENVIRONMENT: "1" });
+  }),
+);
