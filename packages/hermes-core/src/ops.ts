@@ -168,10 +168,8 @@ export function decideApproval(
   const decision = approval.decision
     ? s.decisions.find((d) => d.id === approval.decision && d.p === approval.p)
     : undefined;
-  const foreignDecision =
-    approval.decision &&
-    s.decisions.some((d) => d.id === approval.decision && d.p !== approval.p);
-  if (foreignDecision) throw new Error("Decisão fora deste projeto.");
+  const hasForeign = s.decisions.some((d) => d.id === approval.decision && d.p !== approval.p);
+  if (approval.decision && hasForeign) throw new Error("Decisão fora deste projeto.");
   const node = s.nodes.find((n) => n.id === approval.node && n.p === approval.p);
   if (approval.kind === DELIVERY_APPROVAL && !node) {
     throw new Error("Etapa fora deste projeto.");

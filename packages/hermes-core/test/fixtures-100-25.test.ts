@@ -160,7 +160,7 @@ describe("execution and completion are separate measures", () => {
       [
         testNode("parent", "x", { approval: "awaiting" }),
         testNode("sub", "parent", { approval: "awaiting" }),
-        delivered("leaf", 1, "approved"),
+        { ...delivered("leaf", 1, "approved"), parent: "sub" },
       ],
       { projects: [PROJECT] },
     );
