@@ -541,6 +541,42 @@ jobs:
           JS
           node "$(cygpath -m "$RUNNER_TEMP")/ab-compare.cjs" ab-pending 11
 
+      - name: "Repeatability check: ProviderRegistry codex binaryPath re-probe (5x)"
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          root="$(cygpath -m "$PWD")"
+          mkdir -p t1-logs
+          summary="$root/t1-logs/provider-registry-repeat5.log"
+          : > "$summary"
+          failed=0
+          cd candidate/apps/server || exit 1
+          for i in 1 2 3 4 5; do
+            echo "::group::repeat $i/5"
+            status=0
+            timeout -k 30 600 vp test run src/provider/ProviderRegistry.test.ts \
+              -t "re-probes when settings change the codex binaryPath" --reporter=verbose --reporter=json \
+              --outputFile.json="$root/t1-logs/pr-repeat-$i.json" > "$root/t1-logs/pr-repeat-$i.log" 2>&1 || status=$?
+            cat "$root/t1-logs/pr-repeat-$i.log"
+            echo "::endgroup::"
+            node -e '
+              const [file, round, status] = process.argv.slice(1);
+              let report;
+              try { report = JSON.parse(require("fs").readFileSync(file, "utf8")); }
+              catch { console.log(`FAIL round ${round}/5: no valid JSON report (exit ${status})`); process.exit(1); }
+              const ok = status === "0" && report.numPassedTests === 1 && report.numFailedTests === 0;
+              const ran = report.testResults
+                .flatMap((result) => result.assertionResults)
+                .filter((test) => test.status === "passed" || test.status === "failed");
+              console.log(`${ok ? "PASS" : "FAIL"} round ${round}/5: exit=${status} passed=${report.numPassedTests} failed=${report.numFailedTests} skipped=${report.numPendingTests}`);
+              for (const test of ran) console.log(`  ${test.status} ${Math.round(test.duration ?? 0)}ms ${test.fullName}`);
+              process.exit(ok ? 0 : 1);
+            ' "$root/t1-logs/pr-repeat-$i.json" "$i" "$status" | tee -a "$summary" || failed=1
+          done
+          if [ "$failed" -eq 0 ]; then echo "RESULT: PASS (5/5)"; else echo "RESULT: FAIL"; fi | tee -a "$summary"
+          exit "$failed"
+
       - name: Checksum logs
         if: always()
         run: |
@@ -559,9 +595,13 @@ jobs:
           if-no-files-found: warn
 
   windows-ab-r01:
-    name: Windows 2025 A/B comparison (6 R01 server suites)
+    name: Windows 2025 A/B comparison (R01 ${{ matrix.shard }}/2)
     runs-on: windows-2025
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     defaults:
       run:
         shell: bash
@@ -626,10 +666,27 @@ jobs:
           done
 
       - name: Run each file on baseline and candidate
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           set -uo pipefail
           root="$(cygpath -m "$PWD")"
           : > t1-logs/runs.tsv
+          case "$SHARD" in
+            1) cat > "$RUNNER_TEMP/r01-files.txt" <<'FILES'
+          apps-server-storageCleanup|apps/server|src/storageCleanup.test.ts
+          apps-server-CheckpointRollbackService.taskFolder|apps/server|src/orchestration-v2/CheckpointRollbackService.taskFolder.test.ts
+          apps-server-ProviderTurnStartWorkspace|apps/server|src/orchestration-v2/ProviderTurnStartWorkspace.test.ts
+          FILES
+              ;;
+            2) cat > "$RUNNER_TEMP/r01-files.txt" <<'FILES'
+          apps-server-GitVcsDriverCore|apps/server|src/vcs/GitVcsDriverCore.test.ts
+          apps-server-TaskFolders|apps/server|src/workspace/TaskFolders.test.ts
+          apps-server-GitManager|apps/server|src/git/GitManager.test.ts
+          FILES
+              ;;
+            *) echo "unknown shard: $SHARD"; exit 1 ;;
+          esac
           # Test failures do not stop the loop; the comparison below is the gate.
           while IFS='|' read -r slug package file; do
             codes=""
@@ -644,14 +701,7 @@ jobs:
               codes="$codes|$status"
             done
             echo "$slug|$package/$file$codes" >> t1-logs/runs.tsv
-          done <<'FILES'
-          apps-server-storageCleanup|apps/server|src/storageCleanup.test.ts
-          apps-server-GitVcsDriverCore|apps/server|src/vcs/GitVcsDriverCore.test.ts
-          apps-server-TaskFolders|apps/server|src/workspace/TaskFolders.test.ts
-          apps-server-CheckpointRollbackService.taskFolder|apps/server|src/orchestration-v2/CheckpointRollbackService.taskFolder.test.ts
-          apps-server-ProviderTurnStartWorkspace|apps/server|src/orchestration-v2/ProviderTurnStartWorkspace.test.ts
-          apps-server-GitManager|apps/server|src/git/GitManager.test.ts
-          FILES
+          done < "$RUNNER_TEMP/r01-files.txt"
 
       - name: Compare baseline and candidate
         if: ${{ !cancelled() }}
@@ -789,22 +839,24 @@ jobs:
           console.log(md.join("\n"));
           process.exit(ok ? 0 : 1);
           JS
-          node "$(cygpath -m "$RUNNER_TEMP")/ab-compare.cjs" ab-r01 6
+          node "$(cygpath -m "$RUNNER_TEMP")/ab-compare.cjs" ab-r01 3
 
       - name: Checksum logs
         if: always()
+        shell: bash
         run: |
           set -euo pipefail
           mkdir -p t1-logs
           cd t1-logs
-          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%P\0' | sort -z |
-            xargs -0 -r sha256sum -- > SHA256SUMS.txt
+          for f in *; do
+            if [ -f "$f" ] && [ "$f" != "SHA256SUMS.txt" ]; then sha256sum -- "$f"; fi
+          done > SHA256SUMS.txt
 
       - name: Upload comparison
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: t1-windows-ab-r01
+          name: t1-windows-ab-r01-shard-${{ matrix.shard }}
           path: t1-logs
           if-no-files-found: warn
 
@@ -1002,6 +1054,17 @@ jobs:
           } finally {
             Stop-Transcript
           }
+
+      - name: Checksum logs
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p t1-logs
+          cd t1-logs
+          for f in *; do
+            if [ -f "$f" ] && [ "$f" != "SHA256SUMS.txt" ]; then sha256sum -- "$f"; fi
+          done > SHA256SUMS.txt
 
       - name: Upload logs and checksums
         if: always()
@@ -1686,6 +1749,7 @@ jobs:
 
       - name: Checksum logs and evidence
         if: always()
+        shell: bash
         run: |
           set -euo pipefail
           mkdir -p t1-logs
