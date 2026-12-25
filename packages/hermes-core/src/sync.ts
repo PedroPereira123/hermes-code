@@ -242,11 +242,26 @@ function mapState(item: SnapshotItem, mapping: FieldMapping): MappedState {
   return { execution, blocked: false, unknown: !target };
 }
 
+function isoDateFromEpochMs(ms: number): string {
+  const days = Math.floor(ms / 86_400_000) + 719_468;
+  const era = Math.floor(days / 146_097);
+  const doe = days - era * 146_097;
+  const leap = Math.floor(doe / 1460) - Math.floor(doe / 36_524) + Math.floor(doe / 146_096);
+  const yoe = Math.floor((doe - leap) / 365);
+  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  const mp = Math.floor((5 * doy + 2) / 153);
+  const day = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  const month = mp + (mp < 10 ? 3 : -9);
+  const year = yoe + era * 400 + (month <= 2 ? 1 : 0);
+  const pad = (value: number, width = 2) => String(value).padStart(width, "0");
+  return `${pad(year, 4)}-${pad(month)}-${pad(day)}`;
+}
+
 function dueDate(field: ExternalField): string | null {
   if (field.type === "date") return field.value ? String(field.value) : null;
   if (field.type !== "iteration" || !field.startDate || !field.duration) return null;
   const end = Date.parse(field.startDate) + (field.duration - 1) * 864e5;
-  return new Date(end).toISOString().slice(0, 10);
+  return isoDateFromEpochMs(end);
 }
 
 /** Returns the fields that now belong to GitHub; an empty one stays with the local record. */

@@ -60,7 +60,10 @@ describe("execution and completion are separate measures", () => {
   it("execution, review, and approval stay independent on a leaf", () => {
     NodeAssert.equal(isComplete(delivered("a", 1, "awaiting")), false);
     NodeAssert.equal(isComplete(delivered("a", 1, "rejected")), false);
-    NodeAssert.equal(isComplete({ ...delivered("a", 1, "approved"), review: "awaiting" }), false);
+    NodeAssert.equal(
+      isComplete({ ...delivered("a", 1, "approved"), review: "awaiting" as const }),
+      false,
+    );
     NodeAssert.equal(isComplete(delivered("a", 1, "approved")), true);
   });
 

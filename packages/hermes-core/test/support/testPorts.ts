@@ -1,4 +1,3 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- An independent digest to test the port against.
 import * as NodeCrypto from "node:crypto";
 
 import type { ClockPort, DigestPort, DomainDeps, IdPort } from "../../src/ports.ts";
@@ -7,7 +6,7 @@ export const FIXED_ISO = "2026-12-01T12:00:00.000Z";
 
 export function createFixedClock(iso = FIXED_ISO): ClockPort {
   const instant = Date.parse(iso);
-  return { nowIso: () => new Date(instant).toISOString(), nowMs: () => instant };
+  return { nowIso: () => iso, nowMs: () => instant };
 }
 
 export function createSequentialIds(): IdPort {

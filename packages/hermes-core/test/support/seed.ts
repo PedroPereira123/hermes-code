@@ -5,7 +5,10 @@ import { sheet, writeDoc, type ProjectId } from "./content.ts";
 import { must } from "./must.ts";
 import { createTestDeps } from "./testPorts.ts";
 
-type Tree = string | [title: string, ...children: Array<Tree>];
+interface TreeBranch extends ReadonlyArray<Tree> {
+  readonly 0: string;
+}
+type Tree = string | TreeBranch;
 
 const AGENTS = ["Vega", "Nexus", "Argus", "Iris", "Kepler"];
 const agentName = (index: unknown): string => must(AGENTS[Number(index)], "agent");
@@ -185,8 +188,8 @@ function nodeBuilder(s: HermesState, project: DemoProject) {
   let leaf = 0;
   let index = 0;
   return function build(item: Tree, parent: string): string {
-    const tree: [string, ...Array<Tree>] = typeof item === "string" ? [item] : item;
-    const [title, ...children] = tree;
+    const title = typeof item === "string" ? item : item[0];
+    const children = typeof item === "string" ? [] : item.slice(1);
     index += 1;
     const id = `${p}-${index}`;
     const isLeaf = children.length === 0;

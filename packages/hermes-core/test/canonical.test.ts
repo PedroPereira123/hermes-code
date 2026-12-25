@@ -92,6 +92,7 @@ describe("canonicalizeJson", () => {
     NodeAssert.throws(() => canonicalizeJson(Number.POSITIVE_INFINITY), /finito/);
     NodeAssert.throws(() => canonicalizeJson([undefined]), TypeError);
     NodeAssert.throws(() => canonicalizeJson(1n), TypeError);
+    // oxlint-disable-next-line effecttsgo/global-date -- Verifies Date instances are rejected.
     NodeAssert.throws(() => canonicalizeJson(new Date(0)), TypeError);
   });
 });
