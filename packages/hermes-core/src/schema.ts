@@ -137,7 +137,7 @@ export const SCHEMA: Readonly<Record<Collection, Fields>> = {
   evidence: {
     ...values("id", "p", "node", "criterion", "doc", "type", "title", "ref", "origin", "author"),
     ...values("date", "verifiedBy", "verifiedAt", "externalState", "linked", "ci", "commit"),
-    ...values("repository", "pullRequest", "account", "verifiedAccount"),
+    ...values("repository", "pullRequest", "account", "verifiedAccount", "submitted"),
     verification: en(STATE_VALUES.verification),
   },
   integrations: values("p", "source", "time"),

@@ -342,6 +342,7 @@ export interface Evidence {
   commit?: string | undefined;
   repository?: string | undefined;
   pullRequest?: Maybe<number>;
+  submitted?: boolean | undefined;
 }
 
 export interface Integration {

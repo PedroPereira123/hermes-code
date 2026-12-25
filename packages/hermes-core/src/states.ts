@@ -56,18 +56,21 @@ export function normalizeNode(node: HermesNode | LegacyNode): HermesNode {
   };
 }
 
+export const isApprovalSettled = (node: Pick<HermesNode, "approval">): boolean =>
+  node.approval === "approved" || node.approval === "not_required";
+
+export const isReviewSettled = (
+  node: Pick<HermesNode, "review" | "requiresReview" | "criteria">,
+): boolean =>
+  (node.review === "approved" || (node.review === "not_requested" && !node.requiresReview)) &&
+  (node.criteria ?? []).every((criterion) => criterion.met || criterion.required === false);
+
 export function isComplete(node: HermesNode | LegacyNode): boolean {
   const n = normalizeNode(node);
-  return (
-    n.execution === "executed" &&
-    !n.blocked &&
-    (n.review === "approved" || (n.review === "not_requested" && !n.requiresReview)) &&
-    (n.approval === "approved" || n.approval === "not_required") &&
-    (n.criteria ?? []).every((criterion) => criterion.met || criterion.required === false)
-  );
+  return n.execution === "executed" && !n.blocked && isReviewSettled(n) && isApprovalSettled(n);
 }
 
-function resetAcceptance(node: HermesNode): void {
+export function resetAcceptance(node: HermesNode): void {
   node.review = "not_requested";
   if (node.approval !== "not_required") node.approval = "awaiting";
 }

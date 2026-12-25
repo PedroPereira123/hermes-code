@@ -1,9 +1,18 @@
-import { isActive, isComplete, normalizeNode } from "./states.ts";
+import { isActive, isApprovalSettled, isReviewSettled, normalizeNode } from "./states.ts";
 import type { HermesNode, HermesState, StateView } from "./types.ts";
 
 export type NodeState = Pick<HermesState, "nodes">;
 export type ChildIndex = ReadonlyMap<string, ReadonlyArray<HermesNode>>;
 export type NodeIndex = ReadonlyMap<string, HermesNode>;
+
+/** The formal conclusion, derived from the requirements and never from a percentage. */
+export type FormalState =
+  | "empty"
+  | "cancelled"
+  | "open"
+  | "awaiting_approval"
+  | "rejected"
+  | "complete";
 
 export interface ProgressMetrics {
   execution: number;
@@ -16,6 +25,7 @@ export interface ProgressMetrics {
   inactive: number;
   invalidWeights: number;
   state: "empty" | "active" | "cancelled";
+  formalState: FormalState;
   complete: boolean;
 }
 
@@ -45,6 +55,7 @@ const zero = (): ProgressMetrics => ({
   inactive: 0,
   invalidWeights: 0,
   state: "empty",
+  formalState: "empty",
   complete: false,
 });
 
@@ -57,6 +68,13 @@ const SUMMED = [
   "inactive",
   "invalidWeights",
 ] as const;
+
+/** `workComplete` covers execution and blocks: of the item itself, or of everything in a group. */
+function formalStateOf(node: HermesNode | undefined, workComplete: boolean): FormalState {
+  if (node?.approval === "rejected") return "rejected";
+  if (!workComplete || (node && !isReviewSettled(node))) return "open";
+  return !node || isApprovalSettled(node) ? "complete" : "awaiting_approval";
+}
 
 function leafProgress(node: HermesNode): ProgressMetrics {
   if (!isActive(node)) return { ...zero(), inactive: 1 };
@@ -71,7 +89,8 @@ function leafProgress(node: HermesNode): ProgressMetrics {
   else if (node.execution !== "not_started" && progress !== null) {
     execution = Math.max(0, Math.min(100, progress));
   }
-  const complete = isComplete(node);
+  const formalState = formalStateOf(node, node.execution === "executed" && !node.blocked);
+  const complete = formalState === "complete";
   return {
     ...zero(),
     execution,
@@ -81,6 +100,7 @@ function leafProgress(node: HermesNode): ProgressMetrics {
     blocked: node.blocked ? 1 : 0,
     unknown: known ? 0 : 1,
     state: "active",
+    formalState,
     complete,
   };
 }
@@ -98,7 +118,9 @@ export function progressOf(
   const node = raw && normalizeNode(raw);
   const kids = index.get(id) ?? [];
   const out = zero();
-  if (node?.execution === "cancelled") return { ...out, cancelled: 1, state: "cancelled" };
+  if (node?.execution === "cancelled") {
+    return { ...out, cancelled: 1, state: "cancelled", formalState: "cancelled" };
+  }
   if (kids.length === 0) return node ? leafProgress(node) : out;
   path.add(id);
   let total = 0;
@@ -122,11 +144,16 @@ export function progressOf(
     out.blocked += 1;
     allComplete = false;
   }
-  if (total > 0) out.state = "active";
-  else out.state = out.cancelled > 0 ? "cancelled" : "empty";
+  if (total > 0) {
+    out.state = "active";
+    out.formalState = formalStateOf(node, allComplete);
+  } else {
+    out.state = out.cancelled > 0 ? "cancelled" : "empty";
+    out.formalState = out.state;
+  }
   out.execution = total > 0 ? execution / total : 0;
   out.completion = total > 0 ? completion / total : 0;
-  out.complete = total > 0 && allComplete;
+  out.complete = out.formalState === "complete";
   return out;
 }
 

@@ -1,7 +1,14 @@
 import type { DomainDeps } from "./ports.ts";
-import { childIndex, progressOf } from "./progress.ts";
-import { editableFields, isComplete, normalizeNode, setExecution } from "./states.ts";
+import { ancestors, childIndex, progressOf } from "./progress.ts";
+import {
+  editableFields,
+  isComplete,
+  normalizeNode,
+  resetAcceptance,
+  setExecution,
+} from "./states.ts";
 import type {
+  AcceptanceRecord,
   AgentReference,
   AgentRun,
   Approval,
@@ -55,6 +62,61 @@ export function logEvent(
   };
   s.events.unshift(event);
   return event;
+}
+
+type Acceptance = Pick<AcceptanceRecord, "review" | "approval" | "execution">;
+
+const acceptanceOf = ({ review, approval, execution }: HermesNode): Acceptance => ({
+  review,
+  approval,
+  execution,
+});
+
+/** An acceptance stays in the history but no longer holds for work that changed. */
+export function invalidateAcceptance(
+  s: Pick<HermesState, "events">,
+  node: HermesNode,
+  previous: Acceptance,
+  reason: string,
+  deps: DomainDeps,
+  origin: Partial<Pick<HermesEvent, "by" | "source" | "nature" | "date">> = {},
+): void {
+  if (previous.review !== "approved" && previous.approval !== "approved") return;
+  const at = origin.date ?? deps.clock.nowIso();
+  (node.acceptanceHistory ??= []).push({ at, reason, ...previous });
+  resetAcceptance(node);
+  node.reviewStale = { at, reason, invalidated: true };
+  logEvent(
+    s,
+    {
+      p: node.p,
+      node: node.id,
+      title: `Aceite desatualizado · ${node.title}`,
+      before: `${previous.review} / ${previous.approval}`,
+      after: `${node.review} / ${node.approval}`,
+      reason,
+      ...origin,
+      date: at,
+    },
+    deps,
+  );
+}
+
+/** The accepted content changed in `node`, and with it the scope of every group above it. */
+function invalidateChanged(
+  s: HermesState,
+  node: HermesNode,
+  previous: Acceptance,
+  reason: string,
+  deps: DomainDeps,
+): void {
+  // On an imported item, the sync decides when the acceptance falls.
+  if (!node.external?.connectionId) invalidateAcceptance(s, node, previous, reason, deps);
+  for (const group of ancestors(s, node.id)) {
+    if (group.id === node.id || group.p !== node.p) continue;
+    const scope = `Escopo alterado em ${node.title}: ${reason}`;
+    invalidateAcceptance(s, group, acceptanceOf(group), scope, deps);
+  }
 }
 
 const VERDICT: Record<string, ApprovalStatus> = {
@@ -118,7 +180,19 @@ export function decideApproval(
   // Only a delivery approval touches the node; scope and architecture verdicts do not.
   const node = s.nodes.find((n) => n.id === approval.node);
   if (node && approval.kind === DELIVERY_APPROVAL) {
-    if (status === "Aprovada" && node.execution === "executed") {
+    const index = childIndex(s.nodes);
+    const children = index.get(node.id);
+    const canApprove =
+      children === undefined
+        ? node.execution === "executed"
+        : children.length > 0 &&
+          !node.blocked &&
+          children.some((kid) => progressOf(s, kid.id, index).count > 0) &&
+          children.every((kid) => {
+            const metrics = progressOf(s, kid.id, index);
+            return metrics.count === 0 || metrics.complete;
+          });
+    if (status === "Aprovada" && canApprove) {
       node.approval = "approved";
       node.reviewStale = null;
     }
@@ -190,6 +264,20 @@ export function addEvidence(s: HermesState, input: EvidenceInput, deps: DomainDe
     },
     deps,
   );
+  const node = s.nodes.find((n) => n.id === evidence.node);
+  if (node) {
+    if (evidence.submitted === false) {
+      if (node.review === "approved" || node.approval === "approved") {
+        node.reviewStale = {
+          at: evidence.date ?? deps.clock.nowIso(),
+          reason: "Nova evidência incidental registrada após o aceite",
+          invalidated: false,
+        };
+      }
+    } else {
+      invalidateChanged(s, node, acceptanceOf(node), "Evidência acrescentada", deps);
+    }
+  }
   return evidence;
 }
 
@@ -661,6 +749,30 @@ export interface NodePatch {
 const stateSummary = (node: HermesNode): string =>
   JSON.stringify([node.execution, node.review, node.approval, !!node.blocked, node.weight]);
 
+const criteriaChanged = (
+  before: ReadonlyArray<Criterion>,
+  after: ReadonlyArray<Criterion>,
+): boolean =>
+  before.length !== after.length ||
+  before.some((old, i) => {
+    const now = after[i];
+    return (
+      old.id !== now?.id ||
+      old.text !== now.text ||
+      (old.required !== false) !== (now.required !== false) ||
+      (old.met && !now.met)
+    );
+  });
+
+/** Names what changed in the content that an acceptance covers; planning fields do not count. */
+function materialChange(before: HermesNode, after: HermesNode): string | null {
+  const changed: Array<string> = [];
+  if (before.title !== after.title) changed.push("título");
+  if ((before.description ?? "") !== (after.description ?? "")) changed.push("descrição");
+  if (criteriaChanged(before.criteria ?? [], after.criteria ?? [])) changed.push("critérios");
+  return changed.length > 0 ? `Conteúdo alterado: ${changed.join(", ")}` : null;
+}
+
 /** A local edit, validated against the whole state before anything is written. */
 export function updateNode(
   s: HermesState,
@@ -696,7 +808,10 @@ export function updateNode(
     s.projects.map((project) => project.id),
   ).filter((issue) => issue.id === node.id);
   if (problem) throw new Error(problem.message);
+  const reason = materialChange(node, draft);
+  const accepted = acceptanceOf(node);
   Object.assign(node, draft);
+  if (reason) invalidateChanged(s, node, accepted, reason, deps);
   if (node.review === "approved") markReviewed(s, node, deps);
   logEvent(
     s,

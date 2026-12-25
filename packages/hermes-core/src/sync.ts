@@ -1,10 +1,9 @@
 import type { Change } from "./changes.ts";
-import { logEvent } from "./ops.ts";
+import { invalidateAcceptance, logEvent } from "./ops.ts";
 import type { DomainDeps } from "./ports.ts";
 import { setExecution } from "./states.ts";
 import type { DomainIssue } from "./supervision.ts";
 import type {
-  Approval,
   Connection,
   Dependency,
   Evidence,
@@ -370,44 +369,6 @@ function reconcileEvidence(
   return created;
 }
 
-interface Acceptance {
-  review: Review;
-  approval: Approval;
-  execution: Execution;
-}
-
-/** An acceptance stays in the history but no longer holds for work that changed. */
-function invalidateAcceptance(
-  s: HermesState,
-  node: HermesNode,
-  previous: Acceptance,
-  reason: string,
-  now: string,
-  deps: DomainDeps,
-): void {
-  if (previous.review !== "approved" && previous.approval !== "approved") return;
-  (node.acceptanceHistory ??= []).push({ at: now, reason, ...previous });
-  node.review = "not_requested";
-  if (previous.approval !== "not_required") node.approval = "awaiting";
-  node.reviewStale = { at: now, reason, invalidated: true };
-  logEvent(
-    s,
-    {
-      p: node.p,
-      node: node.id,
-      title: `Aceite desatualizado · ${node.title}`,
-      by: "Atlas Connect",
-      source: "GitHub",
-      nature: "sync",
-      date: now,
-      before: `${previous.review} / ${previous.approval}`,
-      after: `${node.review} / ${node.approval}`,
-      reason,
-    },
-    deps,
-  );
-}
-
 const projectIdFor = (s: HermesState, snap: GitHubSnapshot): string =>
   s.connections.find((c) => c.externalProjectId === snap.project.nodeId)?.p ||
   `gh-${slug(snap.project.nodeId)}`;
@@ -613,6 +574,8 @@ function placeInHierarchy(
 const reference = (repository: Maybe<string>, number: Maybe<number>): string =>
   `${repository || "?"}#${number ?? "?"}`;
 
+const FROM_SYNC = { by: "Atlas Connect", source: "GitHub", nature: "sync" } as const;
+
 function importItem(context: ImportContext, item: VisibleItem): "added" | "updated" | null {
   const { s, snap, mapping, p, now, deps, byExternal, transferred, ids } = context;
   const existing = byExternal.get(item.nodeId);
@@ -725,9 +688,10 @@ function importItem(context: ImportContext, item: VisibleItem): "added" | "updat
     const reason = reopened
       ? "Issue reaberta no GitHub"
       : "Título ou descrição alterados no GitHub";
-    invalidateAcceptance(s, node, previous, reason, now, deps);
+    invalidateAcceptance(s, node, previous, reason, deps, { ...FROM_SYNC, date: now });
   } else if (previous.execution === "executed" && node.execution !== "executed") {
-    invalidateAcceptance(s, node, previous, "A execução mudou na origem", now, deps);
+    const reason = "A execução mudou na origem";
+    invalidateAcceptance(s, node, previous, reason, deps, { ...FROM_SYNC, date: now });
   } else if (newEvidence > 0 && (node.review === "approved" || node.approval === "approved")) {
     const reason = "Nova evidência importada depois do aceite";
     node.reviewStale = { at: now, reason, invalidated: false };

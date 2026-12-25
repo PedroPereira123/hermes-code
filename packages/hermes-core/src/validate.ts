@@ -5,21 +5,52 @@ import type { AgentRun, HermesNode, StateView } from "./types.ts";
 
 type AddIssue = (code: string, id: string, message: string) => void;
 
-export function cyclic(edges: ReadonlyArray<{ readonly from: string; readonly to: string }>) {
+interface Edge {
+  readonly from: string;
+  readonly to: string;
+}
+
+/** Removes every item that waits for nothing; whatever remains is in a cycle or behind one. */
+export function cyclic(edges: ReadonlyArray<Edge>): boolean {
   const next = new Map<string, Array<string>>();
-  for (const edge of edges) appendTo(next, edge.from, edge.to);
-  const seen = new Set<string>();
-  const stack = new Set<string>();
-  const visit = (id: string): boolean => {
-    if (stack.has(id)) return true;
-    if (seen.has(id)) return false;
-    seen.add(id);
-    stack.add(id);
-    if ((next.get(id) ?? []).some(visit)) return true;
-    stack.delete(id);
-    return false;
-  };
-  return [...next.keys()].some(visit);
+  const waiting = new Map<string, number>();
+  for (const { from, to } of edges) {
+    appendTo(next, from, to);
+    waiting.set(from, waiting.get(from) ?? 0);
+    waiting.set(to, (waiting.get(to) ?? 0) + 1);
+  }
+  const free = [...waiting.keys()].filter((id) => waiting.get(id) === 0);
+  let removed = 0;
+  for (let id = free.pop(); id !== undefined; id = free.pop()) {
+    removed += 1;
+    for (const to of next.get(id) ?? []) {
+      const left = (waiting.get(to) ?? 0) - 1;
+      waiting.set(to, left);
+      if (left === 0) free.push(to);
+    }
+  }
+  return removed < waiting.size;
+}
+
+const startOf = (id: string) => `start:${id}`;
+const endOf = (id: string) => `end:${id}`;
+
+/**
+ * A group ends after its children end, and they start only after it may start, because a leaf
+ * inherits the dependencies of its groups. A single point per item would miss the second rule.
+ */
+function orderEdges(
+  nodes: ReadonlyMap<string, HermesNode>,
+  dependencies: ReadonlyArray<Edge>,
+  inHierarchyCycle: ReadonlySet<string>,
+): Array<Edge> {
+  const edges = dependencies.map(({ from, to }) => ({ from: endOf(from), to: startOf(to) }));
+  for (const { id, parent } of nodes.values()) {
+    edges.push({ from: startOf(id), to: endOf(id) });
+    if (!nodes.has(parent) || inHierarchyCycle.has(id)) continue;
+    edges.push({ from: startOf(parent), to: startOf(id) }, { from: endOf(id), to: endOf(parent) });
+  }
+  return edges;
 }
 
 const RESUMABLE = ["paused", "interrupted", "finished"];
@@ -177,6 +208,7 @@ export function validate(
     if (external.has(key)) add("duplicate-external", node.id, `Registro externo repetido: ${ref}`);
     external.add(key);
   }
+  const inHierarchyCycle = new Set<string>();
   for (const raw of s.nodes) {
     const parent = nodes.get(raw.parent);
     if (!parent && raw.parent !== raw.p) {
@@ -194,6 +226,7 @@ export function validate(
     for (let node: HermesNode | undefined = raw; node; node = nodes.get(node.parent)) {
       if (path.has(node.id)) {
         add("hierarchy-cycle", raw.id, "Ciclo hierárquico");
+        inHierarchyCycle.add(raw.id);
         break;
       }
       path.add(node.id);
@@ -209,7 +242,9 @@ export function validate(
       add("cross-project", `${from}>${to}`, "Dependência entre projetos");
     }
   }
-  if (cyclic(internal)) add("dependency-cycle", "", "Dependência circular");
+  if (cyclic(orderEdges(nodes, internal, inHierarchyCycle))) {
+    add("dependency-cycle", "", "Dependência circular");
+  }
   runIssues(s, add);
   const related = (
     item: { readonly id: string; readonly p: string },
