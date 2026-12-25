@@ -99,6 +99,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   missingWorkspacePath,
   WORKSPACE_MISSING_ERROR_CODE,
+  WORKTREE_CONFIRMATION_ERROR_CODE,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -133,7 +134,10 @@ import {
 import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
-import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
+import {
+  MissingWorkspaceWarning,
+  MissingWorktreeConfirmationWarning,
+} from "./chat/ThreadWorkspaceDialog";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -1384,8 +1388,20 @@ export default function ChatView(props: ChatViewProps) {
   const canMoveWorkspace = useAtomValue(canMoveThreadWorkspaceAtom(environmentId));
   const workspacePath = activeThread?.worktreePath ?? activeProject?.workspaceRoot;
   const missingPath = missingWorkspacePath(serverRuntime?.lastError);
+  // Recreating the worktree waits for the person. A folder that only holds leftovers is reported
+  // without its path, so the thread's own worktree stands in.
+  const confirmationPath =
+    serverRuntime?.lastErrorCode === WORKTREE_CONFIRMATION_ERROR_CODE
+      ? (missingPath ?? activeThread?.worktreePath)
+      : null;
+  const worktreeConfirmation =
+    isServerThread && confirmationPath && activeProject
+      ? { environmentId, cwd: activeProject.workspaceRoot, path: confirmationPath }
+      : null;
   const workspaceError =
-    missingPath !== undefined || serverRuntime?.lastErrorCode === WORKSPACE_MISSING_ERROR_CODE;
+    missingPath !== undefined ||
+    serverRuntime?.lastErrorCode === WORKSPACE_MISSING_ERROR_CODE ||
+    worktreeConfirmation !== null;
   const workspaceRecovery = useEnvironmentQuery(
     isServerThread && workspacePath !== undefined && missingPath === workspacePath
       ? filesystemEnvironment.workspaceRecovery({
@@ -1398,6 +1414,8 @@ export default function ChatView(props: ChatViewProps) {
       : null,
   );
   const missingWorkspace =
+    // Its own warning below; resuming must stay possible once confirmed.
+    worktreeConfirmation === null &&
     isServerThread &&
     workspacePath !== undefined &&
     missingPath === workspacePath &&
@@ -3965,7 +3983,8 @@ export default function ChatView(props: ChatViewProps) {
     threadStatusLine === null &&
     pendingGuestMessageCount === 0 &&
     !hasQueuedTurns &&
-    missingWorkspace === null ? (
+    missingWorkspace === null &&
+    worktreeConfirmation === null ? (
       pendingHandoff
     ) : (
       <>
@@ -3985,6 +4004,13 @@ export default function ChatView(props: ChatViewProps) {
           />
         ) : null}
         {hasQueuedTurns ? queuedRunsControl : null}
+        {worktreeConfirmation !== null ? (
+          <MissingWorktreeConfirmationWarning
+            key={routeThreadKey}
+            {...worktreeConfirmation}
+            onConfirmed={onComposerResumeStable}
+          />
+        ) : null}
         {missingWorkspace !== null && activeThreadRef !== null ? (
           <MissingWorkspaceWarning
             thread={activeThreadRef}

@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { foldSearchText } from "@t3tools/shared/path";
 import { useMessages, T, useGT } from "gt-react";
@@ -10,9 +10,11 @@ import { FolderXIcon, MessageSquareDashedIcon, SearchIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { textDirection } from "~/textDirection";
 
+import { confirmMissingWorktreeUnregister } from "../../confirmMissingWorktreeUnregister";
 import { useProject, useProjects } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
 import { environmentThreadShells } from "../../state/threads";
+import { vcsEnvironment } from "../../state/vcs";
 import {
   closeThreadWorkspaceDialog,
   openThreadWorkspaceDialog,
@@ -91,6 +93,59 @@ export function MissingWorkspaceWarning({
             ) : null}
             <Button size="xs" variant="ghost" disabled={checking} onClick={onCheck}>
               {checking ? gt`Checking…` : gt`Check again`}
+            </Button>
+          </div>
+        </AlertDescription>
+      </Alert>
+    </div>
+  );
+}
+
+/** Offers to unregister a worktree whose folder is gone, then continues the thread. */
+export function MissingWorktreeConfirmationWarning({
+  environmentId,
+  cwd,
+  path,
+  onConfirmed,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly cwd: string;
+  readonly path: string;
+  readonly onConfirmed: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const unregister = useAtomCommand(vcsEnvironment.unregisterMissingWorktree, {
+    reportFailure: false,
+  });
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const confirm = async () => {
+    setPending(true);
+    setError(null);
+    const outcome = await confirmMissingWorktreeUnregister({
+      cwd,
+      path,
+      unregister: (input) => unregister({ environmentId, input }),
+      m,
+    });
+    setPending(false);
+    if (outcome.confirmed) onConfirmed();
+    else setError(outcome.error ?? null);
+  };
+  return (
+    <div className="chat-content-lane py-3">
+      <Alert variant="warning" size="compact" controlAlignment="first-line">
+        <FolderXIcon />
+        <AlertTitle>
+          <T>Missing worktree needs confirmation</T>
+        </AlertTitle>
+        <AlertDescription>
+          <code className="break-all">{path}</code>
+          {error === null ? null : <p role="alert">{error}</p>}
+          <div className="flex flex-wrap gap-1.5">
+            <Button size="xs" disabled={pending} onClick={() => void confirm()}>
+              {pending ? gt`Checking…` : gt`Review and unregister`}
             </Button>
           </div>
         </AlertDescription>

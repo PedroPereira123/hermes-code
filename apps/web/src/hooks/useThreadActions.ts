@@ -50,6 +50,10 @@ import { announce } from "../lib/announce";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { readLocalApi } from "../localApi";
 import {
+  confirmMissingWorktreeUnregister,
+  missingWorktreeToConfirm,
+} from "../confirmMissingWorktreeUnregister";
+import {
   readDelegatedUnderParent,
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
@@ -413,6 +417,9 @@ export function useThreadActions() {
   });
   const stopThreadSession = useOrchestrationCommand(threadEnvironment.stopSession);
   const removeWorktree = useAtomCommand(vcsEnvironment.removeWorktree, {
+    reportFailure: false,
+  });
+  const unregisterMissingWorktree = useAtomCommand(vcsEnvironment.unregisterMissingWorktree, {
     reportFailure: false,
   });
   const loadSessionState = useAtomQueryRunner(environmentSession.sessionStateAtom, {
@@ -862,15 +869,13 @@ export function useThreadActions() {
       return deleteResult;
     }
 
-    const removeResult = readEnvironmentScope(threadRef.environmentId, AuthSourceControlWriteScope)
-      ? await removeWorktree({
-          environmentId: threadRef.environmentId,
-          input: {
-            cwd: threadProject.workspaceRoot,
-            path: orphanedWorktreePath,
-            force: true,
-          },
-        })
+    const remove = () =>
+      removeWorktree({
+        environmentId: threadRef.environmentId,
+        input: { cwd: threadProject.workspaceRoot, path: orphanedWorktreePath, force: true },
+      });
+    let removeResult = readEnvironmentScope(threadRef.environmentId, AuthSourceControlWriteScope)
+      ? await remove()
       : AsyncResult.failure(
           Cause.fail(
             new EnvironmentAuthorizationError({
@@ -879,6 +884,20 @@ export function useThreadActions() {
             }),
           ),
         );
+    if (
+      removeResult._tag === "Failure" &&
+      missingWorktreeToConfirm(squashAtomCommandFailure(removeResult)) !== undefined
+    ) {
+      const outcome = await confirmMissingWorktreeUnregister({
+        cwd: threadProject.workspaceRoot,
+        path: orphanedWorktreePath,
+        unregister: (input) =>
+          unregisterMissingWorktree({ environmentId: threadRef.environmentId, input }),
+        m,
+      });
+      // Declined or failed: the toast below says the worktree is still there.
+      if (outcome.confirmed) removeResult = await remove();
+    }
     const refreshResult =
       removeResult._tag === "Success"
         ? await refreshVcsStatus({

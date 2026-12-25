@@ -27,6 +27,11 @@ import { sourceControlClients } from "@t3tools/client-runtime/source-control-cli
 import { useEnvironmentQuery } from "~/state/query";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { vcsEnvironment } from "~/state/vcs";
+import { useAtomCommand } from "~/state/use-atom-command";
+import {
+  confirmMissingWorktreeUnregister,
+  missingWorktreeToConfirm,
+} from "~/confirmMissingWorktreeUnregister";
 import { offHeadPullRequestCheckoutToast } from "./pullRequest/pullRequestCheckoutToast";
 import { Button } from "./ui/button";
 import {
@@ -79,6 +84,9 @@ export function PullRequestThreadDialog({
   onPrepared,
 }: PullRequestThreadDialogProps) {
   const m = useMessages();
+  const unregisterMissingWorktree = useAtomCommand(vcsEnvironment.unregisterMissingWorktree, {
+    reportFailure: false,
+  });
   const gt = useGT();
   const referenceInputRef = useRef<HTMLInputElement>(null);
   const [reference, setReference] = useState(initialReference ?? "");
@@ -164,11 +172,32 @@ export function PullRequestThreadDialog({
     }
     setCheckoutError(null);
     setPreparingMode(mode);
-    const result = await preparePullRequestThreadAction.run({
-      reference: parsedReference,
-      mode,
-      ...(mode === "worktree" ? { threadId } : {}),
-    });
+    const prepare = () =>
+      preparePullRequestThreadAction.run({
+        reference: parsedReference,
+        mode,
+        ...(mode === "worktree" ? { threadId } : {}),
+      });
+    let result = await prepare();
+    const missingPath =
+      result._tag === "Failure"
+        ? missingWorktreeToConfirm(squashAtomCommandFailure(result))
+        : undefined;
+    if (missingPath !== undefined) {
+      const outcome = await confirmMissingWorktreeUnregister({
+        cwd,
+        path: missingPath,
+        unregister: (input) => unregisterMissingWorktree({ environmentId, input }),
+        m,
+      });
+      if (outcome.confirmed) {
+        result = await prepare();
+      } else if (outcome.error !== undefined) {
+        setPreparingMode(null);
+        setCheckoutError({ target: checkoutTarget, message: outcome.error });
+        return;
+      }
+    }
     setPreparingMode(null);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
