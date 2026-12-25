@@ -66,10 +66,7 @@ describe("execution and completion are separate measures", () => {
 
   it("reports formalState separately from weighted execution and completion", () => {
     const empty = progressOf(testState([]), "x");
-    const cancelled = progressOf(
-      testState([testNode("g", "x", { execution: "cancelled" })]),
-      "g",
-    );
+    const cancelled = progressOf(testState([testNode("g", "x", { execution: "cancelled" })]), "g");
     const open = progressOf(
       testState([testNode("g", "x"), delivered("a", 3, "awaiting"), delivered("b", 1, "approved")]),
       "g",
