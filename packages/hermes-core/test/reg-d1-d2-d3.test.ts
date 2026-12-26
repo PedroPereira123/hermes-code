@@ -820,7 +820,9 @@ describe("NB-08: a text changes only when the hash of the delivery does", () => 
       { title, description, criteria: criteria?.map(({ id, text }) => ({ id, text })) },
       digest,
     );
-  const wording = (text: string): NodePatch => ({ criteria: [{ id: "c1", text, met: true }] });
+  const wording = (text: string): Pick<HermesNode, "criteria"> => ({
+    criteria: [{ id: "c1", text, met: true }],
+  });
   /** Whether an edit withdrew the acceptance, and whether it changed the hash. */
   const effects = (before: Partial<HermesNode>, patch: NodePatch) => {
     const s = testState([testNode("leaf", "x", { ...ACCEPTED, ...before })], {

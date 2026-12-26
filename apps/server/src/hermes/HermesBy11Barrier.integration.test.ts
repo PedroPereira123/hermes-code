@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch-in-effect -- This test drives the built server as another process, and a real browser, over real HTTP and WebSocket ports.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch -- This test drives the built server as another process, and a real browser, over real HTTP and WebSocket ports.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
