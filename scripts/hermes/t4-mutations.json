@@ -20,18 +20,18 @@
   },
   "mutations": [
     {
-      "id": "t4-a1-keep-schema-4",
+      "id": "t4-a1-alter-v5-sql",
       "target": "apps/server/src/hermes/HermesMigrations.ts",
       "suite": "hermes-persistence",
-      "find": "export const CURRENT_SCHEMA_VERSION = 5;",
-      "replace": "export const CURRENT_SCHEMA_VERSION = 4;"
+      "find": "const V5 = `${recordTable(\"hermes_git_evidence\")}${recordTable(\"hermes_ci_evidence\")}${recordTable(\"hermes_terminal_evidence\")}${recordTable(\"hermes_runtime_policies\")}${recordTable(\"hermes_provider_capabilities\")}${recordTable(\"hermes_interrupted_approvals\")}`;",
+      "replace": "const V5 = `${recordTable(\"hermes_git_evidence\")}${recordTable(\"hermes_ci_evidence\")}${recordTable(\"hermes_terminal_evidence\")}${recordTable(\"hermes_runtime_policies\")}${recordTable(\"hermes_provider_capabilities\")}${recordTable(\"hermes_interrupted_approvals\")} `;"
     },
     {
       "id": "t4-a1-skip-v5-migration",
       "target": "apps/server/src/hermes/HermesMigrations.ts",
       "suite": "hermes-persistence",
       "find": "  { version: 5, name: \"t4_evidence_and_governance\", sql: V5 },",
-      "replace": ""
+      "replace": "  { version: 5, name: \"t4_evidence_and_governance\", sql: V4 },"
     },
     {
       "id": "t4-a1-edit-published-v4",
@@ -44,8 +44,8 @@
       "id": "t4-a1-omit-git-evidence-table",
       "target": "apps/server/src/hermes/HermesMigrations.ts",
       "suite": "hermes-persistence",
-      "find": "const V5 = `${recordTable(\"hermes_git_evidence\")}${recordTable(\"hermes_ci_evidence\")}",
-      "replace": "const V5 = `${recordTable(\"hermes_ci_evidence\")}"
+      "find": "recordTable(\"hermes_git_evidence\")",
+      "replace": "recordTable(\"hermes_git_evidence_missing\")"
     },
     {
       "id": "t4-a1-accept-schema-6",
