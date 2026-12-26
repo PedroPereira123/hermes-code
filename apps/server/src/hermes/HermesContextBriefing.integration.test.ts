@@ -926,7 +926,7 @@ describe("what a send refuses", () => {
         const approval = yield* client.write("approvalsCreate", {
           data: {
             node: nodeId,
-            kind: "Decisão",
+            kind: "Decisão arquitetural",
             title: "TEST_DECISION",
             justification: "Motivo",
             decision: decisionId,

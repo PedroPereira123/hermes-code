@@ -251,7 +251,7 @@ export function compileGovernedBriefing(
     // Otherwise the documentation section would pick up the documents of a denied section.
     canAccess: (doc) => allowed.has(sectionOfDocument(doc)),
     neutralHeading: !allowed.has("overview"),
-    neutralNodeTitles: !allowed.has("progress"),
+    neutralNodeTitles: !allowedCategories.includes("progress"),
   });
   const constructed = built.heading + noticeBlock + built.sections;
 

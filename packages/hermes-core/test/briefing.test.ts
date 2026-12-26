@@ -233,17 +233,24 @@ describe("briefing categories", () => {
     NodeAssert.match(compile(s).presentedMarkdown, /MARCADOR sem origem/);
   });
 
-  it("does not name a request in the next actions while the requirements are denied", () => {
+  it("does not name a request in the next actions while its categories are denied", () => {
     const s = seed();
-    // Only a gate holds the next action back.
+    // Only a gate holds the next action back, and seeded requests link to decisions.
     for (const approval of s.approvals)
       Object.assign(approval, { title: "MARCADOR-DO-PEDIDO", gate: true });
     NodeAssert.match(
-      compile(s, { allowedCategories: ["progress", "requirements"] }).presentedMarkdown,
+      compile(s, { allowedCategories: ["progress", "requirements", "decisions"] })
+        .presentedMarkdown,
       /MARCADOR-DO-PEDIDO/,
     );
-    const briefing = compile(s, { allowedCategories: ["progress"] });
-    NodeAssert.doesNotMatch(JSON.stringify(briefing), /MARCADOR-DO-PEDIDO/);
+    for (const allowedCategories of [
+      ["progress"],
+      ["progress", "requirements"],
+      ["progress", "decisions"],
+    ] as const) {
+      const briefing = compile(s, { allowedCategories });
+      NodeAssert.doesNotMatch(JSON.stringify(briefing), /MARCADOR-DO-PEDIDO/);
+    }
   });
 
   it("does not move a denied document into the documentation section", () => {
@@ -619,13 +626,13 @@ describe("exhaustive category isolation (B-03, B-07)", () => {
         s.nodes.find((item) => item.p === p && item.id !== node.id),
         "other node",
       );
-      const { decision: _omitDecision, ...deliveryBase } = linked;
       const delivery = {
-        ...deliveryBase,
+        ...linked,
         id: "ap-delivery-canary",
         node: otherNode.id,
         kind: "Aprovação de entrega",
         title: "CANARY_DELIVERY_APPROVAL_TITLE",
+        decision: null,
         gate: true,
         status: "Aguardando aprovação" as const,
       };
@@ -655,6 +662,11 @@ describe("exhaustive category isolation (B-03, B-07)", () => {
           id: "lnk-canary",
           p,
           node: node.id,
+          githubRef: "",
+          notionRef: "",
+          doc: "",
+          decision: "",
+          evidence: "",
           url: "https://example.invalid/CANARY_LINK_URL",
         },
       ];

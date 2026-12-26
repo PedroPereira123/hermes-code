@@ -253,7 +253,7 @@
       "id": "t3-b07-leak-node-title-in-overview",
       "target": "packages/hermes-core/src/briefing.ts",
       "suite": "hermes-briefing",
-      "find": "neutralNodeTitles: !allowed.has(\"progress\"),",
+      "find": "neutralNodeTitles: !allowedCategories.includes(\"progress\"),",
       "replace": "neutralNodeTitles: false,"
     }
   ]
