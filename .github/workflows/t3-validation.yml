@@ -321,11 +321,84 @@ jobs:
           path: t3-summary/*-mutations-summary.json
           if-no-files-found: warn
 
+  hermes-web:
+    name: Hermes panel (web)
+    if: (github.event_name != 'workflow_dispatch' || inputs.refresh_lockfile != true) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[refresh-lockfile]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Build the web app
+        run: |
+          set -euo pipefail
+          vp run --filter @t3tools/web build
+          test -f apps/web/dist/index.html
+
+      - name: Check the web app's startup chunk budget
+        run: node apps/web/scripts/verify-eager-chunks.ts
+
+      # Same browser setup as test_web in ci.yml.
+      - name: Install Chromium for web browser tests
+        run: node apps/web/node_modules/playwright/cli.js install --only-shell chromium
+
+      - name: Install missing Chromium system dependencies
+        run: |
+          set -euo pipefail
+          browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            node apps/web/node_modules/playwright/cli.js install-deps chromium
+          fi
+
+      - name: Boot the built web client
+        run: timeout -k 10 3m node apps/web/scripts/verify-built-boot.ts
+
+      - name: Test the Hermes panel
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          mkdir -p t3-raw t3-summary
+          runs=()
+          suite() {
+            local name="$1" dir="$2" status=0
+            shift 2
+            (cd "$dir" && vp test run "$@" --reporter=verbose --reporter=json \
+              --outputFile.json="$root/t3-raw/$name.json") || status=$?
+            runs+=("$name=$status=t3-raw/$name.json")
+          }
+          suite hermes-web-unit apps/web --project unit src/hermes/hermesRpc.test.ts
+          suite hermes-web-browser apps/web --project browser \
+            src/hermes/HermesManagementPage.browser.test.tsx \
+            src/components/sidebar/mainAppLocation.browser.test.tsx
+          node -e "$SUMMARIZE_VITEST" hermes-web t3-summary/hermes-web-summary.json "${runs[@]}"
+
+      - name: Upload summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t3-summary-hermes-web
+          path: t3-summary/hermes-web-summary.json
+          if-no-files-found: warn
+
   hermes-server:
     name: Hermes server (${{ matrix.os }})
     if: (github.event_name != 'workflow_dispatch' || inputs.refresh_lockfile != true) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[refresh-lockfile]'))
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -359,10 +432,13 @@ jobs:
         if: runner.os == 'Windows'
         run: vp install --frozen-lockfile
 
-      - name: Build the server
+      # The panel's test skips without either build, so both must be there.
+      - name: Build the web app and the server
         run: |
           set -euo pipefail
+          vp run --filter @t3tools/web build
           vp run --filter t3 build:bundle
+          test -f apps/web/dist/index.html
           test -f apps/server/dist/bin.mjs
 
       # The BY-11 barrier is proven in a real browser on both systems, and fails without one.
@@ -399,9 +475,11 @@ jobs:
             suite hermes-real-server apps/server src/hermes/HermesRealServer.integration.test.ts
           suite hermes-wave4-e2e apps/server src/hermes/HermesWave4E2E.integration.test.ts
           suite hermes-by11-barrier apps/server src/hermes/HermesBy11Barrier.integration.test.ts
+          HERMES_UI_EVIDENCE_DIR="$root/t3-summary/screenshots" \
+            suite hermes-ui-by11 apps/server src/hermes/HermesUiBy11.integration.test.ts
           node -e "$SUMMARIZE_VITEST" hermes-server t3-summary/hermes-server-summary.json "${runs[@]}"
 
-      - name: Upload summary and load metrics
+      - name: Upload summary, load metrics, and screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -553,6 +631,7 @@ jobs:
       - hermes-core
       - contracts-auth
       - mutations
+      - hermes-web
       - hermes-server
       - t1-ubuntu-regression
       - t1-windows-regression
@@ -586,6 +665,7 @@ jobs:
             "contracts-auth": "contracts-auth",
             "t2-mutations": "mutations",
             "t3-mutations": "mutations",
+            "hermes-web": "hermes-web",
             "hermes-server-ubuntu-latest": "hermes-server",
             "hermes-server-windows-2025": "hermes-server",
             "t1-ubuntu-shard-1": "t1-ubuntu-regression",
@@ -595,7 +675,7 @@ jobs:
             "t1-windows": "t1-windows-regression",
           };
           // One job uploads both mutation summaries, each under the name of its catalog.
-          const mutationTotals = { "t2-mutations": 22, "t3-mutations": 14 };
+          const mutationTotals = { "t2-mutations": 22, "t3-mutations": 17 };
           const inactive = [];
           const statuses = ["PASS", "FAIL", "NOT_RUN", "BLOCKED"];
 
@@ -673,6 +753,28 @@ jobs:
               problems.push(`${file}: missing or unreadable`);
             }
           }
+          // What a person saw on Ubuntu. The run's own data fills these pages, and no one else's.
+          const pngMagic = Buffer.from("89504e470d0a1a0a", "hex");
+          const screenshots = [
+            "01-hermes-da01-roadmap-100-25.png",
+            "02-hermes-group-100-100-awaiting.png",
+            "03-hermes-approvals-before.png",
+            "04-hermes-approvals-after.png",
+          ];
+          fs.mkdirSync("t3-evidence/screenshots", { recursive: true });
+          for (const name of screenshots) {
+            try {
+              const source = `t3-download/t3-summary-hermes-server-ubuntu-latest/screenshots/${name}`;
+              const image = fs.readFileSync(source);
+              if (image.length <= pngMagic.length || !image.subarray(0, 8).equals(pngMagic)) {
+                problems.push(`screenshots/${name}: not a PNG`);
+                continue;
+              }
+              fs.writeFileSync(`t3-evidence/screenshots/${name}`, image);
+            } catch {
+              problems.push(`screenshots/${name}: missing or unreadable`);
+            }
+          }
           const { COMMIT: commit, RUN_ID: runId, RUN_ATTEMPT: runAttempt } = process.env;
           const status = problems.length === 0 ? "PASS" : "FAIL";
           const report = { status, commit, runId, runAttempt, problems, results };
@@ -707,9 +809,19 @@ jobs:
             email: /[A-Za-z0-9._%+-]+@(?!\d+\.)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/,
             "runner path": /[\\/]home[\\/]+runner|[\\/]Users[\\/]+\w|\b[A-Za-z]:[\\/]+a[\\/]/i,
           };
-          const files = fs.readdirSync("t3-evidence");
+          const pngMagic = Buffer.from("89504e470d0a1a0a", "hex");
+          const files = fs
+            .readdirSync("t3-evidence", { recursive: true, withFileTypes: true })
+            .filter((entry) => !entry.isDirectory())
+            .map((entry) => `${entry.parentPath}/${entry.name}`);
           const hits = files.flatMap((file) => {
-            const text = fs.readFileSync(`t3-evidence/${file}`, "utf8");
+            const content = fs.readFileSync(file);
+            if (file.endsWith(".png")) {
+              return content.subarray(0, 8).equals(pngMagic) ? [] : [`${file}: not a PNG`];
+            }
+            // Nothing else belongs here, and a file that no rule reads must not go out.
+            if (!/\.(?:json|md|txt)$/.test(file)) return [`${file}: unexpected file type`];
+            const text = content.toString("utf8");
             return Object.keys(patterns).filter((name) => patterns[name].test(text)).map((name) => `${file}: ${name}`);
           });
           for (const hit of hits) console.log(`::error::Refused evidence. ${hit}`);
@@ -721,7 +833,7 @@ jobs:
         run: |
           set -euo pipefail
           cd t3-evidence
-          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%P\0' | sort -z |
+          find . -type f ! -name SHA256SUMS.txt -printf '%P\0' | sort -z |
             xargs -0 -r sha256sum --text -- > SHA256SUMS.txt
           test -s SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt

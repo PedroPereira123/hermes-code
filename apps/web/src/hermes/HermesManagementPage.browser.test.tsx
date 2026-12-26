@@ -1,0 +1,1052 @@
+import {
+  HermesConflictError,
+  HermesLineageError,
+  HermesUnavailableError,
+} from "@t3tools/contracts/hermesDomain";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
+
+import { render, type Screen } from "../../test/render";
+import { HermesManagementPage } from "./HermesManagementPage";
+import type { HermesClient, HermesOutput } from "./hermesRpc";
+
+type Roadmap = HermesOutput<"roadmapGet">;
+type Progress = Roadmap["progress"];
+type NodeEntry = Roadmap["nodes"][number];
+type NodeRecord = NodeEntry["record"];
+type ApprovalRecord = Roadmap["approvals"][number]["record"];
+type EvidenceRecord = Roadmap["evidence"][number]["record"];
+type DecisionRecord = Roadmap["decisions"][number]["record"];
+type Method = keyof HermesClient;
+
+const AT = "2026-01-02T03:04:05.000Z";
+const PROJECT = "p-1";
+const LINEAGE = "lineage-1";
+const REVISION = 7;
+const XSS = `<img src=x onerror="window.__hermesXss=true"><script>window.__hermesXss=true</script>`;
+
+const progress = (change: Partial<Progress> = {}): Progress => ({
+  execution: 0,
+  completion: 0,
+  count: 1,
+  done: 0,
+  blocked: 0,
+  cancelled: 0,
+  unknown: 0,
+  inactive: 0,
+  invalidWeights: 0,
+  state: "active",
+  formalState: "open",
+  complete: false,
+  ...change,
+});
+
+const node = (
+  id: string,
+  change: Partial<NodeRecord> = {},
+  nodeProgress: Progress = progress(),
+): NodeEntry => ({
+  revision: 1,
+  progress: nodeProgress,
+  record: {
+    id,
+    p: PROJECT,
+    parent: PROJECT,
+    title: `Activity ${id}`,
+    weight: 1,
+    execution: "not_started",
+    progress: null,
+    review: "not_requested",
+    approval: "not_required",
+    blocked: null,
+    ...change,
+  },
+});
+
+const approval = (id: string, change: Partial<ApprovalRecord> = {}): ApprovalRecord => ({
+  id,
+  p: PROJECT,
+  node: "n-1",
+  kind: "Aprovação de entrega",
+  title: `Request ${id}`,
+  decision: null,
+  status: "Aguardando aprovação",
+  reason: "",
+  gate: false,
+  priority: "",
+  impact: "",
+  created: AT,
+  proposal: "",
+  justification: "Ready",
+  alternatives: [],
+  consequences: "",
+  evidenceIds: ["ev-1"],
+  docs: [],
+  deliveryContentHash: "content-hash",
+  deliveryRevision: "delivery-revision",
+  ...change,
+});
+
+const evidence = (id: string, change: Partial<EvidenceRecord> = {}): EvidenceRecord => ({
+  id,
+  p: PROJECT,
+  node: "n-1",
+  criterion: null,
+  doc: null,
+  type: "Documento",
+  title: `Evidence ${id}`,
+  ref: "docs/report.md",
+  origin: "local",
+  author: "Ana",
+  date: AT,
+  verification: "declared",
+  ...change,
+});
+
+const decision = (id: string, change: Partial<DecisionRecord> = {}): DecisionRecord => ({
+  id,
+  p: PROJECT,
+  title: `Decision ${id}`,
+  status: "Proposta",
+  category: "",
+  node: "n-1",
+  nodes: ["n-1"],
+  date: "2026-01-02",
+  context: "",
+  problem: "",
+  alternatives: [],
+  rejected: [],
+  why: "",
+  consequence: "",
+  risks: [],
+  proposer: "Ana",
+  approver: null,
+  effective: null,
+  evidence: [],
+  relations: [],
+  ...change,
+});
+
+const roadmap = (change: Partial<Roadmap> = {}): Roadmap => ({
+  projectId: PROJECT,
+  lineageId: LINEAGE,
+  revision: REVISION,
+  linkState: "active",
+  project: {
+    id: PROJECT,
+    name: "Atlas",
+    type: "",
+    description: "",
+    color: "",
+    code: "",
+    team: [],
+    origin: "local",
+  },
+  progress: progress(),
+  nodes: [],
+  dependencies: [],
+  milestones: [],
+  approvals: [],
+  decisions: [],
+  evidence: [],
+  ...change,
+});
+
+const versioned = <A,>(record: A) => ({ record, revision: 1 });
+
+/** An in-memory Hermes that keeps the server's rule: a write names the live revision and lineage. */
+function fakeHermes(...initial: ReadonlyArray<Roadmap>) {
+  const projects = new Map(initial.map((entry) => [entry.projectId, entry]));
+  const calls: Array<{ readonly method: Method; readonly input: object }> = [];
+  const refusals = new Map<Method, Error>();
+  let events: HermesOutput<"eventsList">["events"] = [];
+  let snapshots: HermesOutput<"snapshotsList">["snapshots"] = [];
+  const digest = "a".repeat(64);
+
+  const answer =
+    <Input extends object, Output>(method: Method, run: (input: Input) => Output) =>
+    async (input: Input): Promise<Output> => {
+      calls.push({ method, input });
+      const refusal = refusals.get(method);
+      if (refusal !== undefined) {
+        refusals.delete(method);
+        throw refusal;
+      }
+      return run(input);
+    };
+
+  const open = (projectId: string) => {
+    const found = projects.get(projectId);
+    if (found === undefined) throw new Error(`No project ${projectId}`);
+    return found;
+  };
+  const entryOf = ({ project, revision, lineageId, linkState }: Roadmap) => ({
+    record: project,
+    revision,
+    lineageId,
+    linkState,
+  });
+
+  interface Base {
+    readonly projectId: string;
+    readonly expectedRevision: number;
+    readonly lineageId: string;
+  }
+  /** Applies one write and answers as the server does. */
+  const commit = <A,>(base: Base, change: (current: Roadmap) => readonly [Partial<Roadmap>, A]) => {
+    const current = open(base.projectId);
+    if (base.lineageId !== current.lineageId) {
+      throw new HermesLineageError({
+        projectId: base.projectId,
+        expectedLineageId: base.lineageId,
+        currentLineageId: current.lineageId,
+      });
+    }
+    if (base.expectedRevision !== current.revision) {
+      throw new HermesConflictError({
+        collection: "projects",
+        id: base.projectId,
+        expectedRevision: base.expectedRevision,
+        currentRevision: current.revision,
+      });
+    }
+    const [next, record] = change(current);
+    const saved = { ...current, revision: current.revision + 1, ...next };
+    projects.set(base.projectId, saved);
+    return {
+      projectId: saved.projectId,
+      lineageId: saved.lineageId,
+      revision: saved.revision,
+      record,
+    };
+  };
+  const find = <A extends { readonly id: string }>(
+    list: ReadonlyArray<{ readonly record: A }>,
+    id: string,
+  ): A => {
+    const found = list.find(({ record }) => record.id === id);
+    if (found === undefined) throw new Error(`No record ${id}`);
+    return found.record;
+  };
+  const replace = <E extends { readonly record: { readonly id: string } }>(
+    list: ReadonlyArray<E>,
+    record: NoInfer<E["record"]>,
+  ): ReadonlyArray<E> =>
+    list.map((entry) =>
+      entry.record.id === record.id ? { ...entry, record, revision: REVISION + 1 } : entry,
+    );
+  const without = <E extends { readonly record: { readonly id: string } }>(
+    list: ReadonlyArray<E>,
+    id: string,
+  ) => list.filter(({ record }) => record.id !== id);
+
+  const client: HermesClient = {
+    projectsList: answer("projectsList", () => ({
+      projects: [...projects.values()].map(entryOf),
+    })),
+    projectsGet: answer("projectsGet", ({ projectId }) => entryOf(open(projectId))),
+    roadmapGet: answer("roadmapGet", ({ projectId }) => open(projectId)),
+    nodesGet: answer("nodesGet", ({ projectId, id }) => {
+      const found = open(projectId).nodes.find(({ record }) => record.id === id);
+      if (found === undefined) throw new Error(`No node ${id}`);
+      return found;
+    }),
+    eventsList: answer("eventsList", ({ cursor }) =>
+      cursor === undefined
+        ? { events: events.slice(0, 1), nextCursor: events.length > 1 ? "1" : null }
+        : { events: events.slice(1), nextCursor: null },
+    ),
+    snapshotsList: answer("snapshotsList", () => ({ snapshots })),
+    backupVerify: answer("backupVerify", ({ projectId, backupId }) => ({
+      manifest: {
+        backupId,
+        projectId,
+        lineageId: LINEAGE,
+        revision: REVISION,
+        schemaVersion: 1,
+        createdAt: AT,
+        sha256: digest,
+        records: {},
+      },
+      valid: true,
+      problems: [],
+    })),
+
+    projectsCreate: answer("projectsCreate", ({ projectId, data }) => {
+      const empty = roadmap();
+      const created = roadmap({
+        projectId,
+        revision: 1,
+        project: { ...empty.project, id: projectId, name: data.name },
+        progress: progress({ count: 0, state: "empty", formalState: "empty" }),
+      });
+      projects.set(projectId, created);
+      const { lineageId, revision, project } = created;
+      return { projectId, lineageId, revision, record: project };
+    }),
+    projectsUpdate: answer("projectsUpdate", ({ patch, ...base }) =>
+      commit(base, (current) => {
+        const project = { ...current.project, ...patch };
+        return [{ project }, project];
+      }),
+    ),
+    projectsDelete: answer("projectsDelete", (base) => {
+      const removed = commit(base, () => [{}, undefined]);
+      projects.delete(base.projectId);
+      return removed;
+    }),
+    nodesCreate: answer("nodesCreate", ({ data, ...base }) =>
+      commit(base, (current) => {
+        const created = node(`n-${current.nodes.length + 1}`, data);
+        return [{ nodes: [...current.nodes, created] }, created.record];
+      }),
+    ),
+    nodesUpdate: answer("nodesUpdate", ({ id, patch, ...base }) =>
+      commit(base, (current) => {
+        const { blocked, ...rest } = patch;
+        const record = {
+          ...find(current.nodes, id),
+          ...rest,
+          ...(blocked === undefined ? {} : { blocked }),
+        };
+        return [{ nodes: replace(current.nodes, record) }, record];
+      }),
+    ),
+    nodesDelete: answer("nodesDelete", ({ id, ...base }) =>
+      commit(base, (current) => [{ nodes: without(current.nodes, id) }, undefined]),
+    ),
+    dependenciesCreate: answer("dependenciesCreate", ({ from, to, ...base }) =>
+      commit(base, (current) => {
+        const record = { from, to, p: base.projectId, source: "local" };
+        return [{ dependencies: [...current.dependencies, versioned(record)] }, record];
+      }),
+    ),
+    dependenciesDelete: answer("dependenciesDelete", ({ from, to, ...base }) =>
+      commit(base, (current) => [
+        {
+          dependencies: current.dependencies.filter(
+            ({ record }) => record.from !== from || record.to !== to,
+          ),
+        },
+        undefined,
+      ]),
+    ),
+    milestonesCreate: answer("milestonesCreate", ({ data, ...base }) =>
+      commit(base, (current) => {
+        const record = {
+          id: `ms-${current.milestones.length + 1}`,
+          p: base.projectId,
+          node: null,
+          approval: "not_required" as const,
+          ...data,
+        };
+        return [{ milestones: [...current.milestones, versioned(record)] }, record];
+      }),
+    ),
+    milestonesUpdate: answer("milestonesUpdate", ({ id, patch, ...base }) =>
+      commit(base, (current) => {
+        const record = { ...find(current.milestones, id), ...patch };
+        return [{ milestones: replace(current.milestones, record) }, record];
+      }),
+    ),
+    milestonesDelete: answer("milestonesDelete", ({ id, ...base }) =>
+      commit(base, (current) => [{ milestones: without(current.milestones, id) }, undefined]),
+    ),
+    approvalsCreate: answer("approvalsCreate", ({ data, ...base }) =>
+      commit(base, (current) => {
+        const record = approval(`ap-${current.approvals.length + 1}`, data);
+        return [{ approvals: [...current.approvals, versioned(record)] }, record];
+      }),
+    ),
+    approvalsDecide: answer("approvalsDecide", ({ id, verdict, reason, ...base }) =>
+      commit(base, (current) => {
+        const status = {
+          Aprovar: "Aprovada",
+          Rejeitar: "Rejeitada",
+          "Solicitar revisão": "Revisão solicitada",
+        } as const;
+        const record = { ...find(current.approvals, id), status: status[verdict], reason };
+        return [{ approvals: replace(current.approvals, record) }, record];
+      }),
+    ),
+    decisionsCreate: answer("decisionsCreate", ({ data, ...base }) =>
+      commit(base, (current) => {
+        const record = decision(`d-${current.decisions.length + 1}`, data);
+        return [{ decisions: [...current.decisions, versioned(record)] }, record];
+      }),
+    ),
+    decisionsUpdate: answer("decisionsUpdate", ({ id, patch, ...base }) =>
+      commit(base, (current) => {
+        const record = { ...find(current.decisions, id), ...patch };
+        return [{ decisions: replace(current.decisions, record) }, record];
+      }),
+    ),
+    evidenceCreate: answer("evidenceCreate", ({ data, ...base }) =>
+      commit(base, (current) => {
+        const record = evidence(`ev-${current.evidence.length + 1}`, data);
+        return [{ evidence: [...current.evidence, versioned(record)] }, record];
+      }),
+    ),
+    evidenceVerify: answer("evidenceVerify", ({ id, ...base }) =>
+      commit(base, (current) => {
+        const record = {
+          ...find(current.evidence, id),
+          verification: "verified" as const,
+          verifiedBy: "Bia",
+        };
+        return [{ evidence: replace(current.evidence, record) }, record];
+      }),
+    ),
+    evidenceDelete: answer("evidenceDelete", ({ id, ...base }) =>
+      commit(base, (current) => [{ evidence: without(current.evidence, id) }, undefined]),
+    ),
+    snapshotsCreate: answer("snapshotsCreate", ({ data, ...base }) =>
+      commit(base, (current) => {
+        const record = {
+          id: "s-1",
+          p: base.projectId,
+          label: data.label,
+          date: AT,
+          kind: "manual",
+          metrics: { execution: 100, completion: 25, done: 1, count: 2, blocked: 0 },
+          nodes: [],
+        };
+        snapshots = [versioned(record)];
+        return [{ revision: current.revision + 1 }, record];
+      }),
+    ),
+    backupCreate: answer("backupCreate", ({ projectId, lineageId, expectedRevision }) => ({
+      backupId: "backup-1",
+      projectId,
+      lineageId,
+      revision: expectedRevision,
+      schemaVersion: 1,
+      createdAt: AT,
+      sha256: digest,
+      records: { nodes: 1 },
+    })),
+    backupRestore: answer("backupRestore", ({ backupId, ...base }) => {
+      const restored = commit(base, () => [{ lineageId: "lineage-restored" }, undefined]);
+      return {
+        backupId,
+        projectId: base.projectId,
+        lineageId: restored.lineageId,
+        previousLineageId: base.lineageId,
+        revision: restored.revision,
+        restoredAt: AT,
+        records: { nodes: 1 },
+      };
+    }),
+  };
+
+  return {
+    client,
+    calls,
+    inputs: (method: Method) =>
+      calls.filter((call) => call.method === method).map(({ input }) => input),
+    refuseNext: (method: Method, error: Error) => void refusals.set(method, error),
+    /** Someone else's write. */
+    replaceProject: (change: Partial<Roadmap>) => {
+      projects.set(PROJECT, { ...open(PROJECT), ...change });
+    },
+    setEvents: (next: HermesOutput<"eventsList">["events"]) => {
+      events = next;
+    },
+  };
+}
+
+const event = (id: string, change: Partial<HermesOutput<"eventsList">["events"][number]> = {}) => ({
+  id,
+  p: PROJECT,
+  title: `Event ${id}`,
+  date: AT,
+  by: "Ana",
+  source: "Hermes",
+  nature: "operation" as const,
+  ai: false,
+  ...change,
+});
+
+/** What every write must carry. Strict equality also rejects a key sent as `undefined`. */
+const written = (operation: string, revision = REVISION) => ({
+  projectId: PROJECT,
+  lineageId: LINEAGE,
+  expectedRevision: revision,
+  idempotencyKey: expect.stringMatching(new RegExp(`^${operation}-\\d+-`, "u")),
+});
+
+const openTab = (screen: Screen, name: string) =>
+  userEvent.click(screen.getByRole("tab", { name, exact: true }));
+const form = (screen: Screen, name: string) => screen.getByRole("form", { name, exact: true });
+const projectProgress = (screen: Screen) => screen.getByTestId("hermes-project-progress");
+const banner = (screen: Screen) => screen.getByTestId("hermes-da01-banner");
+
+const renderWith = (client: HermesClient, locale = "en") =>
+  render(<HermesManagementPage client={client} />, { router: "/hermes", locale });
+
+describe("Hermes page states", () => {
+  it("announces loading under the permanent security banner", async () => {
+    const hermes = fakeHermes();
+    const listed = Promise.withResolvers<HermesOutput<"projectsList">>();
+    await using screen = await renderWith({
+      ...hermes.client,
+      projectsList: () => listed.promise,
+    });
+
+    await expect.element(screen.getByRole("status")).toMatchTextContent("Loading Hermes projects");
+    await expect.element(banner(screen)).toHaveAttribute("role", "region");
+    await expect.element(banner(screen)).toMatchTextContent("DA-05");
+    listed.resolve({ projects: [] });
+    await expect.element(screen.getByTestId("hermes-empty-panel")).toBeVisible();
+  });
+
+  it("creates the first project from the empty state and opens its roadmap", async () => {
+    const hermes = fakeHermes();
+    await using screen = await renderWith(hermes.client);
+    await expect.element(screen.getByTestId("hermes-empty-panel")).toBeVisible();
+    await expect.element(banner(screen)).toBeVisible();
+
+    const create = form(screen, "Create project");
+    await userEvent.fill(create.getByLabelText("Project name"), "Atlas");
+    await userEvent.click(create.getByRole("button", { name: "Create project" }));
+
+    await expect.element(screen.getByText("This project has no activities yet.")).toBeVisible();
+    expect(hermes.inputs("projectsCreate")).toStrictEqual([
+      {
+        projectId: expect.stringMatching(/^project-/u),
+        idempotencyKey: expect.stringMatching(/^project-create-/u),
+        data: { name: "Atlas" },
+      },
+    ]);
+    expect(hermes.inputs("roadmapGet")).toHaveLength(1);
+  });
+
+  it("does not present an unavailable Hermes as an empty one, and recovers on retry", async () => {
+    const hermes = fakeHermes(roadmap());
+    hermes.refuseNext("projectsList", new HermesUnavailableError({ operation: "projects.list" }));
+    await using screen = await renderWith(hermes.client);
+
+    const panel = screen.getByTestId("hermes-unavailable-panel");
+    await expect.element(panel).toMatchTextContent("Hermes is unavailable");
+    await expect.element(panel).toMatchTextContent("threads and tools are not affected");
+    await expect.element(panel.getByRole("button", { name: "Back to workspace" })).toBeEnabled();
+    await expect.element(screen.getByTestId("hermes-empty-panel")).not.toBeInTheDocument();
+    await expect.element(banner(screen)).toBeVisible();
+
+    await userEvent.click(panel.getByRole("button", { name: "Try again" }));
+    await expect.element(projectProgress(screen)).toBeVisible();
+  });
+
+  it("shows no detail of an unexpected failure", async () => {
+    const hermes = fakeHermes(roadmap());
+    hermes.refuseNext("projectsList", new Error("token=hunter2 at C:/server/store.ts:1"));
+    await using screen = await renderWith(hermes.client);
+
+    await expect
+      .element(screen.getByTestId("hermes-error-banner"))
+      .toHaveAttribute("data-kind", "unknown");
+    expect(screen.container.textContent).not.toContain("hunter2");
+  });
+});
+
+describe("Hermes writes against an outdated project", () => {
+  const addActivity = async (screen: Screen) => {
+    const create = form(screen, "Create activity");
+    await userEvent.fill(create.getByLabelText("Activity title"), "Draft");
+    await userEvent.click(create.getByRole("button", { name: "Create activity" }));
+  };
+
+  it("offers the latest state after a revision conflict and keeps what was typed", async () => {
+    const hermes = fakeHermes(roadmap());
+    await using screen = await renderWith(hermes.client);
+    await expect.element(projectProgress(screen)).toBeVisible();
+    hermes.replaceProject({ revision: 9 });
+    await addActivity(screen);
+
+    const error = screen.getByTestId("hermes-error-banner");
+    await expect.element(error).toHaveAttribute("data-kind", "conflict");
+    await expect.element(error).toMatchTextContent("Your revision: 7. Current revision: 9.");
+    const title = form(screen, "Create activity").getByLabelText("Activity title");
+    await expect.element(title).toHaveValue("Draft");
+
+    await userEvent.click(error.getByRole("button", { name: "Reload latest project state" }));
+    await expect.element(error).not.toBeInTheDocument();
+    await userEvent.click(
+      form(screen, "Create activity").getByRole("button", { name: "Create activity" }),
+    );
+    await vi.waitFor(() =>
+      expect(hermes.inputs("nodesCreate").at(-1)).toMatchObject({ expectedRevision: 9 }),
+    );
+  });
+
+  it("offers the latest state after a restore changed the lineage", async () => {
+    const hermes = fakeHermes(roadmap());
+    await using screen = await renderWith(hermes.client);
+    await expect.element(projectProgress(screen)).toBeVisible();
+    hermes.replaceProject({ lineageId: "lineage-2" });
+    await addActivity(screen);
+
+    const error = screen.getByTestId("hermes-error-banner");
+    await expect.element(error).toHaveAttribute("data-kind", "lineage");
+    await expect.element(error).toMatchTextContent("Current lineage: lineage-2.");
+    await userEvent.click(error.getByRole("button", { name: "Reload latest project state" }));
+    await expect.element(error).not.toBeInTheDocument();
+    await expect
+      .element(screen.getByTestId(`hermes-project-${PROJECT}`))
+      .toMatchTextContent("Lineage lineage-2");
+  });
+});
+
+describe("Hermes progress", () => {
+  it.each([
+    {
+      name: "100% executed, 25% complete",
+      shown: progress({ execution: 100, completion: 25, count: 2, done: 1 }),
+      completion: "25%",
+      formal: "Formally open",
+    },
+    {
+      name: "100% executed and complete, but not approved",
+      shown: progress({ execution: 100, completion: 100, formalState: "awaiting_approval" }),
+      completion: "100%",
+      formal: "Awaiting formal approval",
+    },
+    {
+      name: "a float just under 100 from weighted averages",
+      shown: progress({ execution: 99.99999999999999, completion: 33.333333333333336 }),
+      completion: "33.3%",
+      formal: "Formally open",
+    },
+  ])("keeps the figures apart from formal completion: $name", async (example) => {
+    const hermes = fakeHermes(roadmap({ progress: example.shown }));
+    await using screen = await renderWith(hermes.client);
+    const shown = projectProgress(screen);
+
+    await expect.element(shown.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100");
+    await expect.element(shown.getByTestId("hermes-execution-value")).toHaveTextContent("100%");
+    const completion = shown.getByTestId("hermes-completion-value");
+    await expect.element(completion).toHaveTextContent(example.completion);
+    await expect
+      .element(shown.getByTestId("hermes-formal-state"))
+      .toHaveTextContent(example.formal);
+    await expect
+      .element(shown.getByTestId("hermes-formal-distinction-notice"))
+      .toMatchTextContent("does not mean formal completion");
+  });
+
+  it("says formally complete only when the server does", async () => {
+    const complete = progress({
+      execution: 100,
+      completion: 100,
+      done: 1,
+      formalState: "complete",
+      complete: true,
+    });
+    const hermes = fakeHermes(roadmap({ progress: complete }));
+    await using screen = await renderWith(hermes.client);
+    const shown = projectProgress(screen);
+
+    await expect
+      .element(shown.getByTestId("hermes-formal-state"))
+      .toHaveTextContent("Formally complete");
+    await expect
+      .element(shown.getByTestId("hermes-formal-distinction-notice"))
+      .not.toBeInTheDocument();
+  });
+
+  it("does not contradict the figures of a group that still waits for approval", async () => {
+    const waiting = progress({
+      execution: 100,
+      completion: 100,
+      done: 1,
+      formalState: "awaiting_approval",
+    });
+    const nodes = [
+      node("n-group", { approval: "awaiting" }, waiting),
+      node("n-step", { parent: "n-group" }),
+    ];
+    const hermes = fakeHermes(roadmap({ nodes }));
+    await using screen = await renderWith(hermes.client);
+
+    // The server counts the steps in `done`, and takes the execution of a group from them.
+    const group = screen.getByTestId("hermes-node-n-group");
+    await expect.element(group).toMatchTextContent("Lowest-level activities complete: 1 of 1");
+    await expect.element(group).not.toMatchTextContent("formally complete");
+    await expect.element(group).not.toMatchTextContent("Not started");
+    await expect
+      .element(screen.getByTestId("hermes-node-n-step"))
+      .toMatchTextContent("Not started");
+  });
+});
+
+describe("Hermes approvals", () => {
+  it("approves in Portuguese from the keyboard-selected tab", async () => {
+    const hermes = fakeHermes(
+      roadmap({ nodes: [node("n-1")], approvals: [versioned(approval("ap-1"))] }),
+    );
+    await using screen = await renderWith(hermes.client, "pt-BR");
+    await expect.element(banner(screen)).toMatchTextContent("Não armazene segredos reais");
+
+    await userEvent.click(screen.getByRole("tab", { name: "Roadmap" }));
+    await userEvent.keyboard("{ArrowRight}{Enter}");
+    const tab = screen.getByRole("tab", { name: "Aprovações" });
+    await expect.element(tab).toHaveAttribute("aria-selected", "true");
+    await expect.element(tab).toHaveFocus();
+    await expect.element(screen.getByRole("tabpanel")).toHaveAccessibleName("Aprovações");
+
+    const request = screen.getByTestId("hermes-approval-ap-1");
+    await expect.element(request).toMatchTextContent("delivery-revision");
+    await expect.element(request).toMatchTextContent("content-hash");
+    await expect.element(request).toMatchTextContent("ev-1");
+    const approve = request.getByTestId("hermes-approve-button");
+    await expect.element(approve).toMatchTextContent("Aprovar");
+    // A reason of spaces is refused in the page, before any call.
+    await userEvent.fill(request.getByLabelText("Motivo da decisão"), "   ");
+    await userEvent.click(approve);
+    expect(hermes.inputs("approvalsDecide")).toEqual([]);
+
+    await userEvent.fill(request.getByLabelText("Motivo da decisão"), "Entrega conferida");
+    await userEvent.click(approve);
+    await expect.element(request).toMatchTextContent("Aprovada");
+    await expect.element(approve).not.toBeInTheDocument();
+    expect(hermes.inputs("approvalsDecide")).toStrictEqual([
+      {
+        ...written("approval-decide"),
+        id: "ap-1",
+        verdict: "Aprovar",
+        reason: "Entrega conferida",
+      },
+    ]);
+  });
+
+  it("wraps around the tab list and honors Home and End", async () => {
+    const hermes = fakeHermes(roadmap());
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "Roadmap");
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect.element(screen.getByRole("tab", { name: "History and backups" })).toHaveFocus();
+    await userEvent.keyboard("{Home}");
+    await expect.element(screen.getByRole("tab", { name: "Roadmap" })).toHaveFocus();
+    await userEvent.keyboard("{End}");
+    await expect
+      .element(screen.getByRole("tab", { name: "History and backups" }))
+      .toHaveAttribute("aria-selected", "true");
+  });
+
+  it("sends the verdict of the button pressed, and creates requests", async () => {
+    const hermes = fakeHermes(
+      roadmap({
+        nodes: [node("n-1")],
+        approvals: [versioned(approval("ap-1")), versioned(approval("ap-2"))],
+      }),
+    );
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "Approvals");
+
+    const decide = async (id: string, button: string) => {
+      const request = screen.getByTestId(`hermes-approval-${id}`);
+      await userEvent.fill(request.getByLabelText("Reason for the decision"), "Checked");
+      await userEvent.click(request.getByRole("button", { name: button }));
+    };
+    await decide("ap-1", "Reject");
+    await expect
+      .element(screen.getByTestId("hermes-approval-ap-1").getByText("Rejected", { exact: true }))
+      .toBeVisible();
+    await decide("ap-2", "Request revision");
+    await expect
+      .element(screen.getByTestId("hermes-approval-ap-2").getByText("Revision requested"))
+      .toBeVisible();
+    expect(hermes.inputs("approvalsDecide")).toMatchObject([
+      { id: "ap-1", verdict: "Rejeitar" },
+      { id: "ap-2", verdict: "Solicitar revisão" },
+    ]);
+
+    const create = form(screen, "Create approval request");
+    await userEvent.fill(create.getByLabelText("Title", { exact: true }), "Ship it");
+    await userEvent.fill(create.getByLabelText("Justification"), "All done");
+    await userEvent.click(create.getByRole("button"));
+    await expect.element(screen.getByTestId("hermes-approval-ap-3")).toBeVisible();
+    expect(hermes.inputs("approvalsCreate")).toStrictEqual([
+      {
+        ...written("approval-create", REVISION + 2),
+        data: {
+          node: "n-1",
+          kind: "Aprovação de entrega",
+          title: "Ship it",
+          justification: "All done",
+          gate: false,
+        },
+      },
+    ]);
+  });
+});
+
+it("renders hostile text as text everywhere", async () => {
+  const hermes = fakeHermes(
+    roadmap({
+      project: { ...roadmap().project, name: XSS, description: XSS },
+      nodes: [node("n-1", { title: XSS, description: XSS, blocked: { reason: XSS } })],
+      approvals: [versioned(approval("ap-1", { title: XSS, justification: XSS }))],
+      evidence: [versioned(evidence("ev-1", { title: XSS, ref: `javascript:${XSS}` }))],
+      decisions: [versioned(decision("d-1", { title: XSS, why: XSS }))],
+    }),
+  );
+  hermes.setEvents([event("e-1", { title: XSS, before: XSS, reason: XSS })]);
+  await using screen = await renderWith(hermes.client);
+
+  const expectInert = () => {
+    expect(screen.container.querySelectorAll("img, script, a")).toHaveLength(0);
+    expect(Reflect.get(window, "__hermesXss")).toBeUndefined();
+  };
+  const activity = screen.getByTestId("hermes-node-n-1");
+  await userEvent.click(activity.getByRole("button"));
+  await expect.element(form(screen, "Edit activity")).toBeVisible();
+  await expect.element(activity).toMatchTextContent(XSS);
+  expectInert();
+  await openTab(screen, "Approvals");
+  await expect.element(screen.getByTestId("hermes-approval-ap-1")).toMatchTextContent(XSS);
+  expectInert();
+  await openTab(screen, "Evidence");
+  await expect.element(screen.getByTestId("hermes-evidence-ev-1")).toMatchTextContent(XSS);
+  expectInert();
+  await openTab(screen, "Decisions");
+  await expect.element(screen.getByTestId("hermes-decision-d-1")).toMatchTextContent(XSS);
+  expectInert();
+  await openTab(screen, "History and backups");
+  await expect
+    .element(screen.getByRole("list", { name: "Project history" }))
+    .toMatchTextContent(XSS);
+  expectInert();
+});
+
+describe("Hermes tabs send each write to its method", () => {
+  it("creates and updates activities and dependencies", async () => {
+    const hermes = fakeHermes(roadmap({ nodes: [node("n-1")] }));
+    await using screen = await renderWith(hermes.client);
+
+    const create = form(screen, "Create activity");
+    await userEvent.fill(create.getByLabelText("Activity title"), "Second");
+    await userEvent.selectOptions(create.getByLabelText("Parent"), "n-1");
+    await userEvent.fill(create.getByLabelText("Weight"), "3");
+    await userEvent.click(create.getByLabelText("Requires review"));
+    await userEvent.click(create.getByRole("button"));
+    const second = screen.getByTestId("hermes-node-n-2");
+    await expect.element(second).toBeVisible();
+    expect(hermes.inputs("nodesCreate")).toStrictEqual([
+      {
+        ...written("node-create"),
+        data: { title: "Second", parent: "n-1", weight: 3, requiresReview: true },
+      },
+    ]);
+
+    await userEvent.click(second.getByRole("button"));
+    const execution = form(screen, "Update execution");
+    await userEvent.selectOptions(execution.getByLabelText("Execution"), "executed");
+    await userEvent.click(execution.getByRole("button"));
+    await expect.element(second.getByText("Executed", { exact: true })).toBeVisible();
+    const content = form(screen, "Edit activity");
+    await userEvent.fill(content.getByLabelText("Title", { exact: true }), "Renamed");
+    await userEvent.click(content.getByRole("button"));
+    await expect.element(second).toMatchTextContent("Renamed");
+    // Only edited fields travel, and never together with a state.
+    expect(hermes.inputs("nodesUpdate")).toStrictEqual([
+      { ...written("node-update", REVISION + 1), id: "n-2", patch: { execution: "executed" } },
+      { ...written("node-update", REVISION + 2), id: "n-2", patch: { title: "Renamed" } },
+    ]);
+
+    const link = form(screen, "Create dependency");
+    await userEvent.selectOptions(link.getByLabelText("From activity"), "n-1");
+    await userEvent.selectOptions(link.getByLabelText("To activity"), "n-2");
+    await userEvent.click(link.getByRole("button"));
+    const dependencies = screen.getByRole("list", { name: "Dependencies" });
+    await expect.element(dependencies).toMatchTextContent("Activity n-1 → Renamed");
+    await userEvent.click(dependencies.getByRole("button"));
+    await expect.element(dependencies).not.toBeInTheDocument();
+    expect(hermes.inputs("dependenciesCreate")).toStrictEqual([
+      { ...written("dependency-create", REVISION + 3), from: "n-1", to: "n-2" },
+    ]);
+    expect(hermes.inputs("dependenciesDelete")).toStrictEqual([
+      { ...written("dependency-delete", REVISION + 4), from: "n-1", to: "n-2" },
+    ]);
+  });
+
+  it("keeps the edits of a criterion inside the whole list", async () => {
+    const criteria = [
+      { id: "c-1", text: "Tests pass", met: false, required: true },
+      { id: "c-2", text: "Reviewed", met: true, required: false },
+    ];
+    const hermes = fakeHermes(roadmap({ nodes: [node("n-1", { criteria })] }));
+    await using screen = await renderWith(hermes.client);
+    await userEvent.click(screen.getByTestId("hermes-node-n-1").getByRole("button"));
+    await userEvent.click(screen.getByRole("button", { name: "Mark as met" }));
+    await vi.waitFor(() =>
+      expect(hermes.inputs("nodesUpdate")).toStrictEqual([
+        {
+          ...written("node-update"),
+          id: "n-1",
+          patch: { criteria: [{ ...criteria[0], met: true }, criteria[1]] },
+        },
+      ]),
+    );
+  });
+
+  it("registers, verifies, and deletes evidence", async () => {
+    const hermes = fakeHermes(roadmap({ nodes: [node("n-1")] }));
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "Evidence");
+
+    const create = form(screen, "Register evidence");
+    await userEvent.fill(create.getByLabelText("Title", { exact: true }), "Report");
+    await userEvent.fill(create.getByLabelText("Author"), "Ana");
+    await userEvent.fill(create.getByLabelText("Reference"), "docs/report.md");
+    await userEvent.selectOptions(create.getByLabelText("Evidence type"), "Documento");
+    await userEvent.click(create.getByRole("button"));
+    const item = screen.getByTestId("hermes-evidence-ev-1");
+    await expect.element(item.getByText("Declared", { exact: true })).toBeVisible();
+    expect(hermes.inputs("evidenceCreate")).toStrictEqual([
+      {
+        ...written("evidence-create"),
+        data: {
+          node: "n-1",
+          type: "Documento",
+          title: "Report",
+          author: "Ana",
+          submitted: true,
+          ref: "docs/report.md",
+        },
+      },
+    ]);
+
+    await userEvent.click(item.getByRole("button", { name: "Verify evidence Report" }));
+    await expect.element(item.getByText("Verified", { exact: true })).toBeVisible();
+    await userEvent.click(item.getByRole("button", { name: "Delete evidence Report" }));
+    expect(hermes.inputs("evidenceDelete")).toEqual([]);
+    await userEvent.click(item.getByRole("button", { name: "Delete permanently" }));
+    await expect.element(item).not.toBeInTheDocument();
+    expect(hermes.inputs("evidenceVerify")).toStrictEqual([
+      { ...written("evidence-verify", REVISION + 1), id: "ev-1" },
+    ]);
+    expect(hermes.inputs("evidenceDelete")).toStrictEqual([
+      { ...written("evidence-delete", REVISION + 2), id: "ev-1" },
+    ]);
+  });
+
+  it("creates and updates decisions", async () => {
+    const hermes = fakeHermes(roadmap({ nodes: [node("n-1")] }));
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "Decisions");
+
+    const create = form(screen, "Create decision");
+    await userEvent.fill(create.getByLabelText("Title", { exact: true }), "Use SQLite");
+    await userEvent.fill(create.getByLabelText("Risks, one per line"), "Locking\n\nSize");
+    await userEvent.click(create.getByRole("button"));
+    const item = screen.getByTestId("hermes-decision-d-1");
+    await userEvent.click(item.getByText("Edit decision", { exact: true }));
+    const edit = form(screen, "Edit decision Use SQLite");
+    await userEvent.selectOptions(edit.getByLabelText("Decision status"), "Em análise");
+    await userEvent.click(edit.getByRole("button"));
+    await vi.waitFor(() =>
+      expect(hermes.inputs("decisionsUpdate")).toStrictEqual([
+        {
+          ...written("decision-update", REVISION + 1),
+          id: "d-1",
+          patch: { status: "Em análise" },
+        },
+      ]),
+    );
+    expect(hermes.inputs("decisionsCreate")).toStrictEqual([
+      {
+        ...written("decision-create"),
+        data: { node: "n-1", title: "Use SQLite", risks: ["Locking", "Size"] },
+      },
+    ]);
+  });
+
+  it("creates, updates, and deletes milestones", async () => {
+    const hermes = fakeHermes(roadmap({ nodes: [node("n-1")] }));
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "Milestones");
+
+    const create = form(screen, "Create milestone");
+    await userEvent.fill(create.getByLabelText("Milestone title"), "Beta");
+    await userEvent.fill(create.getByLabelText("Due date"), "2026-03-01");
+    await userEvent.click(create.getByLabelText("Activity n-1"));
+    await userEvent.click(create.getByRole("button"));
+    const item = screen.getByTestId("hermes-milestone-ms-1");
+    await userEvent.click(item.getByText("Edit milestone", { exact: true }));
+    const edit = form(screen, "Edit milestone Beta");
+    await userEvent.fill(edit.getByLabelText("Due date"), "");
+    await userEvent.click(edit.getByRole("button"));
+    await vi.waitFor(() =>
+      expect(hermes.inputs("milestonesUpdate")).toStrictEqual([
+        { ...written("milestone-update", REVISION + 1), id: "ms-1", patch: { due: null } },
+      ]),
+    );
+    await userEvent.click(item.getByRole("button", { name: "Delete milestone Beta" }));
+    await userEvent.click(item.getByRole("button", { name: "Delete permanently" }));
+    await expect.element(item).not.toBeInTheDocument();
+    expect(hermes.inputs("milestonesCreate")).toStrictEqual([
+      {
+        ...written("milestone-create"),
+        data: { title: "Beta", members: ["n-1"], due: "2026-03-01", approval: "not_required" },
+      },
+    ]);
+    expect(hermes.inputs("milestonesDelete")).toStrictEqual([
+      { ...written("milestone-delete", REVISION + 2), id: "ms-1" },
+    ]);
+  });
+
+  it("pages the history, records a snapshot, and creates, verifies, and restores a backup", async () => {
+    const hermes = fakeHermes(roadmap({ nodes: [node("n-1")] }));
+    hermes.setEvents([event("e-1"), event("e-2")]);
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "History and backups");
+
+    const history = screen.getByRole("list", { name: "Project history" });
+    await expect.element(history).toMatchTextContent("Event e-1");
+    await expect.element(history).not.toMatchTextContent("Event e-2");
+    await userEvent.click(screen.getByRole("button", { name: "Load more events" }));
+    await expect.element(history).toMatchTextContent("Event e-2");
+    expect(hermes.inputs("eventsList").at(-1)).toStrictEqual({
+      projectId: PROJECT,
+      cursor: "1",
+      limit: 50,
+    });
+
+    const snapshot = form(screen, "Create snapshot");
+    await userEvent.fill(snapshot.getByLabelText("Snapshot label"), "Before release");
+    await userEvent.click(snapshot.getByRole("button"));
+    const snapshots = screen.getByRole("list", { name: "Snapshots" });
+    await expect.element(snapshots).toMatchTextContent("Before release");
+    await expect.element(snapshots).toMatchTextContent("25%");
+    expect(hermes.inputs("snapshotsCreate")).toStrictEqual([
+      { ...written("snapshot-create"), data: { label: "Before release" } },
+    ]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Create backup" }));
+    await expect
+      .element(screen.getByTestId("hermes-backup-created"))
+      .toMatchTextContent("backup-1");
+    await userEvent.click(screen.getByRole("button", { name: "Verify backup" }));
+    const verification = screen.getByTestId("hermes-backup-verification");
+    await expect.element(verification).toMatchTextContent("Backup is valid");
+    await expect.element(verification).toMatchTextContent("a".repeat(64));
+
+    await userEvent.click(screen.getByRole("button", { name: "Restore backup" }));
+    await expect
+      .element(screen.getByRole("group", { name: "Restore backup" }))
+      .toMatchTextContent("starts a new lineage");
+    expect(hermes.inputs("backupRestore")).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Restore and reload" }));
+    await expect
+      .element(screen.getByTestId("hermes-backup-restored"))
+      .toMatchTextContent("lineage-restored");
+    expect(hermes.inputs("backupCreate")).toStrictEqual([written("backup-create", REVISION + 1)]);
+    expect(hermes.inputs("backupVerify")).toStrictEqual([
+      { projectId: PROJECT, backupId: "backup-1" },
+    ]);
+    expect(hermes.inputs("backupRestore")).toStrictEqual([
+      { ...written("backup-restore", REVISION + 1), backupId: "backup-1" },
+    ]);
+  });
+});

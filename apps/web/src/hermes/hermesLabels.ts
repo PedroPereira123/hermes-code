@@ -1,0 +1,153 @@
+import { type Msg, msg } from "gt-react";
+
+import type { HermesOption } from "./HermesFormControls";
+import type { MessageResolver } from "../i18n/messages";
+import type { HermesOutput, HermesUiError } from "./hermesRpc";
+
+type Roadmap = HermesOutput<"roadmapGet">;
+type Node = Roadmap["nodes"][number]["record"];
+type Message = string | Msg;
+
+export const EXECUTION_LABELS: Record<Node["execution"], Message> = {
+  not_started: msg({ context: "work execution state" })`Not started`,
+  in_progress: msg({ context: "work execution state" })`In progress`,
+  executed: msg({ context: "work execution state" })`Executed`,
+  cancelled: msg({ context: "work execution state" })`Cancelled`,
+};
+
+export const REVIEW_LABELS: Record<Node["review"], Message> = {
+  not_requested: msg({ context: "review state" })`Review not requested`,
+  awaiting: msg({ context: "review state" })`Awaiting review`,
+  in_review: msg({ context: "review state" })`In review`,
+  approved: msg({ context: "review state" })`Review approved`,
+  changes_requested: msg({ context: "review state" })`Changes requested`,
+};
+
+export const APPROVAL_LABELS: Record<Node["approval"], Message> = {
+  not_required: msg({ context: "approval state" })`Approval not required`,
+  awaiting: msg({ context: "approval state" })`Awaiting approval`,
+  approved: msg({ context: "approval state" })`Approved`,
+  rejected: msg({ context: "approval state" })`Rejected`,
+};
+
+export const FORMAL_STATE_LABELS: Record<Roadmap["progress"]["formalState"], Message> = {
+  empty: msg({ context: "formal completion state" })`No activities`,
+  cancelled: msg({ context: "formal completion state" })`Formally cancelled`,
+  open: msg({ context: "formal completion state" })`Formally open`,
+  awaiting_approval: msg({ context: "formal completion state" })`Awaiting formal approval`,
+  rejected: msg({ context: "formal completion state" })`Formally rejected`,
+  complete: msg({ context: "formal completion state" })`Formally complete`,
+};
+
+export const LINK_STATE_LABELS: Record<Roadmap["linkState"], Message> = {
+  active: msg({ context: "state of a project's link" })`Link active`,
+  orphan: msg({ context: "state of a project's link" })`Link orphaned`,
+  unavailable: msg({ context: "state of a project's link" })`Link unavailable`,
+};
+
+export const DECISION_STATUS_LABELS: Record<
+  Roadmap["decisions"][number]["record"]["status"],
+  Message
+> = {
+  Proposta: msg({ context: "decision status" })`Proposed`,
+  "Em análise": msg({ context: "decision status" })`Under analysis`,
+  Aprovada: msg({ context: "decision status" })`Approved`,
+  Rejeitada: msg({ context: "decision status" })`Rejected`,
+  Substituída: msg({ context: "decision status" })`Superseded`,
+};
+
+export const REQUEST_STATUS_LABELS: Record<
+  Roadmap["approvals"][number]["record"]["status"],
+  Message
+> = {
+  "Aguardando aprovação": msg({ context: "approval request status" })`Awaiting approval`,
+  "Revisão solicitada": msg({ context: "approval request status" })`Revision requested`,
+  Aprovada: msg({ context: "approval request status" })`Approved`,
+  Rejeitada: msg({ context: "approval request status" })`Rejected`,
+};
+
+export const VERIFICATION_LABELS: Record<
+  Roadmap["evidence"][number]["record"]["verification"],
+  Message
+> = {
+  declared: msg({ context: "evidence verification" })`Declared`,
+  imported: msg({ context: "evidence verification" })`Imported`,
+  verified: msg({ context: "evidence verification" })`Verified`,
+};
+
+export const EVENT_NATURE_LABELS: Record<
+  HermesOutput<"eventsList">["events"][number]["nature"],
+  Message
+> = {
+  fact: msg({ context: "nature of a history event" })`Fact`,
+  agent_claim: msg({ context: "nature of a history event" })`Agent claim`,
+  ai_suggestion: msg({ context: "nature of a history event" })`AI suggestion`,
+  human_decision: msg({ context: "nature of a history event" })`Human decision`,
+  sync: msg({ context: "nature of a history event" })`Sync`,
+  evidence_import: msg({ context: "nature of a history event" })`Evidence import`,
+  operation: msg({ context: "nature of a history event" })`Operation`,
+  external_change: msg({ context: "nature of a history event" })`External change`,
+};
+
+/** The stored values are Portuguese and the server accepts no others. */
+export const APPROVAL_KIND_LABELS: Record<string, Message> = {
+  "Aprovação de entrega": msg({ context: "kind of approval request" })`Delivery approval`,
+  "Mudança de escopo": msg({ context: "kind of approval request" })`Scope change`,
+  "Decisão arquitetural": msg({ context: "kind of approval request" })`Architecture decision`,
+  "Resolução de inconsistência": msg({
+    context: "kind of approval request",
+  })`Inconsistency resolution`,
+  "Alteração de prioridade": msg({ context: "kind of approval request" })`Priority change`,
+  "Mudança de planejamento": msg({ context: "kind of approval request" })`Planning change`,
+  "Aceite de risco": msg({ context: "kind of approval request" })`Risk acceptance`,
+  "Autorização de operação externa": msg({
+    context: "kind of approval request",
+  })`External operation authorization`,
+};
+
+/** The stored values are Portuguese and the server accepts no others. */
+export const EVIDENCE_TYPE_LABELS: Record<string, Message> = {
+  Commit: msg({ context: "type of evidence" })`Commit`,
+  "Pull Request": msg({ context: "type of evidence" })`Pull request`,
+  "Teste automatizado": msg({ context: "type of evidence" })`Automated test`,
+  "Relatório de auditoria": msg({ context: "type of evidence" })`Audit report`,
+  Documento: msg({ context: "type of evidence" })`Document`,
+  "Captura de tela": msg({ context: "type of evidence" })`Screenshot`,
+  "Artefato produzido": msg({ context: "type of evidence" })`Produced artifact`,
+  "Aprovação humana": msg({ context: "type of evidence" })`Human approval`,
+  "Resultado de validação": msg({ context: "type of evidence" })`Validation result`,
+};
+
+export const ERROR_HEADINGS: Record<HermesUiError["kind"], Message> = {
+  unavailable: msg`Hermes is unavailable`,
+  conflict: msg`The project changed since you opened it`,
+  lineage: msg`The project was restored since you opened it`,
+  authorization: msg`Hermes refused this action`,
+  validation: msg`Hermes refused these values`,
+  not_found: msg`This record no longer exists`,
+  unknown: msg`Hermes could not complete this action`,
+};
+
+export const ERROR_EXPLANATIONS: Record<HermesUiError["kind"], Message> = {
+  unavailable: msg`Hermes could not answer this request, so your last action may not have been saved. Reload the project before trying again.`,
+  conflict: msg`Your action was not saved, so nobody's work was overwritten. Reload the latest project state and try again.`,
+  lineage: msg`A backup restore started a new lineage, so actions prepared before it are refused. Reload the latest project state and try again.`,
+  authorization: msg`This session is not allowed to do it, or the record does not accept this change in its current state. Nothing was saved.`,
+  validation: msg`A field is missing or has a value the server does not accept. Review the form and try again. Nothing was saved.`,
+  not_found: msg`It may have been removed in another window. Reload the project to see its current state.`,
+  unknown: msg`An unexpected error happened. Reload the project to check its current state before trying again.`,
+};
+
+/** A table of messages as the options of a select, in the table's order. */
+export const optionsFrom = (
+  labels: Readonly<Record<string, Message>>,
+  resolve: MessageResolver,
+): ReadonlyArray<HermesOption> =>
+  Object.entries(labels).map(([value, entry]) => ({ value, text: resolve(entry) }));
+
+/** The message for a stored value, or the value itself when this panel does not know it. */
+export const labelFor = (
+  labels: Readonly<Record<string, Message>>,
+  value: string,
+  resolve: MessageResolver,
+) => (Object.hasOwn(labels, value) ? resolve(labels[value] ?? value) : value);

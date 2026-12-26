@@ -1,0 +1,142 @@
+import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
+import { AuthOrchestrationReadScope, EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
+import {
+  HermesAuthorizationError,
+  HermesConflictError,
+  HermesLineageError,
+  HermesNotFoundError,
+  HermesUnavailableError,
+  HermesValidationError,
+} from "@t3tools/contracts/hermesDomain";
+import { HERMES_WS_METHODS } from "@t3tools/contracts/hermesRpc";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { classifyHermesError, createIdempotencyKey, HERMES_RPC_METHOD_LIST } from "./hermesRpc";
+
+const READS = [
+  "hermes.projects.list",
+  "hermes.projects.get",
+  "hermes.roadmap.get",
+  "hermes.nodes.get",
+  "hermes.events.list",
+  "hermes.snapshots.list",
+  "hermes.backup.verify",
+];
+
+describe("Hermes RPC bindings", () => {
+  it("binds every contract method exactly once: 7 reads and 21 writes", () => {
+    expect(HERMES_RPC_METHOD_LIST.toSorted()).toEqual(Object.values(HERMES_WS_METHODS).toSorted());
+    expect(HERMES_RPC_METHOD_LIST).toHaveLength(28);
+    const writes = HERMES_RPC_METHOD_LIST.filter((tag) => !READS.includes(tag));
+    expect(writes).toHaveLength(21);
+  });
+});
+
+describe("classifyHermesError", () => {
+  it.each([
+    ["Hermes itself", new HermesUnavailableError({ operation: "projects.list" })],
+    [
+      "the connection to the server",
+      new EnvironmentRpcUnavailableError({ environmentId: "local", message: "offline" }),
+    ],
+    ["an environment that is gone", { _tag: "EnvironmentNotRegisteredError" }],
+    ["a lost transport", { _tag: "RpcClientError" }],
+  ])("reports %s as unavailable", (_name, error) => {
+    expect(classifyHermesError(error)).toEqual({ kind: "unavailable" });
+  });
+
+  it("keeps both revisions of a conflict", () => {
+    const error = new HermesConflictError({
+      collection: "projects",
+      id: "p-1",
+      expectedRevision: 4,
+      currentRevision: 7,
+    });
+    expect(classifyHermesError(error)).toEqual({
+      kind: "conflict",
+      collection: "projects",
+      id: "p-1",
+      expectedRevision: 4,
+      currentRevision: 7,
+    });
+  });
+
+  it("keeps both lineages of a restored project", () => {
+    const error = new HermesLineageError({
+      projectId: "p-1",
+      expectedLineageId: "before",
+      currentLineageId: "after",
+    });
+    expect(classifyHermesError(error)).toEqual({
+      kind: "lineage",
+      projectId: "p-1",
+      expectedLineageId: "before",
+      currentLineageId: "after",
+    });
+  });
+
+  it.each([
+    [
+      "authorization",
+      new HermesAuthorizationError({
+        reason: "forbidden_transition",
+        collection: "nodes",
+        action: "update",
+      }),
+    ],
+    [
+      "authorization",
+      new EnvironmentAuthorizationError({
+        message: "missing scope",
+        requiredScope: AuthOrchestrationReadScope,
+      }),
+    ],
+    ["validation", new HermesValidationError({ operation: "nodes.create" })],
+    ["not_found", new HermesNotFoundError({ collection: "nodes", id: "n-1" })],
+  ])("reports a refusal as %s", (kind, error) => {
+    expect(classifyHermesError(error)).toEqual({ kind });
+  });
+
+  it.each([
+    ["an unexpected error", new Error("password=hunter2 at C:/server/secret.ts:12")],
+    ["a bare string", "sk-secret"],
+    ["nothing", undefined],
+    ["an unknown tag", { _tag: "SomethingElse", detail: "internal" }],
+  ])("says nothing about %s beyond its kind", (_name, error) => {
+    expect(classifyHermesError(error)).toEqual({ kind: "unknown" });
+  });
+});
+
+/** Replaces the platform's crypto until the end of the test. */
+const withCrypto = (value: unknown): Disposable => {
+  vi.stubGlobal("crypto", value);
+  return { [Symbol.dispose]: () => void vi.unstubAllGlobals() };
+};
+
+const twoKeys = () => [createIdempotencyKey("node-create"), createIdempotencyKey("node-create")];
+
+describe("createIdempotencyKey", () => {
+  it("starts with the operation and never repeats", () => {
+    const keys = twoKeys();
+    expect(new Set(keys).size).toBe(2);
+    for (const key of keys) expect(key).toMatch(/^node-create-\d+-[0-9a-f-]{36}$/u);
+  });
+
+  // `randomUUID` is missing on a page served over plain HTTP from another machine.
+  it("stays random where the browser withholds randomUUID", () => {
+    const { crypto } = globalThis;
+    using _crypto = withCrypto({
+      getRandomValues: (bytes: Uint8Array<ArrayBuffer>) => crypto.getRandomValues(bytes),
+    });
+    const keys = twoKeys();
+    expect(new Set(keys).size).toBe(2);
+    for (const key of keys) expect(key).toMatch(/^node-create-\d+-[0-9a-f-]{36}$/u);
+  });
+
+  it("still never repeats without any crypto", () => {
+    using _crypto = withCrypto(undefined);
+    const keys = twoKeys();
+    expect(new Set(keys).size).toBe(2);
+    for (const key of keys) expect(key).toMatch(/^node-create-\d+-local$/u);
+  });
+});

@@ -16,6 +16,11 @@
       "cwd": "apps/server",
       "copy": ["apps/server/src/hermes"],
       "tests": ["src/hermes/previewOriginGuard.test.ts"]
+    },
+    "hermes-web": {
+      "cwd": "apps/web",
+      "copy": ["apps/web/src/hermes"],
+      "tests": ["--project", "unit", "src/hermes/hermesRpc.test.ts"]
     }
   },
   "mutations": [
@@ -116,6 +121,27 @@
       "suite": "hermes-core",
       "find": "  const previousMappedReview =\n    old.mappedReview !== undefined\n      ? (old.mappedReview ?? undefined)\n      : mappedReviewFor(old.status, knownMapping);",
       "replace": "  const previousMappedReview = mappedReviewFor(old.status, knownMapping);"
+    },
+    {
+      "id": "t3-ui-decide-bound-to-create",
+      "target": "apps/web/src/hermes/hermesRpc.ts",
+      "suite": "hermes-web",
+      "find": "approvalsDecide: bind(HERMES_WS_METHODS.approvalsDecide),",
+      "replace": "approvalsDecide: bind(HERMES_WS_METHODS.approvalsCreate) as never,"
+    },
+    {
+      "id": "t3-ui-unavailable-reported-as-unknown",
+      "target": "apps/web/src/hermes/hermesRpc.ts",
+      "suite": "hermes-web",
+      "find": "if (isUnavailable(error)) return { kind: \"unavailable\" };",
+      "replace": "if (isUnavailable(error)) return { kind: \"unknown\" };"
+    },
+    {
+      "id": "t3-ui-idempotency-key-repeats",
+      "target": "apps/web/src/hermes/hermesRpc.ts",
+      "suite": "hermes-web",
+      "find": "  issuedKeys += 1;\n",
+      "replace": ""
     }
   ]
 }
