@@ -162,7 +162,7 @@ describe("BY-02 read-only Git observation", () => {
     const sub = makeRepo();
     git(sub, ["update-index", "--split-index"]);
     const sha = git(sub, ["rev-parse", "HEAD"]).stdout.trim();
-    git(root, ["update-index", "--add", "--cacheinfo", `160000,${sha},vendor"]);
+    git(root, ["update-index", "--add", "--cacheinfo", "160000," + sha + ",vendor"]);
     git(root, ["commit", "-m", "gitlink"]);
     if (NodeFS.existsSync(NodePath.join(root, ".gitmodules"))) {
       NodeFS.rmSync(NodePath.join(root, ".gitmodules"));
@@ -178,11 +178,9 @@ describe("BY-02 read-only Git observation", () => {
     const root = makeRepo();
     const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hermes-home-"));
     const trace = NodePath.join(root, ".git", "trace2-event");
-    const gitconfig = [
-      "[trace2]",
-      `eventTarget = ${trace.split(NodePath.sep).join("/")}`,
-      "",
-    ].join("\n");
+    const gitconfig = ["[trace2]", "eventTarget = " + trace.split(NodePath.sep).join("/"), ""].join(
+      "\n",
+    );
     NodeFS.writeFileSync(NodePath.join(home, ".gitconfig"), gitconfig);
     const inherited = {
       ...process.env,

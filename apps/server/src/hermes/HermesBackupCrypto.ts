@@ -2,9 +2,9 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 
-export const HERMES_ENC_MAGIC = "HERMES-ENC1\n";
-export const HERMES_ENC_MAX_BYTES = 512 * 2 ** 20;
-export const HERMES_ENC_MIN_PASSPHRASE = 12;
+const HERMES_ENC_MAGIC = "HERMES-ENC1\n";
+const HERMES_ENC_MAX_BYTES = 512 * 2 ** 20;
+const HERMES_ENC_MIN_PASSPHRASE = 12;
 const KDF = { N: 2 ** 17, r: 8, p: 1 } as const;
 const TAG = 16;
 const MAX_HEADER = 1024;

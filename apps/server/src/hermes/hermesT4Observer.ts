@@ -7,7 +7,6 @@ import type {
   TerminalEvidence,
 } from "@t3tools/hermes-core/types";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 
 import {
   hermesCapabilityAllowed,
@@ -152,17 +151,26 @@ export function makeObserveT4(reader: T4Reader): ObserveT4 {
         const now = reader.now();
         const git: Array<T4Capture["git"][number]> = [];
         const worktrees = [
-          ...new Set(links.flatMap((link) => (link.worktreePath === undefined ? [] : [link.worktreePath]))),
+          ...new Set(
+            links.flatMap((link) => {
+              if (link.worktreePath !== undefined) return [link.worktreePath];
+              return link.targetKind === "worktree" ? [link.externalId] : [];
+            }),
+          ),
         ];
         for (const worktreePath of worktrees) {
-          const link = links.find((item) => item.worktreePath === worktreePath);
+          const link =
+            links.find((item) => item.worktreePath === worktreePath) ??
+            links.find((item) => item.targetKind === "worktree" && item.externalId === worktreePath);
           if (link === undefined) continue;
           let observed: HermesGitObservation | undefined;
-          const attempt = yield* Effect.tryPromise({
-            try: () => observeHermesGit(worktreePath, reader.gitRun),
-            catch: (cause) => cause,
-          }).pipe(Effect.option);
-          if (Option.isSome(attempt)) observed = attempt.value;
+          const attempt = yield* Effect.promise(() =>
+            observeHermesGit(worktreePath, reader.gitRun).then(
+              (value) => value,
+              () => undefined,
+            ),
+          );
+          if (attempt !== undefined) observed = attempt;
           git.push({
             node: link.node,
             environment: link.environment,
@@ -174,7 +182,9 @@ export function makeObserveT4(reader: T4Reader): ObserveT4 {
             verification: observed === undefined ? "declared" : "verified",
           });
         }
-        const listed = yield* reader.terminals;
+        const listed = yield* reader.terminals.pipe(
+          Effect.catchAllCause(() => Effect.succeed([])),
+        );
         const terminals = listed.map((summary) => {
           const projected = projectTerminalSummary(summary);
           return {
@@ -194,7 +204,9 @@ export function makeObserveT4(reader: T4Reader): ObserveT4 {
         const capabilities: Array<T4Capture["capabilities"][number]> = [];
         const ceiling = hermesRuntimeCeiling(reader.managedCeiling);
         for (const link of links.filter((item) => item.targetKind === "thread")) {
-          const facts = yield* reader.thread(link.externalId);
+          const facts = yield* reader.thread(link.externalId).pipe(
+            Effect.catchAllCause(() => Effect.succeed(null)),
+          );
           const mode = facts?.runtimeMode;
           policies.push({
             threadId: link.externalId,

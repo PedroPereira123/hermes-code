@@ -66,7 +66,7 @@ describe("T4-A11 governance negatives", () => {
           consentSha256: preview.value.presentedSha256,
         }),
       );
-      expect(refused.tag).toBe("error");
+      expect(refused.tag).toBe("HermesUnavailableError");
       expect(sensitiveOperationAllowed([{ capability: "thread_dispatch", status: "unknown" }], "thread_dispatch")).toBe(
         false,
       );
