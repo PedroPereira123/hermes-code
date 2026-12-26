@@ -241,6 +241,20 @@
       "suite": "hermes-context",
       "find": "    identifiers.flatMap((id) => findResidualSecrets(id)),\n",
       "replace": "    [],\n"
+    },
+    {
+      "id": "t3-b03-decision-approval-unmasked",
+      "target": "packages/hermes-core/src/briefing.ts",
+      "suite": "hermes-briefing",
+      "find": "allowed.has(\"requirements\") && (!decisionLinked || allowed.has(\"decisions\"))",
+      "replace": "allowed.has(\"requirements\")"
+    },
+    {
+      "id": "t3-b07-leak-node-title-in-overview",
+      "target": "packages/hermes-core/src/briefing.ts",
+      "suite": "hermes-briefing",
+      "find": "neutralNodeTitles: !allowed.has(\"progress\"),",
+      "replace": "neutralNodeTitles: false,"
     }
   ]
 }

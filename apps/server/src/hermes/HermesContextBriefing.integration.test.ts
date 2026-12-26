@@ -910,6 +910,76 @@ describe("what a send refuses", () => {
     }),
   );
 
+  it.effect("B-03 hides decision-linked approval titles before and after restore", () =>
+    Effect.gen(function* () {
+      const { service, client, nodeId } = yield* seeded();
+      const backup = yield* client.write("backupCreate");
+      expect(backup.tag).toBe("ok");
+      const backupId = String(backup.value.backupId);
+      yield* client.refresh();
+      const decision = yield* client.write("decisionsCreate", {
+        data: { node: nodeId, title: "TEST_DECISION", why: "Motivo" },
+      });
+      expect(decision.tag).toBe("ok");
+      const decisionId = String(decision.value.record.id);
+      for (const gate of [true, false]) {
+        const approval = yield* client.write("approvalsCreate", {
+          data: {
+            node: nodeId,
+            kind: "Decisão",
+            title: "TEST_DECISION",
+            justification: "Motivo",
+            decision: decisionId,
+            gate,
+          },
+        });
+        expect(approval.tag).toBe("ok");
+      }
+      const selection = {
+        profile: "full",
+        scope: { type: "project" },
+        allowedCategories: ["history", "progress", "requirements"],
+        maxChars: 60_000,
+      };
+      const beforeRestore = yield* consented(client, THREAD, selection);
+      expect(beforeRestore.preview.presentedMarkdown).not.toContain("TEST_DECISION");
+      const beforeRecorder = recorder();
+      expect((yield* sendWith(service, beforeRestore.input, beforeRecorder.dispatch)).tag).toBe(
+        "ok",
+      );
+      expect(beforeRecorder.received[0]?.text).not.toContain("TEST_DECISION");
+
+      yield* client.refresh();
+      const restored = yield* client.write("backupRestore", { backupId });
+      expect(restored.tag).toBe("ok");
+
+      const afterRestore = yield* consented(client, THREAD, selection);
+      expect(afterRestore.preview.presentedMarkdown).not.toContain("TEST_DECISION");
+      const afterRecorder = recorder();
+      expect((yield* sendWith(service, afterRestore.input, afterRecorder.dispatch)).tag).toBe("ok");
+      expect(afterRecorder.received[0]?.text).not.toContain("TEST_DECISION");
+    }),
+  );
+
+  it.effect("B-07 hides node titles in overview when progress is denied", () =>
+    Effect.gen(function* () {
+      const { service, client, nodeId } = yield* seeded();
+      const selection = {
+        profile: "full",
+        scope: { type: "node", ids: [nodeId] },
+        allowedCategories: ["overview"],
+        maxChars: 60_000,
+      };
+      const { preview, input } = yield* consented(client, THREAD, selection);
+      expect(preview.omittedCategories).toContain("progress");
+      expect(preview.presentedMarkdown).toContain("Escopo do pacote: Etapa selecionada");
+      expect(preview.presentedMarkdown).not.toContain("Etapa única");
+      const { received, dispatch } = recorder();
+      expect((yield* sendWith(service, input, dispatch)).tag).toBe("ok");
+      expect(received[0]?.text).not.toContain("Etapa única");
+    }),
+  );
+
   it.effect("records the manifest, the event, and the retry answer together or not at all", () =>
     Effect.gen(function* () {
       const { service, database, client } = yield* seeded();

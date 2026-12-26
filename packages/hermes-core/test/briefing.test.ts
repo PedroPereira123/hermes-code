@@ -599,6 +599,175 @@ describe("secret patterns", () => {
   });
 });
 
+describe("exhaustive category isolation (B-03, B-07)", () => {
+  it("never leaks denied canaries across 4 profiles x 128 subsets in 3 scenarios", () => {
+    const makeFixture = (postRestore: boolean) => {
+      const s = seed();
+      const proj = project(s);
+      const p = proj.id;
+      proj.name = "CANARY_PROJECT_NAME";
+      proj.description = "CANARY_PROJECT_DESC";
+      const linked = must(
+        s.approvals.find((item) => item.p === p && item.decision),
+        "decision approval",
+      );
+      const node = must(
+        s.nodes.find((item) => item.id === linked.node),
+        "node",
+      );
+      const otherNode = must(
+        s.nodes.find((item) => item.p === p && item.id !== node.id),
+        "other node",
+      );
+      const { decision: _omitDecision, ...deliveryBase } = linked;
+      const delivery = {
+        ...deliveryBase,
+        id: "ap-delivery-canary",
+        node: otherNode.id,
+        kind: "Aprovação de entrega",
+        title: "CANARY_DELIVERY_APPROVAL_TITLE",
+        gate: true,
+        status: "Aguardando aprovação" as const,
+      };
+      s.approvals.push(delivery);
+      const decision = must(
+        s.decisions.find((item) => item.id === linked.decision),
+        "decision",
+      );
+      const evidence = must(
+        s.evidence.find((item) => item.p === p),
+        "evidence",
+      );
+      const doc = must(
+        s.docs.find((item) => item.p === p && item.category === "Requisitos"),
+        "doc",
+      );
+      node.title = "CANARY_NODE_TITLE";
+      node.blocked = { reason: "CANARY_BLOCK_REASON" };
+      node.criteria = [{ id: "crit-canary", text: "CANARY_CRITERION_TEXT", met: false }];
+      decision.title = "CANARY_DECISION_TITLE";
+      linked.title = "CANARY_LINKED_APPROVAL_TITLE";
+      linked.gate = true;
+      evidence.title = "CANARY_EVIDENCE_TITLE";
+      doc.content = `# ${doc.title}\n\nCANARY_DOC_TEXT`;
+      s.links = [
+        {
+          id: "lnk-canary",
+          p,
+          node: node.id,
+          url: "https://example.invalid/CANARY_LINK_URL",
+        },
+      ];
+      const baseEvent = must(
+        s.events.find((event) => event.p === p),
+        "event",
+      );
+      s.events = [
+        {
+          ...baseEvent,
+          id: "ev-linked-create",
+          entity: linked.id,
+          node: node.id,
+          title: "Solicitação criada · CANARY_LINKED_APPROVAL_TITLE",
+          date: "2026-12-26T00:00:01.000Z",
+        },
+        {
+          ...baseEvent,
+          id: "ev-linked-done",
+          entity: linked.id,
+          node: node.id,
+          title: "Aprovada · CANARY_LINKED_APPROVAL_TITLE",
+          date: "2026-12-26T00:00:02.000Z",
+        },
+        {
+          ...baseEvent,
+          id: "ev-decision",
+          entity: decision.id,
+          node: node.id,
+          title: "Decisão proposta · CANARY_DECISION_TITLE",
+          date: "2026-12-26T00:00:03.000Z",
+        },
+        {
+          ...baseEvent,
+          id: "ev-history-snap",
+          entity: "snap-canary",
+          title: "Snapshot criado · CANARY_HISTORY_SNAPSHOT_LABEL",
+          date: "2026-12-26T00:00:04.000Z",
+        },
+      ];
+      if (postRestore) {
+        s.approvals = s.approvals.filter((item) => item.id !== linked.id);
+        s.decisions = s.decisions.filter((item) => item.id !== decision.id);
+      }
+      return { state: s, nodeId: node.id };
+    };
+
+    const rules: ReadonlyArray<readonly [string, ReadonlyArray<BriefingCategory>]> = [
+      ["CANARY_PROJECT_NAME", ["overview"]],
+      ["CANARY_PROJECT_DESC", ["overview"]],
+      ["CANARY_NODE_TITLE", ["progress"]],
+      ["CANARY_BLOCK_REASON", ["progress"]],
+      ["CANARY_CRITERION_TEXT", ["requirements"]],
+      ["CANARY_DELIVERY_APPROVAL_TITLE", ["requirements"]],
+      ["CANARY_DECISION_TITLE", ["decisions"]],
+      ["CANARY_LINKED_APPROVAL_TITLE", ["requirements", "decisions"]],
+      ["CANARY_EVIDENCE_TITLE", ["evidence"]],
+      ["CANARY_DOC_TEXT", ["requirements"]],
+      ["CANARY_LINK_URL", ["content"]],
+      ["CANARY_HISTORY_SNAPSHOT_LABEL", ["history"]],
+    ];
+
+    const projectFixture = makeFixture(false);
+    const restoreFixture = makeFixture(true);
+    const scenarios = [
+      { name: "project", fixture: projectFixture, scope: { type: "project" as const } },
+      {
+        name: "node",
+        fixture: projectFixture,
+        scope: { type: "node" as const, ids: [projectFixture.nodeId] },
+      },
+      {
+        name: "post-restore-node",
+        fixture: restoreFixture,
+        scope: { type: "node" as const, ids: [restoreFixture.nodeId] },
+      },
+    ];
+
+    let checked = 0;
+    for (const scenario of scenarios) {
+      for (const profile of PROFILE_KEYS) {
+        for (let mask = 0; mask < 1 << ALL.length; mask += 1) {
+          const allowedCategories = ALL.filter((_, index) => (mask & (1 << index)) !== 0);
+          const built = compile(scenario.fixture.state, {
+            profile,
+            scope: scenario.scope,
+            allowedCategories,
+            maxChars: BRIEFING_MAX_CHARS,
+          });
+          for (const [canary, required] of rules) {
+            if (!required.every((cat) => allowedCategories.includes(cat))) {
+              NodeAssert.ok(
+                !built.presentedMarkdown.includes(canary),
+                `${scenario.name}/${profile}/${allowedCategories.join(",")}: leaked ${canary}`,
+              );
+            }
+          }
+          checked += 1;
+        }
+      }
+    }
+    NodeAssert.equal(checked, 3 * 4 * 128);
+
+    const overviewOnly = compile(projectFixture.state, {
+      profile: "full",
+      scope: { type: "node", ids: [projectFixture.nodeId] },
+      allowedCategories: ["overview"],
+    });
+    NodeAssert.match(overviewOnly.presentedMarkdown, /Escopo do pacote: Etapa selecionada/);
+    NodeAssert.doesNotMatch(overviewOnly.presentedMarkdown, /CANARY_NODE_TITLE/);
+  });
+});
+
 describe("briefing boundary", () => {
   it("imports only this package and has no ambient effect", () => {
     const source = NodeFS.readFileSync(new URL("../src/briefing.ts", import.meta.url), "utf8");

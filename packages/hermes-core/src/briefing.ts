@@ -115,6 +115,9 @@ const EVENT_TITLES: ReadonlyArray<readonly [RegExp, ReadonlyArray<BriefingCatego
   [/^(?:Issue|Documento|Link|Vínculo|Sync|Sincronização)\b/, ["content"]],
 ];
 
+const APPROVAL_EVENT =
+  /^(?:Aprovação|Solicitação)\b|^(?:Aprovada|Rejeitada|Revisão solicitada|Aguardando(?: aprovação)?) · /;
+
 /** Finds the categories of an event. One that names none it knows cannot be cleared. */
 function eventCategories(
   state: HermesState,
@@ -130,16 +133,28 @@ function eventCategories(
   // A request about a decision repeats its title.
   add(
     "decisions",
-    state.approvals.filter((approval) => approval.decision),
+    state.approvals.filter((approval) => approval.decision || /^Decis/i.test(approval.kind)),
   );
   add("decisions", state.decisions);
   add("evidence", state.evidence);
   add("content", state.docs);
-  return ({ title, entity, node }) =>
-    new Set([
-      ...(EVENT_TITLES.find(([opening]) => opening.test(title))?.[1] ?? []),
+  const approvalById = new Map(state.approvals.map((approval) => [approval.id, approval]));
+  return ({ title, entity, node }) => {
+    const matched = EVENT_TITLES.find(([opening]) => opening.test(title))?.[1] ?? [];
+    const categories = new Set<BriefingCategory>([
+      ...matched,
       ...[entity, node].flatMap((id) => (id ? [...(origins.get(id) ?? [])] : [])),
     ]);
+    const pureHistory = matched.length === 1 && matched[0] === "history";
+    if (node && !pureHistory) categories.add("progress");
+    if (APPROVAL_EVENT.test(title)) {
+      const approval = entity ? approvalById.get(entity) : undefined;
+      if (approval === undefined || Boolean(approval.decision) || /^Decis/i.test(approval.kind)) {
+        categories.add("decisions");
+      }
+    }
+    return categories;
+  };
 }
 
 /** Takes out of the state what would carry a denied category into a section of an allowed one. */
@@ -149,10 +164,13 @@ function isolate(
   allowed: ReadonlySet<BriefingCategory>,
 ): { readonly state: HermesState; readonly hidden: number } {
   if (CATEGORY_KEYS.every((key) => allowed.has(key))) return { state, hidden: 0 };
-  // The next actions name the request that they wait for.
-  const approvals = allowed.has("requirements")
-    ? state.approvals
-    : state.approvals.map((approval) => ({ ...approval, title: NOT_ALLOWED }));
+  // The next actions name the request that they wait for, which can repeat a decision title.
+  const approvals = state.approvals.map((approval) => {
+    const decisionLinked = Boolean(approval.decision) || /^Decis/i.test(approval.kind);
+    const canShowTitle =
+      allowed.has("requirements") && (!decisionLinked || allowed.has("decisions"));
+    return canShowTitle ? approval : { ...approval, title: NOT_ALLOWED };
+  });
   if (!allowed.has("history")) return { state: { ...state, approvals }, hidden: 0 };
   const categoriesOf = eventCategories(state);
   const events = state.events.filter((event) => {
@@ -233,6 +251,7 @@ export function compileGovernedBriefing(
     // Otherwise the documentation section would pick up the documents of a denied section.
     canAccess: (doc) => allowed.has(sectionOfDocument(doc)),
     neutralHeading: !allowed.has("overview"),
+    neutralNodeTitles: !allowed.has("progress"),
   });
   const constructed = built.heading + noticeBlock + built.sections;
 

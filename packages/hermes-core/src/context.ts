@@ -144,6 +144,8 @@ export interface CompileOptions {
   canAccess?: (doc: HermesDocument) => boolean;
   /** Keeps the name of the project out of the heading and of every section but the overview. */
   neutralHeading?: boolean;
+  /** Keeps node titles out of `overview` and cross-section labels when progress is denied. */
+  neutralNodeTitles?: boolean;
 }
 
 export interface OmittedItem {
@@ -374,6 +376,7 @@ export function constructContext(s: HermesState, options: CompileOptions): Const
     maxChars = DEFAULT_MAX_CHARS,
     canAccess = () => true,
     neutralHeading = false,
+    neutralNodeTitles = false,
   } = options;
   if (!PROFILES[profile]) throw new Error("Perfil desconhecido");
   const project = s.projects.find((x) => x.id === p);
@@ -394,7 +397,11 @@ export function constructContext(s: HermesState, options: CompileOptions): Const
   const index = childIndex(s.nodes);
   const byId = nodeIndex(s.nodes);
   const projectName = neutralHeading ? "Projeto" : project.name;
-  const title = (id: string) => byId.get(id)?.title || (id === p ? projectName : id);
+  const title = (id: string) => {
+    if (id === p) return projectName;
+    if (neutralNodeTitles) return "Etapa";
+    return byId.get(id)?.title || id;
+  };
   const warnings: Array<string> = [];
   const omitted: Array<OmittedItem> = [];
 
@@ -500,10 +507,15 @@ export function constructContext(s: HermesState, options: CompileOptions): Const
   };
 
   const structured: Record<StructuredSection, () => Array<string>> = {
-    overview: () => [
-      `${project.name} - ${project.description}`,
-      `Escopo do pacote: ${roots.map(title).join(", ")}`,
-    ],
+    overview: () => {
+      const scopeLabel =
+        neutralNodeTitles && !whole
+          ? roots.length === 1
+            ? "Etapa selecionada"
+            : `${roots.length} etapas selecionadas`
+          : roots.map(title).join(", ");
+      return [`${project.name} - ${project.description}`, `Escopo do pacote: ${scopeLabel}`];
+    },
     hierarchy: () =>
       roots.flatMap((root) => {
         const chain = ancestors(s, root).map((node) => node.title);
