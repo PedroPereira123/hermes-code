@@ -471,6 +471,10 @@ jobs:
           }
           suite hermes-persistence apps/server src/hermes/HermesPersistence.test.ts
           suite hermes-service apps/server src/hermes/HermesService.test.ts
+          suite hermes-git-observer apps/server src/hermes/hermesGitObserver.test.ts
+          suite hermes-governance apps/server src/hermes/hermesGovernance.test.ts
+          suite hermes-terminal-observer apps/server src/hermes/hermesTerminalObserver.test.ts
+          suite hermes-by05 apps/server src/hermes/hermesBy05.test.ts
           suite hermes-context-briefing apps/server src/hermes/HermesContextBriefing.integration.test.ts
           suite hermes-continuity apps/server src/hermes/HermesContinuity.integration.test.ts
           HERMES_LOAD_METRICS_PATH="$root/t4-summary/hermes-load-metrics.json" \
