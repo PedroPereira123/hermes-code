@@ -122,6 +122,15 @@ const isVisible = (item: SnapshotItem): item is VisibleItem =>
 const isImported = (node: HermesNode): node is ImportedNode => !!node.external;
 
 export const BODY_LIMIT = 20000;
+/** Never cuts a valid UTF-16 surrogate pair in half, so stored text stays RFC 8785 canonical. */
+function truncateBody(body: string, limit: number): string {
+  if (body.length <= limit) return body;
+  const last = body.charCodeAt(limit - 1);
+  const next = body.charCodeAt(limit);
+  const end =
+    last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff ? limit - 1 : limit;
+  return body.slice(0, end);
+}
 export const DEFAULT_MAPPING: FieldMapping = {
   statusField: "Status",
   statuses: {
@@ -650,7 +659,7 @@ function importItem(context: ImportContext, item: VisibleItem): ItemOutcome {
   node.kind = KINDS[item.type] ?? "issue";
   node.preliminary = node.kind === "draft";
   const body = item.body ?? "";
-  node.description = body.slice(0, BODY_LIMIT);
+  node.description = truncateBody(body, BODY_LIMIT);
   node.descriptionTruncated = body.length > BODY_LIMIT;
 
   const status = statusOf(item, mapping);
@@ -666,8 +675,12 @@ function importItem(context: ImportContext, item: VisibleItem): ItemOutcome {
     : mapState(item, mapping);
   const executionChanged = fresh || old.mappedExecution !== state.execution;
   // Two statuses can mean the same execution, and only one of them asks for a review.
+  const previousMappedReview =
+    old.mappedReview !== undefined
+      ? (old.mappedReview ?? undefined)
+      : mappedReviewFor(old.status, knownMapping);
   const reviewMappingChanged =
-    !keepState && !!state.review && mappedReviewFor(old.status, knownMapping) !== state.review;
+    !keepState && !!state.review && previousMappedReview !== state.review;
   const statusChanged =
     executionChanged || (!keepState && old.status !== status) || reviewMappingChanged;
   const requestedReview = (statusChanged && state.review) || null;
@@ -705,6 +718,9 @@ function importItem(context: ImportContext, item: VisibleItem): ItemOutcome {
     stateReason: item.stateReason || null,
     status: keepState ? old.status : status,
     mappedExecution: state.execution,
+    mappedReview: keepState
+      ? (old.mappedReview ?? previousMappedReview ?? null)
+      : (state.review ?? null),
     ownedFields,
     fingerprint: print,
     subIssuesTotal: item.subIssuesTotal || 0,

@@ -12,6 +12,7 @@ import {
   importCiResults,
   isSubmittedEvidence,
   updateNode,
+  verifyEvidence,
   type NodePatch,
 } from "../src/ops.ts";
 import { progressOf } from "../src/progress.ts";
@@ -1114,6 +1115,24 @@ describe("NB-A01: GitHub asks for a review when the status changes to it", () =>
     read(mapping);
     NodeAssert.equal(node(2).review, "not_requested");
   });
+
+  it("RC-NB01: keeps the review remap across a truncated read", () => {
+    const { item, node, read } = imported("Done");
+    const mapping = { statuses: { ...DEFAULT_MAPPING.statuses, done: "in_review" } };
+    NodeAssert.deepEqual([node(2).execution, node(2).review], ["executed", "not_requested"]);
+    const savedFields = item(2).fields;
+    item(2).fields = [];
+    item(2).truncated = ["fieldValues"];
+    read(mapping);
+    NodeAssert.deepEqual([node(2).execution, node(2).review], ["executed", "not_requested"]);
+    item(2).fields = savedFields;
+    delete item(2).truncated;
+    read(mapping);
+    NodeAssert.deepEqual([node(2).execution, node(2).review], ["executed", "awaiting"]);
+    item(2).title = "Outro contrato";
+    read(mapping);
+    NodeAssert.equal(node(2).review, "not_requested");
+  });
 });
 
 /** 10 › 1 › 2, all accepted, each with another request still open. */
@@ -1195,6 +1214,27 @@ describe("R-B02: only the text that is stored counts, up to its limit", () => {
     NodeAssert.equal(leaf.description, stored);
     NodeAssert.deepEqual(outcome(), ALL_KEPT);
   });
+
+  it.each([BODY_LIMIT - 2, BODY_LIMIT - 1, BODY_LIMIT])(
+    "RC-B01: never cuts a surrogate pair at prefix %i",
+    (prefix) => {
+      const digest = createNodeSha256Digest();
+      const body = `${"a".repeat(prefix)}\u{1f44d}`;
+      const { item, leaf, node, read } = acceptedBranch("Contrato", body);
+      item(2).body = body;
+      read();
+      const description = leaf.description ?? "";
+      NodeAssert.equal(description.isWellFormed(), true);
+      NodeAssert.equal(leaf.descriptionTruncated, body.length > BODY_LIMIT);
+      const leafHash = deliveryContentHash({ title: leaf.title, description }, digest);
+      const parentHash = deliveryContentHash(
+        { title: node(1).title, children: [{ id: leaf.id, deliveryContentHash: leafHash }] },
+        digest,
+      );
+      NodeAssert.match(leafHash, /^[0-9a-f]{64}$/);
+      NodeAssert.match(parentHash, /^[0-9a-f]{64}$/);
+    },
+  );
 });
 
 describe("R-NB02: the first read after an import from the Atlas", () => {
@@ -1266,6 +1306,34 @@ describe("R-B03: evidence that was imported is never part of what was submitted"
 
   it.each(records)("reads %s", (_name, extra, submitted) => {
     NodeAssert.equal(isSubmittedEvidence(evidence(extra)), submitted);
+  });
+
+  it("RC-B02: keeps legacy imported evidence incidental after verification", () => {
+    const s = seed();
+    const deps = createTestDeps();
+    const legacy = addEvidence(
+      s,
+      { p: "atlas", node: "atlas-15", type: "Commit", title: "Legado", author: "Equipe" },
+      deps,
+    );
+    legacy.origin = "Importação";
+    legacy.verification = "imported";
+    delete legacy.submitted;
+    verifyEvidence(s, legacy.id, deps);
+    NodeAssert.deepEqual(
+      [legacy.verification, legacy.submitted, isSubmittedEvidence(legacy)],
+      ["verified", false, false],
+    );
+
+    const local = addEvidence(
+      s,
+      { p: "atlas", node: "atlas-15", type: "Commit", title: "Local", author: "Equipe" },
+      deps,
+    );
+    delete local.submitted;
+    verifyEvidence(s, local.id, deps);
+    NodeAssert.equal(local.submitted, undefined);
+    NodeAssert.equal(isSubmittedEvidence(local), true);
   });
 });
 

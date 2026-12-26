@@ -181,7 +181,7 @@ export const HERMES_PERMISSIONS: Readonly<Record<HermesCollection, CollectionPol
       ...eachOf("server", "acceptanceHistory", "at", "reason", "review", "approval", "execution"),
       ...within("server", "external", "connectionId", "createdAt", "fingerprint"),
       ...within("server", "external", "githubProjectId", "issueId", "issueNumber"),
-      ...within("server", "external", "mappedExecution", "milestoneId", "nodeId"),
+      ...within("server", "external", "mappedExecution", "mappedReview", "milestoneId", "nodeId"),
       ...within("server", "external", "parentIssueId", "projectId", "projectItemId"),
       ...within("server", "external", "repository", "repositoryId", "state", "stateReason"),
       ...within("server", "external", "status", "subIssuesTotal", "type", "updatedAt", "url"),

@@ -371,6 +371,9 @@ export function verifyEvidence(
   const evidence = s.evidence.find((e) => e.id === id);
   if (!evidence) throw new Error("Evidência inexistente");
   const before = evidence.verification;
+  if (evidence.submitted === undefined && !isSubmittedEvidence(evidence)) {
+    evidence.submitted = false;
+  }
   evidence.verification = "verified";
   evidence.verifiedBy = verifier;
   evidence.verifiedAt = deps.clock.nowIso();

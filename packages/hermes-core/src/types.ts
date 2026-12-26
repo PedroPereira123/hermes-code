@@ -71,6 +71,7 @@ export interface NodeExternal {
   issueId?: Maybe<number | string>;
   issueNumber?: Maybe<number>;
   mappedExecution?: Execution | undefined;
+  mappedReview?: Review | null | undefined;
   milestoneId?: Maybe<string>;
   nodeId?: string | undefined;
   ownedFields?: Array<string> | undefined;

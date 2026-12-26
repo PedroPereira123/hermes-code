@@ -72,7 +72,8 @@ export const SCHEMA: Readonly<Record<Collection, Fields>> = {
     acceptanceHistory: arr(obj(values("at", "reason", "review", "approval", "execution"))),
     external: obj({
       ...values("connectionId", "createdAt", "fingerprint", "githubProjectId", "issueId"),
-      ...values("issueNumber", "mappedExecution", "milestoneId", "nodeId", "parentIssueId"),
+      ...values("issueNumber", "mappedExecution", "mappedReview", "milestoneId", "nodeId"),
+      ...values("parentIssueId"),
       ...values("projectId", "projectItemId", "repository", "repositoryId", "state"),
       ...values("stateReason", "status", "subIssuesTotal", "type", "updatedAt", "url"),
       ownedFields: scalars,

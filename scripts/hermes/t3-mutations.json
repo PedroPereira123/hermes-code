@@ -95,6 +95,27 @@
       "suite": "hermes-core",
       "find": "(!keepState && old.status !== status) || reviewMappingChanged;",
       "replace": "(!keepState && old.status !== status);"
+    },
+    {
+      "id": "t3-rcb01-raw-body-slice",
+      "target": "packages/hermes-core/src/sync.ts",
+      "suite": "hermes-core",
+      "find": "node.description = truncateBody(body, BODY_LIMIT);",
+      "replace": "node.description = body.slice(0, BODY_LIMIT);"
+    },
+    {
+      "id": "t3-rcb02-verify-drops-imported-flag",
+      "target": "packages/hermes-core/src/ops.ts",
+      "suite": "hermes-core",
+      "find": "  if (evidence.submitted === undefined && !isSubmittedEvidence(evidence)) {\n    evidence.submitted = false;\n  }\n",
+      "replace": ""
+    },
+    {
+      "id": "t3-rcnb01-ignore-stored-mapped-review",
+      "target": "packages/hermes-core/src/sync.ts",
+      "suite": "hermes-core",
+      "find": "  const previousMappedReview =\n    old.mappedReview !== undefined\n      ? (old.mappedReview ?? undefined)\n      : mappedReviewFor(old.status, knownMapping);",
+      "replace": "  const previousMappedReview = mappedReviewFor(old.status, knownMapping);"
     }
   ]
 }

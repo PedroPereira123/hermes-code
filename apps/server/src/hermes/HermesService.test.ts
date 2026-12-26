@@ -1718,6 +1718,18 @@ describe("delivery approvals", () => {
         expect(deliveries()).toEqual(before);
         expect(accepted()).toEqual(["approved", "approved"]);
       }
+
+      // RC-B02: verifying a legacy imported record must keep submitted: false so deletion and hash stay unchanged.
+      const legacy = yield* prove({ submitted: false });
+      asOldImport(database, legacy, { origin: "Importação", verification: "imported" });
+      expect((yield* client.write("evidenceVerify", { id: legacy })).tag).toBe("ok");
+      const afterVerify = yield* request(leaf);
+      expect(approval(afterVerify.id)?.evidenceIds).toEqual([local]);
+      expect(deliveries()).toEqual(before);
+      expect(accepted()).toEqual(["approved", "approved"]);
+      expect((yield* client.write("evidenceDelete", { id: legacy })).tag).toBe("ok");
+      expect(deliveries()).toEqual(before);
+      expect(accepted()).toEqual(["approved", "approved"]);
       expect((yield* decide(open.id)).tag).toBe("ok");
 
       expect((yield* client.write("evidenceDelete", { id: local })).tag).toBe("ok");
