@@ -21,6 +21,21 @@
       "cwd": "apps/web",
       "copy": ["apps/web/src/hermes"],
       "tests": ["--project", "unit", "src/hermes/hermesRpc.test.ts"]
+    },
+    "hermes-briefing": {
+      "cwd": "packages/hermes-core",
+      "copy": ["packages/hermes-core"],
+      "tests": ["test/briefing.test.ts"]
+    },
+    "hermes-context": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes"],
+      "tests": ["src/hermes/HermesContextBriefing.integration.test.ts"]
+    },
+    "hermes-contracts": {
+      "cwd": "packages/contracts",
+      "copy": ["packages/contracts"],
+      "tests": ["src/hermesRpc.test.ts"]
     }
   },
   "mutations": [
@@ -149,6 +164,48 @@
       "suite": "hermes-web",
       "find": "value >= 100 - 1e-12 ? 100",
       "replace": "value >= 100 - 1e-6 ? 100"
+    },
+    {
+      "id": "t3-context-skip-consent",
+      "target": "packages/contracts/src/hermesRpc.ts",
+      "suite": "hermes-contracts",
+      "find": "consent: Schema.Literal(true),",
+      "replace": "consent: Schema.optionalKey(Schema.Boolean),"
+    },
+    {
+      "id": "t3-context-skip-consent-digest",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "hermes-context",
+      "find": "if (briefing.presentedSha256 !== input.consentSha256) {",
+      "replace": "if (false) {"
+    },
+    {
+      "id": "t3-context-ignore-residual-secret",
+      "target": "packages/hermes-core/src/briefing.ts",
+      "suite": "hermes-briefing",
+      "find": "if (residual.length > 0) {",
+      "replace": "if (false) {"
+    },
+    {
+      "id": "t3-context-allow-oversized-briefing",
+      "target": "packages/hermes-core/src/briefing.ts",
+      "suite": "hermes-briefing",
+      "find": "if (!Number.isInteger(maxChars) || maxChars <= 0 || maxChars > BRIEFING_MAX_CHARS) {",
+      "replace": "if (!Number.isInteger(maxChars) || maxChars <= 0) {"
+    },
+    {
+      "id": "t3-context-drop-residual-risk-notice",
+      "target": "packages/hermes-core/src/briefing.ts",
+      "suite": "hermes-briefing",
+      "find": "    RESIDUAL_CHANNEL_RISK_NOTICE,\n",
+      "replace": ""
+    },
+    {
+      "id": "t3-context-claim-receipt",
+      "target": "packages/contracts/src/hermesDomain.ts",
+      "suite": "hermes-contracts",
+      "find": "receivedStatus: Schema.Literal(\"unverified\"),",
+      "replace": "receivedStatus: Schema.Literals([\"unverified\", \"received\"]),"
     }
   ]
 }

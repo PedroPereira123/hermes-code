@@ -1,6 +1,9 @@
 import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import {
   HermesApprovalRequest,
+  HermesBriefingCategory,
+  HermesBriefingManifest,
+  HermesBriefingProfile,
   HermesDecision,
   HermesDependency,
   HermesEvent,
@@ -10,6 +13,8 @@ import {
   HermesProject,
   HermesSnapshot,
 } from "@t3tools/contracts/hermesDomain";
+import { BRIEFING_CATEGORIES } from "@t3tools/hermes-core/briefing";
+import { PROFILES } from "@t3tools/hermes-core/context";
 import { declaredPaths, SCHEMA, stateFields } from "@t3tools/hermes-core/schema";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -30,6 +35,8 @@ const HUMAN = [
   "evidence",
   "snapshots",
 ];
+/** The server writes these, and a session may only read them. */
+const READ_ONLY = ["events", "briefingManifests"];
 const DENIED = [
   "agentRuns",
   "syncRuns",
@@ -68,11 +75,11 @@ const refused = (reason: string, path?: string) =>
     : { allowed: false, reason, path };
 
 describe("HERMES_PERMISSIONS covers the whole Hermes schema", () => {
-  it("classifies 18 collections: 8 human, 1 read-only, 9 denied", () => {
+  it("classifies 19 collections: 8 human, 2 read-only, 9 denied", () => {
     expect(Object.keys(HERMES_PERMISSIONS).sort()).toEqual(Object.keys(SCHEMA).sort());
-    expect(collections).toHaveLength(18);
+    expect(collections).toHaveLength(19);
     expect(withAccess("human").sort()).toEqual([...HUMAN].sort());
-    expect(withAccess("read_only")).toEqual(["events"]);
+    expect(withAccess("read_only")).toEqual(READ_ONLY);
     expect(withAccess("denied").sort()).toEqual([...DENIED].sort());
   });
 
@@ -122,8 +129,14 @@ describe("HERMES_PERMISSIONS covers the whole Hermes schema", () => {
     ["evidence", HermesEvidence],
     ["snapshots", HermesSnapshot],
     ["events", HermesEvent],
+    ["briefingManifests", HermesBriefingManifest],
   ] as const)("publishes the fields of %s as the schema declares them", (collection, contract) => {
     expect(Object.keys(contract.fields).sort()).toEqual(Object.keys(SCHEMA[collection]).sort());
+  });
+
+  it("publishes the profiles and the categories of a briefing as the domain declares them", () => {
+    expect([...HermesBriefingProfile.literals]).toEqual(Object.keys(PROFILES));
+    expect([...HermesBriefingCategory.literals]).toEqual(Object.keys(BRIEFING_CATEGORIES));
   });
 });
 
@@ -135,9 +148,22 @@ describe("authorizeHermesOperation", () => {
     );
   });
 
-  it.each(["create", "update", "delete"])("refuses to %s events, which may be read", (action) => {
-    expect(authorize({ collection: "events", action })).toEqual(refused("read_only_collection"));
-    expect(authorize({ collection: "events", action: "read" }).allowed).toBe(true);
+  it.each(
+    READ_ONLY.flatMap((collection) =>
+      ["create", "update", "delete"].map((action) => [collection, action] as const),
+    ),
+  )("may read %s, and refuses to %s it", (collection, action) => {
+    expect(authorize({ collection, action })).toEqual(refused("read_only_collection"));
+    expect(authorize({ collection, action: "read" }).allowed).toBe(true);
+  });
+
+  it("refuses every field in the act that sends a briefing", () => {
+    const current = { id: "p1" };
+    const act = { collection: "projects", action: "brief", current };
+    expect(authorize(act).allowed).toBe(true);
+    expect(authorize({ ...act, fields: { name: "Outro" } })).toEqual(
+      refused("field_outside_act", "name"),
+    );
   });
 
   it.each([
@@ -152,7 +178,7 @@ describe("authorizeHermesOperation", () => {
     expect(authorize({ collection, action })).toEqual(refused("action_not_allowed"));
   });
 
-  it.each(["read", "create", "update", "delete", "restore"])(
+  it.each(["read", "create", "update", "delete", "restore", "brief"])(
     "refuses an MCP client that holds both scopes: %s",
     (action) => {
       const session = { ...operator, subject: "mcp-client" };
@@ -167,6 +193,7 @@ describe("authorizeHermesOperation", () => {
     { action: "delete", scopes: [] },
     { action: "backup", scopes: [AuthOrchestrationReadScope] },
     { action: "restore", scopes: [AuthOrchestrationReadScope] },
+    { action: "brief", scopes: [AuthOrchestrationReadScope] },
   ])("refuses to $action without its scope", ({ action, scopes }) => {
     const session = { ...operator, scopes };
     expect(authorize({ session, collection: "projects", action })).toEqual(

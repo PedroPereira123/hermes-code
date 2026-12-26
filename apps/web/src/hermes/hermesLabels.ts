@@ -118,6 +118,34 @@ export const EVIDENCE_TYPE_LABELS: Record<string, Message> = {
   "Resultado de validação": msg({ context: "type of evidence" })`Validation result`,
 };
 
+export const BRIEFING_PROFILE_LABELS: Record<HermesOutput<"contextPreview">["profile"], Message> = {
+  briefing: msg({ context: "kind of briefing" })`Briefing`,
+  execution: msg({ context: "kind of briefing" })`Execution`,
+  audit: msg({ context: "kind of briefing" })`Audit`,
+  full: msg({ context: "kind of briefing" })`Full`,
+};
+
+export const BRIEFING_CATEGORY_LABELS: Record<
+  HermesOutput<"contextPreview">["omittedCategories"][number],
+  Message
+> = {
+  overview: msg`Overview, goals, and scope`,
+  progress: msg`Progress, pending work, and dependencies`,
+  requirements: msg`Requirements, acceptance criteria, and rules`,
+  decisions: msg`Decisions and open questions`,
+  evidence: msg`Evidence and audits`,
+  content: msg`Issues, documentation, and references`,
+  history: msg({ context: "category of a briefing" })`History`,
+};
+
+export const BRIEFING_REFUSALS: Record<
+  NonNullable<Extract<HermesUiError, { readonly kind: "validation" }>["refusal"]>,
+  Message
+> = {
+  limit_too_small: msg`The character limit is too small for the required notices. Raise it and generate the preview again.`,
+  residual_secret: msg`The text still looks like it holds a secret after the automatic removal, so it was not shown. Remove the secret from the project and generate the preview again.`,
+};
+
 export const ERROR_HEADINGS: Record<HermesUiError["kind"], Message> = {
   unavailable: msg`Hermes is unavailable`,
   conflict: msg`The project changed since you opened it`,

@@ -528,6 +528,55 @@ export interface Preset {
   p: string;
 }
 
+/** Where a briefing goes: out of T3 by hand, or into one thread. */
+type BriefingTarget =
+  | { readonly kind: "governed_export" }
+  | { readonly kind: "t3_thread"; readonly threadId: string };
+
+/** The record of one briefing that was sent. It holds digests and metadata, never the text. */
+export interface BriefingManifest {
+  readonly id: string;
+  readonly p: string;
+  readonly at: string;
+  readonly by: string;
+  readonly account: string;
+  readonly profile: string;
+  readonly scope: { readonly type: string; readonly ids?: ReadonlyArray<string> | undefined };
+  readonly target: BriefingTarget;
+  readonly allowedCategories: ReadonlyArray<string>;
+  readonly includedSections: ReadonlyArray<string>;
+  readonly omittedCategories: ReadonlyArray<string>;
+  readonly omittedItems: ReadonlyArray<{
+    readonly id: string;
+    readonly title: string;
+    readonly reason: string;
+  }>;
+  readonly warnings: ReadonlyArray<string>;
+  readonly manifestEntries: ReadonlyArray<{
+    readonly id: string;
+    readonly title: string;
+    readonly source: string;
+    readonly version: string;
+    readonly updated: string;
+    readonly status: string;
+    readonly url: string | null;
+    readonly relation: string;
+    readonly origin: string;
+  }>;
+  readonly redactionCount: number;
+  readonly maxChars: number;
+  readonly constructedChars: number;
+  readonly presentedChars: number;
+  readonly constructedSha256: string;
+  readonly presentedSha256: string;
+  /** The digest that the session consented to. */
+  readonly authorizedSha256: string;
+  /** The digest of the text that was handed over. */
+  readonly sentSha256: string;
+  /** Nothing confirms that the text arrived, so no other value exists. */
+  readonly receivedStatus: "unverified";
+}
+
 export interface HermesState {
   version?: number;
   epoch?: string;
@@ -549,6 +598,8 @@ export interface HermesState {
   presets: Array<Preset>;
   supervision: Array<SupervisionRecord>;
   learningLog: Array<LearningEntry>;
+  /** Only the server stores these, so a local state lacks them. */
+  briefingManifests?: Array<BriefingManifest>;
 }
 
 /** State where only the collections in `K` must exist; persisted older states lack the rest. */

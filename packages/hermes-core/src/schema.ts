@@ -208,6 +208,24 @@ export const SCHEMA: Readonly<Record<Collection, Fields>> = {
     refs: scalars,
     curation: en(STATE_VALUES.curation),
   },
+  briefingManifests: {
+    ...values("id", "p", "at", "by", "account", "profile", "redactionCount", "maxChars"),
+    ...values("constructedChars", "presentedChars", "constructedSha256", "presentedSha256"),
+    ...values("authorizedSha256", "sentSha256", "receivedStatus"),
+    scope: obj({ ...values("type"), ids: scalars }),
+    target: obj(values("kind", "threadId")),
+    allowedCategories: scalars,
+    includedSections: scalars,
+    omittedCategories: scalars,
+    omittedItems: arr(obj(values("id", "title", "reason"))),
+    warnings: scalars,
+    manifestEntries: arr(
+      obj({
+        ...values("id", "title", "source", "version", "updated", "status", "url"),
+        ...values("relation", "origin"),
+      }),
+    ),
+  },
 };
 
 const own = (object: object, key: string): boolean => Object.hasOwn(object, key);

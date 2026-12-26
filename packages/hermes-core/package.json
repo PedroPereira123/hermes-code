@@ -6,6 +6,7 @@
     "./actions": "./src/actions.ts",
     "./autosync": "./src/autosync.ts",
     "./branchMemory": "./src/branchMemory.ts",
+    "./briefing": "./src/briefing.ts",
     "./canonical": "./src/canonical.ts",
     "./changes": "./src/changes.ts",
     "./context": "./src/context.ts",

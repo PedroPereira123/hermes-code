@@ -121,6 +121,7 @@ const COUNTED_TABLES = {
   snapshots: "hermes_snapshots",
   links: "hermes_links",
   events: "hermes_events",
+  briefingManifests: "hermes_briefing_manifests",
 };
 /** What a restore replaces. Events are append-only, so it only adds the ones that are missing. */
 const REPLACED_TABLES = [
@@ -133,6 +134,7 @@ const REPLACED_TABLES = [
   "hermes_snapshots",
   "hermes_links",
   "hermes_delivery_lineage",
+  "hermes_briefing_manifests",
 ];
 /** What SQLite keeps next to a database, and applies to it when it opens the file. */
 const SIDE_FILES = ["-wal", "-shm"];
@@ -214,19 +216,28 @@ function openMigrated(paths: HermesPaths, options: HermesMigrationOptions) {
   }
 }
 
+/** A backup keeps the schema it was made with, so an older one lacks the newest tables. */
+function tableNames(db: NodeSqlite.DatabaseSync): ReadonlySet<unknown> {
+  const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
+  return new Set(tables.map((table) => table.name));
+}
+
 function projectSummary(db: NodeSqlite.DatabaseSync, projectId: string) {
   const row = db
     .prepare("SELECT lineage_id, revision FROM hermes_projects WHERE id = ?")
     .get(projectId);
   if (row === undefined) return undefined;
+  const tables = tableNames(db);
   const records = Object.fromEntries(
-    Object.entries(COUNTED_TABLES).map(([name, table]) => [
-      name,
-      Number(
-        db.prepare(`SELECT count(*) AS total FROM ${table} WHERE project_id = ?`).get(projectId)
-          ?.total,
-      ),
-    ]),
+    Object.entries(COUNTED_TABLES)
+      .filter(([, table]) => tables.has(table))
+      .map(([name, table]) => [
+        name,
+        Number(
+          db.prepare(`SELECT count(*) AS total FROM ${table} WHERE project_id = ?`).get(projectId)
+            ?.total,
+        ),
+      ]),
   );
   return { lineageId: String(row.lineage_id), revision: Number(row.revision), records };
 }
@@ -285,8 +296,7 @@ function contentProblems(path: string, manifest: BackupManifest): Array<string> 
     assertSupportedSchema(readSqliteWalUserVersion(path));
     db = new NodeSqlite.DatabaseSync(path, { readOnly: true });
     if (!isIntact(db)) problems.push("integrity");
-    const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
-    const names = new Set(tables.map((table) => table.name));
+    const names = tableNames(db);
     if (REQUIRED_TABLES.some((table) => !names.has(table))) return [...problems, "missing_tables"];
     const { projectId, lineageId, revision, records } = manifest;
     const summary = projectSummary(db, projectId);
@@ -412,12 +422,16 @@ function readProjectRows(path: string, projectId: string): ProjectRows {
   try {
     const project = db.prepare("SELECT * FROM hermes_projects WHERE id = ?").get(projectId);
     if (project === undefined) throw new HermesInvalidBackupError({ problems: ["no_project"] });
+    const tables = tableNames(db);
     // Lists show records in the order of their rows, and the sequence of an event is its row.
     const rowsOf = (table: string) =>
       db.prepare(`SELECT * FROM ${table} WHERE project_id = ? ORDER BY rowid`).all(projectId);
     return {
       project,
-      replaced: REPLACED_TABLES.map((table) => ({ table, rows: rowsOf(table) })),
+      replaced: REPLACED_TABLES.filter((table) => tables.has(table)).map((table) => ({
+        table,
+        rows: rowsOf(table),
+      })),
       links: rowsOf("hermes_links"),
       events: rowsOf("hermes_events"),
     };

@@ -37,18 +37,25 @@ export function HermesTextField({
   multiline = false,
   type = "text",
   defaultValue = "",
+  value,
   required = false,
   step,
   min,
+  max,
+  onValueChange,
 }: {
   readonly label: string;
   readonly name: string;
   readonly multiline?: boolean;
   readonly type?: "text" | "number" | "date";
   readonly defaultValue?: string;
+  /** Set together with `onValueChange` when the caller holds the value. One line only. */
+  readonly value?: string;
   readonly required?: boolean;
   readonly step?: string;
   readonly min?: string;
+  readonly max?: string;
+  readonly onValueChange?: (value: string) => void;
 }) {
   const id = useId();
   return (
@@ -62,10 +69,12 @@ export function HermesTextField({
           id={id}
           name={name}
           type={type}
-          defaultValue={defaultValue}
+          {...(value === undefined ? { defaultValue } : { value })}
           required={required}
+          onChange={(event) => onValueChange?.(event.currentTarget.value)}
           {...(step === undefined ? {} : { step })}
           {...(min === undefined ? {} : { min })}
+          {...(max === undefined ? {} : { max })}
         />
       )}
     </div>
@@ -93,6 +102,7 @@ export function HermesSelectField({
   name,
   options,
   defaultValue,
+  value,
   required = false,
   onValueChange,
 }: {
@@ -100,6 +110,8 @@ export function HermesSelectField({
   readonly name: string;
   readonly options: ReadonlyArray<HermesOption>;
   readonly defaultValue?: string;
+  /** Set together with `onValueChange` when the caller holds the value. */
+  readonly value?: string;
   readonly required?: boolean;
   readonly onValueChange?: (value: string) => void;
 }) {
@@ -110,7 +122,7 @@ export function HermesSelectField({
       <HermesSelect
         id={id}
         name={name}
-        defaultValue={defaultValue}
+        {...(value === undefined ? { defaultValue } : { value })}
         required={required}
         onChange={(event) => onValueChange?.(event.currentTarget.value)}
       >
@@ -128,10 +140,15 @@ export function HermesCheckboxField({
   label,
   name,
   defaultChecked = false,
+  checked,
+  onCheckedChange,
 }: {
   readonly label: string;
   readonly name: string;
   readonly defaultChecked?: boolean;
+  /** Set together with `onCheckedChange` when the caller holds the value. */
+  readonly checked?: boolean;
+  readonly onCheckedChange?: (checked: boolean) => void;
 }) {
   const id = useId();
   return (
@@ -140,7 +157,8 @@ export function HermesCheckboxField({
         id={id}
         name={name}
         type="checkbox"
-        defaultChecked={defaultChecked}
+        {...(checked === undefined ? { defaultChecked } : { checked })}
+        onChange={(event) => onCheckedChange?.(event.currentTarget.checked)}
         className="size-4 accent-primary"
       />
       <Label htmlFor={id}>{label}</Label>

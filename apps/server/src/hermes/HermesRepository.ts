@@ -57,6 +57,8 @@ const RECORD_TABLES = {
   snapshots: "hermes_snapshots",
 } as const;
 export type RecordCollection = keyof typeof RECORD_TABLES;
+// Apart from the records above, because no patch or generic write can reach a manifest.
+const BRIEFING_MANIFESTS_TABLE = "hermes_briefing_manifests";
 
 export interface HermesStoreTransaction extends HermesTransaction {
   /** Every write below is refused until this receives a decision made on the stored record. */
@@ -438,6 +440,7 @@ function makeTransaction(
     decisions: entities(RECORD_TABLES.decisions),
     evidence: entities(RECORD_TABLES.evidence),
     snapshots: entities(RECORD_TABLES.snapshots),
+    briefingManifests: entities(BRIEFING_MANIFESTS_TABLE),
     links,
     events,
     idempotency,

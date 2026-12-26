@@ -25,6 +25,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentCatalogReady, usePrimaryEnvironment } from "../state/environments";
 import { useAtomCommand } from "../state/use-atom-command";
 import { HermesSection, type HermesWorkspace, type HermesWriteBase } from "./HermesFormControls";
+import { HermesContextTab } from "./HermesContextTab";
 import {
   HermesApprovalsTab,
   HermesDecisionsTab,
@@ -170,6 +171,16 @@ function ErrorFacts({ error }: { readonly error: HermesUiError }) {
     );
   }
   if (error.kind !== "conflict") return null;
+  if (error.collection === "briefing") {
+    return (
+      <p>
+        <T>
+          The briefing is no longer the text you read. Generate a new preview and authorize it
+          again.
+        </T>
+      </p>
+    );
+  }
   if (error.expectedRevision !== null && error.currentRevision !== null) {
     return (
       <p>
@@ -221,7 +232,15 @@ function ErrorBanner({
   );
 }
 
-const TABS = ["roadmap", "approvals", "evidence", "decisions", "milestones", "history"] as const;
+const TABS = [
+  "roadmap",
+  "approvals",
+  "evidence",
+  "decisions",
+  "milestones",
+  "context",
+  "history",
+] as const;
 type Tab = (typeof TABS)[number];
 
 const TAB_PANELS: Record<Tab, (props: { readonly workspace: HermesWorkspace }) => ReactNode> = {
@@ -230,6 +249,7 @@ const TAB_PANELS: Record<Tab, (props: { readonly workspace: HermesWorkspace }) =
   evidence: HermesEvidenceTab,
   decisions: HermesDecisionsTab,
   milestones: HermesMilestonesTab,
+  context: HermesContextTab,
   history: HermesHistoryTab,
 };
 
@@ -251,6 +271,7 @@ function HermesTabs({ workspace }: { readonly workspace: HermesWorkspace }) {
     evidence: gt`Evidence`,
     decisions: gt`Decisions`,
     milestones: gt`Milestones`,
+    context: gt({ context: "tab that prepares a briefing" })`Context`,
     history: gt`History and backups`,
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

@@ -75,7 +75,7 @@ const twoProjects = Effect.fn("twoProjects")(function* () {
 type Seeded = Effect.Success<ReturnType<typeof twoProjects>>;
 
 describe("every method", () => {
-  it.effect("creates, reads, changes, and deletes through all 28 methods", () =>
+  it.effect("creates, reads, changes, and deletes through all 31 methods", () =>
     Effect.gen(function* () {
       const { service } = yield* openHermes();
       const client = makeClient(service, "p1");
@@ -198,6 +198,24 @@ describe("every method", () => {
       used.add("projectsList");
       expect((yield* call(service, "projectsList", {})).value).toMatchObject({
         projects: [{ record: { id: "p1" } }],
+      });
+
+      const selection = {
+        profile: "briefing",
+        scope: { type: "project" },
+        allowedCategories: ["overview"],
+        maxChars: 5000,
+      };
+      const preview = yield* read("contextPreview", selection);
+      expect(preview.presentedMarkdown).toContain("Renomeado");
+      const sent = yield* write("contextSend", {
+        ...selection,
+        target: { kind: "governed_export" },
+        consent: true,
+        consentSha256: preview.presentedSha256,
+      });
+      expect(yield* read("contextManifests")).toMatchObject({
+        manifests: [{ record: { id: recordId(sent), sentSha256: preview.presentedSha256 } }],
       });
 
       const backup = yield* write("backupCreate");

@@ -126,6 +126,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.eventsList]: AuthOrchestrationReadScope,
   [WS_METHODS.snapshotsList]: AuthOrchestrationReadScope,
   [WS_METHODS.backupVerify]: AuthOrchestrationReadScope,
+  [WS_METHODS.contextPreview]: AuthOrchestrationReadScope,
+  [WS_METHODS.contextManifests]: AuthOrchestrationReadScope,
   [WS_METHODS.projectsCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectsUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectsDelete]: AuthOrchestrationOperateScope,
@@ -147,6 +149,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.snapshotsCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.backupCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.backupRestore]: AuthOrchestrationOperateScope,
+  [WS_METHODS.contextSend]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

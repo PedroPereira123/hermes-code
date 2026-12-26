@@ -22,14 +22,16 @@ const READS = [
   "hermes.events.list",
   "hermes.snapshots.list",
   "hermes.backup.verify",
+  "hermes.context.preview",
+  "hermes.context.manifests",
 ];
 
 describe("Hermes RPC bindings", () => {
-  it("binds every contract method exactly once: 7 reads and 21 writes", () => {
+  it("binds every contract method exactly once: 9 reads and 22 writes", () => {
     expect(HERMES_RPC_METHOD_LIST.toSorted()).toEqual(Object.values(HERMES_WS_METHODS).toSorted());
-    expect(HERMES_RPC_METHOD_LIST).toHaveLength(28);
+    expect(HERMES_RPC_METHOD_LIST).toHaveLength(31);
     const writes = HERMES_RPC_METHOD_LIST.filter((tag) => !READS.includes(tag));
-    expect(writes).toHaveLength(21);
+    expect(writes).toHaveLength(22);
   });
 });
 
@@ -96,6 +98,19 @@ describe("classifyHermesError", () => {
     ["not_found", new HermesNotFoundError({ collection: "nodes", id: "n-1" })],
   ])("reports a refusal as %s", (kind, error) => {
     expect(classifyHermesError(error)).toEqual({ kind });
+  });
+
+  it.each([
+    ["limit_too_small", "limit_too_small"],
+    ["residual_secret: provider_token, hermes_grant", "residual_secret"],
+  ])("keeps only the code of the briefing refusal %s", (reason, refusal) => {
+    const error = new HermesValidationError({ operation: "context.preview", reason });
+    expect(classifyHermesError(error)).toStrictEqual({ kind: "validation", refusal });
+  });
+
+  it("does not repeat a refusal it does not know", () => {
+    const error = new HermesValidationError({ operation: "context.preview", reason: "C:/secret" });
+    expect(classifyHermesError(error)).toStrictEqual({ kind: "validation" });
   });
 
   it.each([

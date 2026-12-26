@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { IsoDateTime, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "./chatAttachment.ts";
 
 const maybe = <S extends Schema.Top>(schema: S) => Schema.optional(Schema.NullOr(schema));
 const Text = Schema.optional(Schema.String);
@@ -10,6 +11,7 @@ const OpenMap = Schema.Record(Schema.String, Schema.Unknown);
 
 /** Caps every identifier and retry key that a client may send. */
 export const HermesId = TrimmedNonEmptyString.check(Schema.isMaxLength(200));
+export const HermesSha256 = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
 
 export const HermesExecution = Schema.Literals([
   "not_started",
@@ -351,7 +353,7 @@ export const HermesBackupManifest = Schema.Struct({
   revision: NonNegativeInt,
   schemaVersion: NonNegativeInt,
   createdAt: IsoDateTime,
-  sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+  sha256: HermesSha256,
   records: Schema.Record(Schema.String, NonNegativeInt),
 });
 
@@ -371,6 +373,92 @@ export const HermesRestoreReport = Schema.Struct({
   linkReport: Schema.optionalKey(
     Schema.Struct({ active: NonNegativeInt, orphan: NonNegativeInt, unavailable: NonNegativeInt }),
   ),
+});
+
+export const HermesBriefingProfile = Schema.Literals(["briefing", "execution", "audit", "full"]);
+/** What a session may let into a briefing. A category that is not named stays out. */
+export const HermesBriefingCategory = Schema.Literals([
+  "overview",
+  "progress",
+  "requirements",
+  "decisions",
+  "evidence",
+  "content",
+  "history",
+]);
+export const HermesBriefingScope = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("project") }),
+  Schema.Struct({ type: Schema.Literal("node"), ids: Schema.NonEmptyArray(HermesId) }),
+]);
+export const HermesBriefingTarget = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("governed_export") }),
+  Schema.Struct({ kind: Schema.Literal("t3_thread"), threadId: HermesId }),
+]);
+/** The text of one briefing is one turn, so it has the same limit. */
+export const HermesBriefingMaxChars = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: PROVIDER_SEND_TURN_MAX_INPUT_CHARS }),
+);
+
+const briefingMetadata = {
+  profile: HermesBriefingProfile,
+  scope: HermesBriefingScope,
+  allowedCategories: Schema.Array(HermesBriefingCategory),
+  includedSections: Texts,
+  omittedCategories: Schema.Array(HermesBriefingCategory),
+  omittedItems: Schema.Array(
+    Schema.Struct({ id: Schema.String, title: Schema.String, reason: Schema.String }),
+  ),
+  warnings: Texts,
+  manifestEntries: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      title: Schema.String,
+      source: Schema.String,
+      version: Schema.String,
+      updated: Schema.String,
+      status: Schema.String,
+      url: Schema.NullOr(Schema.String),
+      relation: Schema.String,
+      origin: Schema.String,
+    }),
+  ),
+  redactionCount: NonNegativeInt,
+  maxChars: HermesBriefingMaxChars,
+  constructedChars: NonNegativeInt,
+  presentedChars: NonNegativeInt,
+  /** Digest of the text before redaction. The text itself never leaves the server. */
+  constructedSha256: HermesSha256,
+  presentedSha256: HermesSha256,
+};
+
+/** The exact text that a send would carry, and the position it was compiled at. */
+export const HermesBriefingPreview = Schema.Struct({
+  projectId: HermesId,
+  lineageId: HermesId,
+  revision: NonNegativeInt,
+  ...briefingMetadata,
+  notices: Texts,
+  presentedMarkdown: Schema.String,
+  candidates: Schema.Array(
+    Schema.Struct({ id: Schema.String, title: Schema.String, relation: Schema.String }),
+  ),
+});
+
+/** The record of one briefing that was sent, without its text. */
+export const HermesBriefingManifest = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  at: IsoDateTime,
+  by: Schema.String,
+  account: Schema.String,
+  target: HermesBriefingTarget,
+  ...briefingMetadata,
+  /** The digest that the session consented to. */
+  authorizedSha256: HermesSha256,
+  /** The digest of the text that was handed over. */
+  sentSha256: HermesSha256,
+  /** Nothing confirms that the text arrived, so no other value exists. */
+  receivedStatus: Schema.Literal("unverified"),
 });
 
 const HermesDenialReason = Schema.Literals([
@@ -414,10 +502,16 @@ export class HermesAuthorizationError extends Schema.TaggedError<HermesAuthoriza
 /** Carries no cause, because the schema error repeats the rejected payload. */
 export class HermesValidationError extends Schema.TaggedError<HermesValidationError>()(
   "HermesValidationError",
-  { operation: Schema.String },
+  {
+    operation: Schema.String,
+    /** A fixed code, or the names of the patterns that matched, and never the input. */
+    reason: Schema.optionalKey(Schema.String),
+  },
 ) {
   override get message(): string {
-    return `The input of ${this.operation} does not match its contract.`;
+    return this.reason
+      ? `Hermes refused the input of ${this.operation} (${this.reason}).`
+      : `The input of ${this.operation} does not match its contract.`;
   }
 }
 

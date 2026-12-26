@@ -2,9 +2,17 @@ import { HERMES_WS_METHODS } from "@t3tools/contracts/hermesRpc";
 
 import type { HermesSession } from "./authorize.ts";
 import type { HermesService } from "./HermesService.ts";
+import type { DispatchToThread } from "./hermesThreadDispatch.ts";
 
-/** Hands each call to the service with the session that made it, which no input can name. */
-export const makeHermesRpcHandlers = (hermes: HermesService["Service"], session: HermesSession) => {
+/**
+ * Hands each call to the service with the session that made it, which no input can name. Without
+ * `dispatchToThread`, a briefing can only be exported.
+ */
+export const makeHermesRpcHandlers = (
+  hermes: HermesService["Service"],
+  session: HermesSession,
+  dispatchToThread?: DispatchToThread,
+) => {
   type Input<Method extends keyof typeof hermes> = Parameters<(typeof hermes)[Method]>[1];
   return {
     [HERMES_WS_METHODS.projectsList]: (input: Input<"projectsList">) =>
@@ -20,6 +28,10 @@ export const makeHermesRpcHandlers = (hermes: HermesService["Service"], session:
       hermes.snapshotsList(session, input),
     [HERMES_WS_METHODS.backupVerify]: (input: Input<"backupVerify">) =>
       hermes.backupVerify(session, input),
+    [HERMES_WS_METHODS.contextPreview]: (input: Input<"contextPreview">) =>
+      hermes.contextPreview(session, input),
+    [HERMES_WS_METHODS.contextManifests]: (input: Input<"contextManifests">) =>
+      hermes.contextManifests(session, input),
     [HERMES_WS_METHODS.projectsCreate]: (input: Input<"projectsCreate">) =>
       hermes.projectsCreate(session, input),
     [HERMES_WS_METHODS.projectsUpdate]: (input: Input<"projectsUpdate">) =>
@@ -62,5 +74,7 @@ export const makeHermesRpcHandlers = (hermes: HermesService["Service"], session:
       hermes.backupCreate(session, input),
     [HERMES_WS_METHODS.backupRestore]: (input: Input<"backupRestore">) =>
       hermes.backupRestore(session, input),
+    [HERMES_WS_METHODS.contextSend]: (input: Input<"contextSend">) =>
+      hermes.contextSend(session, input, dispatchToThread),
   };
 };

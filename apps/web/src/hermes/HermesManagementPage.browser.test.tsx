@@ -2,6 +2,7 @@ import {
   HermesConflictError,
   HermesLineageError,
   HermesUnavailableError,
+  HermesValidationError,
 } from "@t3tools/contracts/hermesDomain";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -9,7 +10,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "../index.css";
 import { act, render, type Screen, stubGlobal } from "../../test/render";
 import { HermesManagementPage } from "./HermesManagementPage";
-import type { HermesClient, HermesOutput } from "./hermesRpc";
+import type { HermesClient, HermesInput, HermesOutput } from "./hermesRpc";
 
 type Roadmap = HermesOutput<"roadmapGet">;
 type Progress = Roadmap["progress"];
@@ -19,6 +20,8 @@ type ApprovalRecord = Roadmap["approvals"][number]["record"];
 type EvidenceRecord = Roadmap["evidence"][number]["record"];
 type DecisionRecord = Roadmap["decisions"][number]["record"];
 type Method = keyof HermesClient;
+type Preview = HermesOutput<"contextPreview">;
+type Manifest = HermesOutput<"contextSend">["record"];
 
 const AT = "2026-01-02T03:04:05.000Z";
 const PROJECT = "p-1";
@@ -156,12 +159,48 @@ const roadmap = (change: Partial<Roadmap> = {}): Roadmap => ({
 const versioned = <A,>(record: A) => ({ record, revision: 1 });
 
 /** An in-memory Hermes that keeps the server's rule: a write names the live revision and lineage. */
+const CONSTRUCTED = "c".repeat(64);
+const PRESENTED = "d".repeat(64);
+const briefingText = (profile: string) => `# Briefing ${profile}`;
+
+/** What the server compiles for a selection. Every category that was not allowed is left out. */
+const briefing = (
+  { projectId, profile, scope, allowedCategories, maxChars }: HermesInput<"contextPreview">,
+  change: Partial<Preview> = {},
+): Preview => ({
+  projectId,
+  lineageId: LINEAGE,
+  revision: REVISION,
+  profile,
+  scope,
+  allowedCategories,
+  includedSections: [],
+  omittedCategories: (
+    ["overview", "progress", "requirements", "decisions", "evidence", "content", "history"] as const
+  ).filter((category) => !allowedCategories.includes(category)),
+  omittedItems: [],
+  warnings: [],
+  manifestEntries: [],
+  redactionCount: 0,
+  maxChars,
+  constructedChars: 40,
+  presentedChars: 40,
+  constructedSha256: CONSTRUCTED,
+  presentedSha256: PRESENTED,
+  notices: [],
+  presentedMarkdown: briefingText(profile),
+  candidates: [],
+  ...change,
+});
+
 function fakeHermes(...initial: ReadonlyArray<Roadmap>) {
   const projects = new Map(initial.map((entry) => [entry.projectId, entry]));
   const calls: Array<{ readonly method: Method; readonly input: object }> = [];
   const refusals = new Map<Method, Error>();
   let events: HermesOutput<"eventsList">["events"] = [];
   let snapshots: HermesOutput<"snapshotsList">["snapshots"] = [];
+  let manifests: HermesOutput<"contextManifests">["manifests"] = [];
+  let briefingChange: Partial<Preview> = {};
   const digest = "a".repeat(64);
 
   const answer =
@@ -272,6 +311,8 @@ function fakeHermes(...initial: ReadonlyArray<Roadmap>) {
       valid: true,
       problems: [],
     })),
+    contextPreview: answer("contextPreview", (input) => briefing(input, briefingChange)),
+    contextManifests: answer("contextManifests", () => ({ manifests })),
 
     projectsCreate: answer("projectsCreate", ({ projectId, data }) => {
       const empty = roadmap();
@@ -438,6 +479,33 @@ function fakeHermes(...initial: ReadonlyArray<Roadmap>) {
         records: { nodes: 1 },
       };
     }),
+    contextSend: answer("contextSend", ({ target, consent: _consent, consentSha256, ...input }) =>
+      commit(input, () => {
+        const {
+          projectId,
+          lineageId: _lineageId,
+          revision: _revision,
+          notices: _notices,
+          presentedMarkdown: _presentedMarkdown,
+          candidates: _candidates,
+          ...metadata
+        } = briefing(input, briefingChange);
+        const record: Manifest = {
+          id: `briefing-${manifests.length + 1}`,
+          p: projectId,
+          at: AT,
+          by: "Ana",
+          account: "session",
+          target,
+          ...metadata,
+          authorizedSha256: consentSha256,
+          sentSha256: consentSha256,
+          receivedStatus: "unverified",
+        };
+        manifests = [versioned(record), ...manifests];
+        return [{}, record];
+      }),
+    ),
   };
 
   return {
@@ -452,6 +520,9 @@ function fakeHermes(...initial: ReadonlyArray<Roadmap>) {
     },
     setEvents: (next: HermesOutput<"eventsList">["events"]) => {
       events = next;
+    },
+    setBriefing: (change: Partial<Preview>) => {
+      briefingChange = change;
     },
   };
 }
@@ -1231,5 +1302,346 @@ describe("Hermes tabs send each write to its method", () => {
     expect(hermes.inputs("backupRestore")).toStrictEqual([
       { ...written("backup-restore", REVISION + 1), backupId: "backup-1" },
     ]);
+  });
+});
+
+describe("Hermes governed briefings", () => {
+  const consentTo = (screen: Screen) =>
+    screen.getByRole("checkbox", { name: /^I read this preview/u });
+  const sendButton = (screen: Screen) => screen.getByRole("button", { name: "Send briefing" });
+  const previewPanel = (screen: Screen) => screen.getByTestId("hermes-briefing-preview");
+  const briefingForm = (screen: Screen) => form(screen, "Prepare a briefing");
+  const generate = (screen: Screen) =>
+    userEvent.click(briefingForm(screen).getByRole("button", { name: "Generate preview" }));
+  const previewAndConsent = async (screen: Screen) => {
+    await generate(screen);
+    await expect.element(previewPanel(screen)).toBeVisible();
+    await userEvent.click(consentTo(screen));
+    await expect.element(sendButton(screen)).toBeEnabled();
+  };
+  const project = () => roadmap({ nodes: [node("n-1"), node("n-2")] });
+
+  it("allows no category until one is chosen, and warns before anything is generated", async () => {
+    const hermes = fakeHermes(project());
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "Context");
+
+    await expect
+      .element(screen.getByTestId("hermes-briefing-redaction-notice"))
+      .toMatchTextContent("does not guarantee the absence of secrets");
+    await expect
+      .element(screen.getByTestId("hermes-briefing-residual-risk"))
+      .toMatchTextContent(
+        "Manual paste, composer attachments, the terminal, MCP, and other channels",
+      );
+    const choices = briefingForm(screen).getByRole("checkbox");
+    expect(choices.elements()).toHaveLength(7);
+    for (const choice of choices.all()) await expect.element(choice).not.toBeChecked();
+    await expect.element(sendButton(screen)).toBeDisabled();
+    await expect.element(screen.getByText("No briefings sent.")).toBeVisible();
+
+    await generate(screen);
+    await expect.element(previewPanel(screen)).toBeVisible();
+    expect(hermes.inputs("contextPreview")).toStrictEqual([
+      {
+        projectId: PROJECT,
+        profile: "briefing",
+        scope: { type: "project" },
+        allowedCategories: [],
+        maxChars: 20_000,
+      },
+    ]);
+  });
+
+  it("shows the exact text, its digest, and everything that was left out", async () => {
+    const hermes = fakeHermes(project());
+    hermes.setBriefing({
+      omittedItems: [{ id: "doc-1", title: "Runbook", reason: "over the limit" }],
+      warnings: ["Text cut at the limit"],
+      redactionCount: 2,
+    });
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "Context");
+    const fields = briefingForm(screen);
+    await userEvent.selectOptions(fields.getByLabelText("Profile"), "audit");
+    await userEvent.selectOptions(fields.getByLabelText("Scope"), "n-2");
+    await userEvent.fill(fields.getByLabelText("Maximum characters"), "120000");
+    await userEvent.click(fields.getByLabelText("Evidence and audits"));
+    await userEvent.click(fields.getByLabelText("Overview, goals, and scope"));
+    await generate(screen);
+
+    const panel = previewPanel(screen);
+    await expect.element(panel).toMatchTextContent(PRESENTED);
+    await expect.element(panel).toMatchTextContent("Secrets removed2");
+    await expect
+      .element(screen.getByRole("region", { name: "Briefing text" }))
+      .toHaveTextContent(briefingText("audit"));
+    const omissions = screen.getByTestId("hermes-briefing-omissions");
+    await expect.element(omissions).toMatchTextContent("Runbook: over the limit");
+    await expect.element(omissions).toMatchTextContent("Text cut at the limit");
+    await expect.element(omissions).toMatchTextContent("Decisions and open questions");
+    await expect.element(omissions).not.toMatchTextContent("Evidence and audits");
+    expect(hermes.inputs("contextPreview")).toStrictEqual([
+      {
+        projectId: PROJECT,
+        profile: "audit",
+        scope: { type: "node", ids: ["n-2"] },
+        allowedCategories: ["overview", "evidence"],
+        maxChars: 120_000,
+      },
+    ]);
+  });
+
+  it("asks the server for nothing over the limit of one message", async () => {
+    const hermes = fakeHermes(project());
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "Context");
+    await userEvent.fill(briefingForm(screen).getByLabelText("Maximum characters"), "120001");
+    await generate(screen);
+    await expect.element(previewPanel(screen)).not.toBeInTheDocument();
+    expect(hermes.inputs("contextPreview")).toEqual([]);
+  });
+
+  const select = (label: string, value: string) => (screen: Screen) =>
+    userEvent.selectOptions(briefingForm(screen).getByLabelText(label), value);
+  const toggle = (screen: Screen) =>
+    userEvent.click(briefingForm(screen).getByLabelText("Evidence and audits"));
+  const limit = (value: string) => (screen: Screen) =>
+    userEvent.fill(briefingForm(screen).getByLabelText("Maximum characters"), value);
+  it.each([
+    ["profile", select("Profile", "full"), select("Profile", "briefing")],
+    ["scope", select("Scope", "n-1"), select("Scope", "")],
+    ["categories", toggle, toggle],
+    ["limit", limit("500"), limit("20000")],
+    ["target", select("Target", "t3_thread"), select("Target", "governed_export")],
+  ])(
+    "needs a new preview and consent after the %s changed and came back",
+    async (_name, there, back) => {
+      const hermes = fakeHermes(project());
+      await using screen = await renderWith(hermes.client);
+      await openTab(screen, "Context");
+      await previewAndConsent(screen);
+
+      await there(screen);
+      await expect.element(previewPanel(screen)).not.toBeInTheDocument();
+      await expect.element(sendButton(screen)).toBeDisabled();
+      await back(screen);
+      await expect.element(previewPanel(screen)).not.toBeInTheDocument();
+      await expect.element(sendButton(screen)).toBeDisabled();
+
+      // The very same text again is still a new preview.
+      await generate(screen);
+      await expect.element(consentTo(screen)).not.toBeChecked();
+      await expect.element(sendButton(screen)).toBeDisabled();
+      expect(hermes.inputs("contextSend")).toEqual([]);
+    },
+  );
+
+  it("carries no preview or consent over to another project and back", async () => {
+    const hermes = fakeHermes(
+      project(),
+      roadmap({ projectId: "p-2", project: { ...roadmap().project, id: "p-2", name: "Other" } }),
+    );
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "Context");
+    await previewAndConsent(screen);
+
+    for (const [id, name] of [
+      ["p-2", "Other"],
+      [PROJECT, roadmap().project.name],
+    ] as const) {
+      await userEvent.click(
+        screen.getByTestId(`hermes-project-${id}`).getByRole("button", { name, exact: true }),
+      );
+      await expect
+        .element(screen.getByRole("heading", { name: `Project progress: ${name}` }))
+        .toBeVisible();
+      await expect.element(previewPanel(screen)).not.toBeInTheDocument();
+      await openTab(screen, "Context");
+      await expect.element(previewPanel(screen)).not.toBeInTheDocument();
+      await expect.element(sendButton(screen)).toBeDisabled();
+    }
+  });
+
+  it("drops a late preview of an earlier selection, even once that selection is back", async () => {
+    const hermes = fakeHermes(project());
+    const answers = [Promise.withResolvers<Preview>(), Promise.withResolvers<Preview>()] as const;
+    const asked = vi.fn<(input: HermesInput<"contextPreview">) => void>();
+    await using screen = await renderWith({
+      ...hermes.client,
+      contextPreview: (input) => {
+        asked(input);
+        return (asked.mock.calls.length === 1 ? answers[0] : answers[1]).promise;
+      },
+    });
+    await openTab(screen, "Context");
+    await generate(screen);
+    await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+    await select("Profile", "full")(screen);
+    await select("Profile", "briefing")(screen);
+    await generate(screen);
+    await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+
+    const input = asked.mock.calls[0]?.[0];
+    if (input === undefined) throw new Error("No preview was asked for");
+    await act(async () => {
+      answers[0].resolve(briefing(input, { presentedMarkdown: "outdated text" }));
+      await answers[0].promise;
+    });
+    await expect.element(previewPanel(screen)).not.toBeInTheDocument();
+    await act(async () => {
+      answers[1].resolve(briefing(input, { presentedMarkdown: "current text" }));
+      await answers[1].promise;
+    });
+    await expect.element(previewPanel(screen)).toMatchTextContent("current text");
+    await expect.element(previewPanel(screen)).not.toMatchTextContent("outdated text");
+  });
+
+  it("sends only after consent, then lists every digest without claiming receipt", async () => {
+    const hermes = fakeHermes(project());
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "Context");
+    await generate(screen);
+    await expect.element(previewPanel(screen)).toBeVisible();
+    await expect.element(sendButton(screen)).toBeDisabled();
+    await userEvent.click(consentTo(screen));
+    await userEvent.click(consentTo(screen));
+    await expect.element(sendButton(screen)).toBeDisabled();
+    expect(hermes.inputs("contextSend")).toEqual([]);
+
+    await userEvent.click(consentTo(screen));
+    await userEvent.click(sendButton(screen));
+    const outcome = screen.getByTestId("hermes-briefing-sent");
+    await expect.element(outcome).toMatchTextContent("Receipt not verified");
+    await expect
+      .element(outcome.getByRole("region", { name: "Authorized text" }))
+      .toHaveTextContent(briefingText("briefing"));
+    const table = screen.getByRole("table", { name: "Sent briefings" });
+    await expect.element(table).toMatchTextContent("Receipt not verified");
+    await expect.element(table).toMatchTextContent("Governed export");
+    for (const name of ["Constructed", "Presented", "Authorized", "Sent"]) {
+      await expect
+        .element(table.getByRole("columnheader", { name: `${name} SHA-256` }))
+        .toBeInTheDocument();
+    }
+    await expect.element(table.getByRole("cell", { name: CONSTRUCTED })).toBeInTheDocument();
+    expect(table.getByRole("cell", { name: PRESENTED }).elements()).toHaveLength(3);
+    // The project moved on, so the same preview cannot be sent twice.
+    await expect.element(previewPanel(screen)).not.toBeInTheDocument();
+    await expect.element(sendButton(screen)).toBeDisabled();
+    expect(hermes.inputs("contextSend")).toStrictEqual([
+      {
+        ...written("context-send"),
+        profile: "briefing",
+        scope: { type: "project" },
+        allowedCategories: [],
+        maxChars: 20_000,
+        target: { kind: "governed_export" },
+        consent: true,
+        consentSha256: PRESENTED,
+      },
+    ]);
+  });
+
+  it("retries a failed send to a thread as the same send", async () => {
+    const hermes = fakeHermes(project());
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "Context");
+    await select("Target", "t3_thread")(screen);
+    await generate(screen);
+    // A thread must be named first.
+    expect(hermes.inputs("contextPreview")).toEqual([]);
+    await userEvent.fill(briefingForm(screen).getByLabelText("Thread ID"), " thread-9 ");
+    await previewAndConsent(screen);
+    await expect.element(consentTo(screen)).toHaveAccessibleName(/to thread thread-9\.$/u);
+
+    hermes.refuseNext("contextSend", new HermesUnavailableError({ operation: "context.send" }));
+    await userEvent.click(sendButton(screen));
+    await expect
+      .element(screen.getByTestId("hermes-error-banner"))
+      .toHaveAttribute("data-kind", "unavailable");
+    await expect.element(screen.getByText("No briefings sent.")).toBeVisible();
+    await userEvent.click(sendButton(screen));
+    await expect
+      .element(screen.getByTestId("hermes-briefing-sent"))
+      .toMatchTextContent("Briefing handed to thread thread-9.");
+
+    const [first, second] = hermes.inputs("contextSend");
+    expect(first).toMatchObject({ target: { kind: "t3_thread", threadId: "thread-9" } });
+    expect(second).toStrictEqual(first);
+  });
+
+  it("asks for a new preview when the text is no longer the one that was read", async () => {
+    const hermes = fakeHermes(project());
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "Context");
+    await previewAndConsent(screen);
+    hermes.refuseNext(
+      "contextSend",
+      new HermesConflictError({
+        collection: "briefing",
+        id: PROJECT,
+        expectedRevision: REVISION,
+        currentRevision: REVISION,
+      }),
+    );
+    await userEvent.click(sendButton(screen));
+    await expect
+      .element(screen.getByTestId("hermes-error-banner"))
+      .toMatchTextContent("The briefing is no longer the text you read.");
+  });
+
+  it("explains a refused preview without repeating what the server found", async () => {
+    const hermes = fakeHermes(project());
+    hermes.refuseNext(
+      "contextPreview",
+      new HermesValidationError({
+        operation: "context.preview",
+        reason: "residual_secret: provider_token",
+      }),
+    );
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "Context");
+    await generate(screen);
+    const refused = screen.getByTestId("hermes-briefing-refused");
+    await expect.element(refused).toMatchTextContent("still looks like it holds a secret");
+    await expect.element(refused).not.toMatchTextContent("provider_token");
+    await expect.element(sendButton(screen)).toBeDisabled();
+    await generate(screen);
+    await expect.element(previewPanel(screen)).toBeVisible();
+    await expect.element(refused).not.toBeInTheDocument();
+  });
+
+  it("shows markup in a briefing as text", async () => {
+    const hermes = fakeHermes(project());
+    hermes.setBriefing({
+      presentedMarkdown: XSS,
+      warnings: [XSS],
+      omittedItems: [{ id: "x", title: XSS, reason: XSS }],
+    });
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "Context");
+    await generate(screen);
+    const text = screen.getByRole("region", { name: "Briefing text" });
+    await expect.element(text).toHaveTextContent(XSS);
+    expect(text.element().tagName).toBe("PRE");
+    expect(text.element().childElementCount).toBe(0);
+    expect(previewPanel(screen).element().querySelector("img, script")).toBeNull();
+    expect(Object.hasOwn(window, "__hermesXss")).toBe(false);
+  });
+
+  it("speaks Portuguese about consent, sending, and receipt", async () => {
+    const hermes = fakeHermes(project());
+    await using screen = await renderWith(hermes.client, "pt-BR");
+    await openTab(screen, "Contexto");
+    await userEvent.click(screen.getByRole("button", { name: "Gerar prévia" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: /^Li esta prévia/u }));
+    await userEvent.click(screen.getByRole("button", { name: "Enviar briefing" }));
+    await expect
+      .element(screen.getByRole("table", { name: "Briefings enviados" }))
+      .toMatchTextContent("Recebimento não verificado");
+    await expect
+      .element(screen.getByTestId("hermes-briefing-residual-risk"))
+      .toMatchTextContent("continuam sendo um risco residual");
   });
 });

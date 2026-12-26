@@ -15,6 +15,11 @@ import {
   HermesWsRpcDefinitions,
 } from "@t3tools/contracts/hermesRpc";
 import {
+  BriefingRefusedError,
+  compileGovernedBriefing,
+  type GovernedBriefing,
+} from "@t3tools/hermes-core/briefing";
+import {
   canonicalizeJson,
   deliveryContentHash,
   deliveryRevision,
@@ -47,6 +52,7 @@ import { ancestors, childIndex, nodeIndex, progressOf } from "@t3tools/hermes-co
 import { redact, redactDeep } from "@t3tools/hermes-core/redact";
 import { assertRecord, assertSafe } from "@t3tools/hermes-core/store";
 import type {
+  BriefingManifest,
   Decision,
   Dependency,
   HermesEvent,
@@ -56,6 +62,7 @@ import type {
   Project,
 } from "@t3tools/hermes-core/types";
 import { validate } from "@t3tools/hermes-core/validate";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -80,6 +87,7 @@ import {
   type HermesDatabase,
   type ReconcileLinks,
 } from "./HermesSqlite.ts";
+import type { DispatchToThread } from "./hermesThreadDispatch.ts";
 import type { HermesCollection } from "./permissionTable.ts";
 
 type HermesMethod = keyof typeof HERMES_WS_METHODS;
@@ -95,6 +103,8 @@ export class HermesService extends Context.Service<
     readonly [Method in HermesMethod]: (
       session: HermesSession,
       input: Rpc.Payload<HermesRpc<Method>>,
+      /** Used only by `contextSend`, and only for a briefing that goes to a thread. */
+      dispatchToThread?: DispatchToThread,
     ) => Effect.Effect<Rpc.Success<HermesRpc<Method>>, Rpc.Error<HermesRpc<Method>>>;
   }
 >()("t3/hermes/HermesService") {}
@@ -140,6 +150,8 @@ const OPERATIONS: Record<HermesMethod, Operation> = {
   eventsList: { collection: "events", action: "read" },
   snapshotsList: { collection: "snapshots", action: "read" },
   backupVerify: { collection: "projects", action: "read" },
+  contextPreview: { collection: "projects", action: "read" },
+  contextManifests: { collection: "briefingManifests", action: "read" },
   projectsCreate: { collection: "projects", action: "create", fields: data },
   projectsUpdate: { collection: "projects", action: "update", fields: patch },
   projectsDelete: { collection: "projects", action: "delete" },
@@ -176,6 +188,7 @@ const OPERATIONS: Record<HermesMethod, Operation> = {
   snapshotsCreate: { collection: "snapshots", action: "create", fields: data },
   backupCreate: { collection: "projects", action: "backup" },
   backupRestore: { collection: "projects", action: "restore" },
+  contextSend: { collection: "projects", action: "brief" },
 };
 
 /** What must hold before any implementation of a method runs. */
@@ -218,6 +231,14 @@ export function describeHermesFailure(cause: unknown): string {
     : code;
 }
 
+/** Only the name of the error, because its message may repeat the text that was sent. */
+function failureTag(cause: Cause.Cause<unknown>): string {
+  const error = Cause.squash(cause);
+  const tag = field(error, "_tag");
+  if (typeof tag === "string") return tag;
+  return error instanceof Error ? error.name : "unknown";
+}
+
 /** Refuses exactly what the live service refuses, then reports that it has no storage. */
 function makeUnavailable(reason: string | undefined): HermesService["Service"] {
   const unavailable = (method: HermesMethod) => (session: HermesSession, input: unknown) =>
@@ -239,6 +260,8 @@ function makeUnavailable(reason: string | undefined): HermesService["Service"] {
     eventsList: unavailable("eventsList"),
     snapshotsList: unavailable("snapshotsList"),
     backupVerify: unavailable("backupVerify"),
+    contextPreview: unavailable("contextPreview"),
+    contextManifests: unavailable("contextManifests"),
     projectsCreate: unavailable("projectsCreate"),
     projectsUpdate: unavailable("projectsUpdate"),
     projectsDelete: unavailable("projectsDelete"),
@@ -260,6 +283,7 @@ function makeUnavailable(reason: string | undefined): HermesService["Service"] {
     snapshotsCreate: unavailable("snapshotsCreate"),
     backupCreate: unavailable("backupCreate"),
     backupRestore: unavailable("backupRestore"),
+    contextSend: unavailable("contextSend"),
   });
 }
 
@@ -278,7 +302,9 @@ type ReadMethod =
   | "nodesGet"
   | "eventsList"
   | "snapshotsList"
-  | "backupVerify";
+  | "backupVerify"
+  | "contextPreview"
+  | "contextManifests";
 type WriteMethod = Exclude<HermesMethod, ReadMethod>;
 /** Every write except the first one names the revision and the lineage it was based on. */
 type ExistingWrite = Exclude<WriteMethod, "projectsCreate">;
@@ -294,8 +320,6 @@ const HermesWriteFailure = Schema.Union([
   HermesConflictError,
   HermesLineageError,
 ]);
-type ReadFailure = typeof HermesReadFailure.Type;
-type WriteFailure = typeof HermesWriteFailure.Type;
 const isMissingBackup = Schema.is(HermesBackupNotFoundError);
 const isReadFailure = Schema.is(HermesReadFailure);
 const isWriteFailure = Schema.is(HermesWriteFailure);
@@ -362,6 +386,13 @@ function loadState(tx: HermesStoreTransaction, project: Project): HermesState {
   };
 }
 
+/** Loads the events only when the history can go into the briefing, because they are many. */
+function loadBriefingState(tx: HermesStoreTransaction, project: Project, withHistory: boolean) {
+  const cursor = { projectId: project.id, afterSequence: 0, limit: Number.MAX_SAFE_INTEGER };
+  const events = withHistory ? tx.events.list(cursor).map(({ event }) => event) : [];
+  return { ...loadState(tx, project), events };
+}
+
 interface Call {
   readonly method: WriteMethod;
   readonly session: HermesSession;
@@ -397,12 +428,14 @@ const IDENTIFIER_FIELDS: ReadonlyArray<string> = [
   "from",
   "id",
   "idempotencyKey",
+  "ids",
   "members",
   "node",
   "parent",
   "projectId",
   "replaces",
   "target",
+  "threadId",
   "to",
 ];
 
@@ -580,7 +613,7 @@ const findDependency = (
 
 const HANDLERS: {
   readonly [
-    Method in Exclude<ExistingWrite, "backupCreate" | "backupRestore">
+    Method in Exclude<ExistingWrite, "backupCreate" | "backupRestore" | "contextSend">
   ]: WriteHandler<Method>;
 } = {
   projectsUpdate: {
@@ -1145,6 +1178,38 @@ const project = (stored: StoredProject) => ({
 
 const EVENTS_PAGE = 100;
 
+type BriefingSelection = Pick<
+  Input<"contextPreview">,
+  "profile" | "scope" | "allowedCategories" | "maxChars"
+>;
+
+/** Compiles from what is stored now. No caller can hand in a text. */
+function compileBriefing(
+  call: Operating,
+  tx: HermesStoreTransaction,
+  { record: stored }: StoredProject,
+  { profile, scope, allowedCategories, maxChars }: BriefingSelection,
+  nowMs: number,
+): GovernedBriefing {
+  const state = loadBriefingState(tx, stored, allowedCategories.includes("history"));
+  const nodes = scope.type === "node" ? [...scope.ids] : [];
+  for (const id of nodes) requireRecord("nodes", state.nodes, id);
+  try {
+    return compileGovernedBriefing(state, {
+      p: stored.id,
+      scope: scope.type === "node" ? { type: "node", ids: nodes } : { type: "project" },
+      now: nowMs,
+      profile,
+      allowedCategories,
+      maxChars,
+      sha256: digest.sha256Hex,
+    });
+  } catch (cause) {
+    if (!(cause instanceof BriefingRefusedError)) throw invalid(call);
+    throw new HermesValidationError({ operation: operationOf(call), reason: cause.reason });
+  }
+}
+
 interface LiveHermesOptions {
   /** Only for tests: runs inside a restore, right before its event and its retry record. */
   readonly onBeforeRestoreAudit?: (() => void) | undefined;
@@ -1366,6 +1431,90 @@ export function makeLiveHermesService(
     });
   };
 
+  type SendInput = Input<"contextSend">;
+  /** `replay` is the answer that the same request already received. */
+  type PreparedSend =
+    | { readonly replay: unknown }
+    | { readonly call: Call; readonly briefing: GovernedBriefing };
+
+  /** Everything that can refuse a send, before anything leaves the server. */
+  const prepareSend = (session: HermesSession, input: SendInput): PreparedSend => {
+    const call = beginCall("contextSend", session, input);
+    const { projectId } = call;
+    return repository.read({ projectId }, (tx) => {
+      const admitted = admit(tx, call, input);
+      if (admitted.project === undefined) return { replay: admitted.replay };
+      authorizeRecord(call, input, { ...admitted.project.record });
+      const briefing = compileBriefing(call, tx, admitted.project, input, clock.nowMs());
+      // The person consented to one text. Any other one needs a new preview and a new consent.
+      if (briefing.presentedSha256 !== input.consentSha256) {
+        const { revision } = admitted.project;
+        throw conflicted("briefing", projectId, input.expectedRevision, revision);
+      }
+      return { call, briefing };
+    });
+  };
+
+  /** Records a send that happened: its manifest, its event, and its retry answer, or nothing. */
+  const recordSend = (call: Call, input: SendInput, briefing: GovernedBriefing): unknown => {
+    const { projectId, session, now } = call;
+    return repository.withTransaction({ projectId }, (tx) => {
+      const stored = tx.project();
+      if (stored === null) throw notFound("projects", projectId);
+      if (stored.lineageId !== input.lineageId) {
+        throw new HermesLineageError({
+          projectId,
+          expectedLineageId: redact(input.lineageId),
+          currentLineageId: stored.lineageId,
+        });
+      }
+      // The same request can finish twice, because a dispatch leaves room for others to run.
+      const replay = replayOf(tx, call);
+      if (replay !== undefined) return replay.response;
+      const authorization = authorizeRecord(call, input, { ...stored.record });
+      tx.authorize(authorization);
+      const { presentedMarkdown, notices: _notices, candidates: _candidates, ...facts } = briefing;
+      const { target } = input;
+      const manifest = withoutSecrets<BriefingManifest>({
+        ...facts,
+        id: ids.nextId("brf"),
+        p: projectId,
+        at: now,
+        by: authorization.authorship,
+        account: session.subject,
+        target,
+        authorizedSha256: input.consentSha256,
+        sentSha256: digest.sha256Hex(presentedMarkdown),
+        receivedStatus: "unverified",
+      });
+      const context: WriteContext = {
+        ...call,
+        tx,
+        state: emptyState(stored.record),
+        authorization,
+      };
+      const destination =
+        target.kind === "t3_thread" ? `Conversa ${target.threadId}` : "Exportação";
+      log(context, `Briefing enviado · ${manifest.id}`, {
+        entity: manifest.id,
+        after: `SHA-256 ${manifest.sentSha256}`,
+        reason: `${destination}, recebimento não verificado`,
+      });
+      const { lineageId } = stored;
+      const revision = tx.nextRevision();
+      const written = tx.briefingManifests.put({
+        projectId,
+        record: manifest,
+        expectedRevision: null,
+      });
+      expectWritten("briefingManifests", manifest.id, written);
+      appendEvents(context);
+      const response = { revision, projectId, lineageId, record: manifest };
+      remember(context, response);
+      return response;
+    });
+  };
+
   const readProject = <T>(
     projectId: string,
     work: (tx: HermesStoreTransaction, stored: StoredProject) => T,
@@ -1377,14 +1526,14 @@ export function makeLiveHermesService(
     });
 
   /** Fails with what the contract declares. Anything else is logged and reported as storage. */
-  const attempt = <Method extends HermesMethod, Failure>(
-    method: Method,
+  const attempt = <Value, Failure>(
+    method: HermesMethod,
     isExpected: (cause: unknown) => cause is Failure,
-    work: () => unknown,
-  ): Effect.Effect<Output<Method>, Failure | HermesUnavailableError> =>
-    Effect.suspend((): Effect.Effect<Output<Method>, Failure | HermesUnavailableError> => {
+    work: () => Value,
+  ): Effect.Effect<Value, Failure | HermesUnavailableError> =>
+    Effect.suspend((): Effect.Effect<Value, Failure | HermesUnavailableError> => {
       try {
-        return Effect.succeed(output(method, work()));
+        return Effect.succeed(work());
       } catch (cause) {
         if (isExpected(cause)) return Effect.fail(cause);
         const operation = HERMES_WS_METHODS[method];
@@ -1403,7 +1552,7 @@ export function makeLiveHermesService(
     <Method extends ReadMethod>(method: Method, work: (input: Input<Method>) => unknown) =>
     (session: HermesSession, input: Input<Method>) =>
       authorizeCall(method, session, input).pipe(
-        Effect.andThen(attempt<Method, ReadFailure>(method, isReadFailure, () => work(input))),
+        Effect.andThen(attempt(method, isReadFailure, () => output(method, work(input)))),
       );
   const write =
     <Method extends WriteMethod>(
@@ -1412,14 +1561,56 @@ export function makeLiveHermesService(
     ) =>
     (session: HermesSession, input: Input<Method>) =>
       authorizeCall(method, session, input).pipe(
-        Effect.andThen(
-          attempt<Method, WriteFailure>(method, isWriteFailure, () => work(session, input)),
-        ),
+        Effect.andThen(attempt(method, isWriteFailure, () => output(method, work(session, input)))),
       );
   const existing = <Method extends keyof typeof HANDLERS>(method: Method) =>
     write(method, (session, input) =>
       writeExisting(method, session, input as Input<Method> & ExistingInput),
     );
+
+  const contextSend: HermesService["Service"]["contextSend"] = Effect.fn(
+    "HermesService.contextSend",
+  )(function* (session, input, dispatchToThread) {
+    const operation = HERMES_WS_METHODS.contextSend;
+    yield* authorizeCall("contextSend", session, input);
+    const prepared = yield* attempt("contextSend", isWriteFailure, () =>
+      prepareSend(session, input),
+    );
+    if ("replay" in prepared) return output("contextSend", prepared.replay);
+    const { call, briefing } = prepared;
+    const record = attempt("contextSend", isWriteFailure, () =>
+      output("contextSend", recordSend(call, input, briefing)),
+    );
+    const { target } = input;
+    if (target.kind === "governed_export") return yield* record;
+    if (dispatchToThread === undefined) {
+      return yield* new HermesUnavailableError({ operation, reason: "thread_dispatch_missing" });
+    }
+    const { projectId, session: sender, idempotencyKey } = call;
+    const dispatched = dispatchToThread({
+      threadId: target.threadId,
+      dispatchKey: digest.sha256Hex(
+        canonicalizeJson([projectId, input.lineageId, sender.subject, idempotencyKey]),
+      ),
+      text: briefing.presentedMarkdown,
+    }).pipe(
+      Effect.catchCause((cause) =>
+        // Nothing is recorded, so the same request can be sent again.
+        Effect.logError("A Hermes briefing did not reach its thread", {
+          operation,
+          error: failureTag(cause),
+        }).pipe(
+          Effect.andThen(
+            Effect.fail(
+              new HermesUnavailableError({ operation, reason: "thread_dispatch_failed" }),
+            ),
+          ),
+        ),
+      ),
+    );
+    // A client that leaves between the two must not hide a message that was already sent.
+    return yield* Effect.uninterruptible(Effect.andThen(dispatched, record));
+  });
 
   return HermesService.of({
     projectsList: read("projectsList", () => ({
@@ -1482,6 +1673,19 @@ export function makeLiveHermesService(
     backupVerify: read("backupVerify", ({ projectId, backupId }) =>
       readProject(projectId, () => verifiedBackup(projectId, backupId)),
     ),
+    contextPreview: read("contextPreview", ({ projectId, ...selection }) =>
+      readProject(projectId, (tx, stored) => ({
+        ...compileBriefing({ method: "contextPreview" }, tx, stored, selection, clock.nowMs()),
+        projectId,
+        lineageId: stored.lineageId,
+        revision: stored.revision,
+      })),
+    ),
+    contextManifests: read("contextManifests", ({ projectId }) =>
+      readProject(projectId, (tx) => ({
+        manifests: tx.briefingManifests.list({ projectId }).toReversed(),
+      })),
+    ),
     projectsCreate: write("projectsCreate", createProject),
     projectsUpdate: existing("projectsUpdate"),
     projectsDelete: existing("projectsDelete"),
@@ -1503,5 +1707,6 @@ export function makeLiveHermesService(
     snapshotsCreate: existing("snapshotsCreate"),
     backupCreate: write("backupCreate", createBackup),
     backupRestore: write("backupRestore", restoreBackup),
+    contextSend,
   });
 }

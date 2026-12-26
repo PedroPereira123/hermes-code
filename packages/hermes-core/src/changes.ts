@@ -19,6 +19,7 @@ export const COLLECTIONS = [
   "presets",
   "supervision",
   "learningLog",
+  "briefingManifests",
 ] as const;
 export type Collection = (typeof COLLECTIONS)[number];
 

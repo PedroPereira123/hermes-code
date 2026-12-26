@@ -46,6 +46,8 @@ const HERMES_BINDINGS = {
   eventsList: bind(HERMES_WS_METHODS.eventsList),
   snapshotsList: bind(HERMES_WS_METHODS.snapshotsList),
   backupVerify: bind(HERMES_WS_METHODS.backupVerify),
+  contextPreview: bind(HERMES_WS_METHODS.contextPreview),
+  contextManifests: bind(HERMES_WS_METHODS.contextManifests),
 
   projectsCreate: bind(HERMES_WS_METHODS.projectsCreate),
   projectsUpdate: bind(HERMES_WS_METHODS.projectsUpdate),
@@ -68,6 +70,7 @@ const HERMES_BINDINGS = {
   snapshotsCreate: bind(HERMES_WS_METHODS.snapshotsCreate),
   backupCreate: bind(HERMES_WS_METHODS.backupCreate),
   backupRestore: bind(HERMES_WS_METHODS.backupRestore),
+  contextSend: bind(HERMES_WS_METHODS.contextSend),
 };
 
 /** The RPC tags this panel can call, read from the bindings themselves. */
@@ -75,7 +78,9 @@ export const HERMES_RPC_METHOD_LIST: ReadonlyArray<HermesTag> = Object.values(HE
   ({ tag }) => tag,
 );
 
-type HermesInput<M extends HermesMethod> = EnvironmentRpcInput<(typeof HERMES_WS_METHODS)[M]>;
+export type HermesInput<M extends HermesMethod> = EnvironmentRpcInput<
+  (typeof HERMES_WS_METHODS)[M]
+>;
 export type HermesOutput<M extends HermesMethod> = EnvironmentRpcSuccess<
   (typeof HERMES_WS_METHODS)[M]
 >;
@@ -117,6 +122,8 @@ export function createLiveHermesClient(
     eventsList: call(HERMES_BINDINGS.eventsList),
     snapshotsList: call(HERMES_BINDINGS.snapshotsList),
     backupVerify: call(HERMES_BINDINGS.backupVerify),
+    contextPreview: call(HERMES_BINDINGS.contextPreview),
+    contextManifests: call(HERMES_BINDINGS.contextManifests),
 
     projectsCreate: call(HERMES_BINDINGS.projectsCreate),
     projectsUpdate: call(HERMES_BINDINGS.projectsUpdate),
@@ -139,6 +146,7 @@ export function createLiveHermesClient(
     snapshotsCreate: call(HERMES_BINDINGS.snapshotsCreate),
     backupCreate: call(HERMES_BINDINGS.backupCreate),
     backupRestore: call(HERMES_BINDINGS.backupRestore),
+    contextSend: call(HERMES_BINDINGS.contextSend),
   };
 }
 
@@ -158,7 +166,11 @@ export type HermesUiError =
       readonly currentLineageId: string;
     }
   | { readonly kind: "authorization" }
-  | { readonly kind: "validation" }
+  | {
+      readonly kind: "validation";
+      /** Why a briefing was refused, when the reason is one that the person can act on. */
+      readonly refusal?: "limit_too_small" | "residual_secret";
+    }
   | { readonly kind: "not_found" }
   | { readonly kind: "unknown" };
 
@@ -180,6 +192,13 @@ const CONNECTION_FAILURE_TAGS: ReadonlySet<unknown> = new Set([
   "EnvironmentNotRegisteredError",
   "RpcClientError",
 ]);
+
+/** Reads the code alone: what follows it is for the server's own records. */
+const refusalOf = (reason: string | undefined) => {
+  if (reason === "limit_too_small") return { refusal: "limit_too_small" } as const;
+  if (reason?.startsWith("residual_secret")) return { refusal: "residual_secret" } as const;
+  return {};
+};
 
 /**
  * Reduces a failure to what the panel may show. The original message, stack and payload stay out,
@@ -205,7 +224,7 @@ export function classifyHermesError(error: unknown): HermesUiError {
   }
   if (isUnavailable(error)) return { kind: "unavailable" };
   if (isAuthorization(error)) return { kind: "authorization" };
-  if (isValidation(error)) return { kind: "validation" };
+  if (isValidation(error)) return { kind: "validation", ...refusalOf(error.reason) };
   if (isNotFound(error)) return { kind: "not_found" };
   if (Predicate.hasProperty(error, "_tag") && CONNECTION_FAILURE_TAGS.has(error._tag)) {
     return { kind: "unavailable" };

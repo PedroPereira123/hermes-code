@@ -56,7 +56,7 @@ interface TabProps {
 const nodeName = (roadmap: Roadmap, id: string) =>
   roadmap.nodes.find(({ record }) => record.id === id)?.record.title ?? id;
 
-const Muted = ({ children }: { readonly children: ReactNode }) => (
+export const Muted = ({ children }: { readonly children: ReactNode }) => (
   <p className="text-muted-foreground text-sm">{children}</p>
 );
 
@@ -913,7 +913,7 @@ type Loaded<A> =
   | { readonly status: "failed" }
   | { readonly status: "ready"; readonly value: A };
 
-type ProjectRead<A> = (rpc: HermesClient, projectId: string) => Promise<A>;
+export type ProjectRead<A> = (rpc: HermesClient, projectId: string) => Promise<A>;
 
 const settle = <A,>(reading: Promise<A>): Promise<Loaded<A>> =>
   reading.then(
@@ -922,7 +922,7 @@ const settle = <A,>(reading: Promise<A>): Promise<Loaded<A>> =>
   );
 
 /** Reads something the roadmap leaves out. `run` must be a constant, not a closure. */
-function useProjectRead<A>(rpc: HermesClient, projectId: string, run: ProjectRead<A>) {
+export function useProjectRead<A>(rpc: HermesClient, projectId: string, run: ProjectRead<A>) {
   const [loaded, setLoaded] = useState<Loaded<A>>({ status: "loading" });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Asks the server for the records of the project on screen.
   useEffect(() => {
@@ -942,7 +942,7 @@ function useProjectRead<A>(rpc: HermesClient, projectId: string, run: ProjectRea
 }
 
 /** Shown while a read is under way or after it failed. */
-function ReadPending({
+export function ReadPending({
   loaded,
   onRetry,
 }: {

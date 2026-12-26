@@ -8,6 +8,13 @@ import {
   HermesApprovalRequest,
   HermesAuthorizationError,
   HermesBackupManifest,
+  HermesBriefingCategory,
+  HermesBriefingManifest,
+  HermesBriefingMaxChars,
+  HermesBriefingPreview,
+  HermesBriefingProfile,
+  HermesBriefingScope,
+  HermesBriefingTarget,
   HermesConflictError,
   HermesCriterion,
   HermesDecision,
@@ -28,6 +35,7 @@ import {
   HermesRestoreReport,
   HermesReview,
   HermesRoadmapSummary,
+  HermesSha256,
   HermesSnapshot,
   HermesUnavailableError,
   HermesValidationError,
@@ -41,6 +49,8 @@ export const HERMES_WS_METHODS = {
   eventsList: "hermes.events.list",
   snapshotsList: "hermes.snapshots.list",
   backupVerify: "hermes.backup.verify",
+  contextPreview: "hermes.context.preview",
+  contextManifests: "hermes.context.manifests",
 
   projectsCreate: "hermes.projects.create",
   projectsUpdate: "hermes.projects.update",
@@ -63,6 +73,7 @@ export const HERMES_WS_METHODS = {
   snapshotsCreate: "hermes.snapshots.create",
   backupCreate: "hermes.backup.create",
   backupRestore: "hermes.backup.restore",
+  contextSend: "hermes.context.send",
 } as const;
 
 /**
@@ -130,6 +141,13 @@ const decisionFields = {
   replaces: Schema.optionalKey(Schema.NullOr(HermesId)),
   relations: Schema.optionalKey(Schema.Array(HermesDecisionRelation)),
 };
+/** What a briefing is compiled from. A send repeats it, and the server compiles it again. */
+const briefingSelection = {
+  profile: HermesBriefingProfile,
+  scope: HermesBriefingScope,
+  allowedCategories: Schema.Array(HermesBriefingCategory),
+  maxChars: HermesBriefingMaxChars,
+};
 
 const HermesRpcInputs = {
   // An empty struct accepts every object, so an empty record is what refuses unknown keys.
@@ -144,6 +162,8 @@ const HermesRpcInputs = {
   }),
   snapshotsList: Schema.Struct(project),
   backupVerify: Schema.Struct({ ...project, backupId: HermesId }),
+  contextPreview: Schema.Struct({ ...project, ...briefingSelection }),
+  contextManifests: Schema.Struct(project),
 
   projectsCreate: Schema.Struct({
     ...initialProjectCreate,
@@ -243,6 +263,14 @@ const HermesRpcInputs = {
   }),
   backupCreate: Schema.Struct(projectWrite),
   backupRestore: Schema.Struct({ ...projectWrite, backupId: HermesId }),
+  contextSend: Schema.Struct({
+    ...projectWrite,
+    ...briefingSelection,
+    target: HermesBriefingTarget,
+    consent: Schema.Literal(true),
+    /** The digest of the preview that the person read. Any other text is refused. */
+    consentSha256: HermesSha256,
+  }),
 };
 
 const readErrors = [
@@ -267,8 +295,9 @@ const ProjectEntry = Schema.Struct({
   linkState: HermesLinkState,
 });
 const SnapshotEntry = Schema.Struct({ ...revision, record: HermesSnapshot });
+const ManifestEntry = Schema.Struct({ ...revision, record: HermesBriefingManifest });
 
-/** Every Hermes RPC, seven reads and then twenty-one writes. */
+/** Every Hermes RPC, nine reads and then twenty-two writes. */
 export const HermesWsRpcDefinitions = [
   Rpc.make(HERMES_WS_METHODS.projectsList, {
     payload: HermesRpcInputs.projectsList,
@@ -310,6 +339,16 @@ export const HermesWsRpcDefinitions = [
       valid: Schema.Boolean,
       problems: Schema.Array(Schema.String),
     }),
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.contextPreview, {
+    payload: HermesRpcInputs.contextPreview,
+    success: HermesBriefingPreview,
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.contextManifests, {
+    payload: HermesRpcInputs.contextManifests,
+    success: Schema.Struct({ manifests: Schema.Array(ManifestEntry) }),
     error: HermesReadError,
   }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
   Rpc.make(HERMES_WS_METHODS.projectsCreate, {
@@ -415,6 +454,11 @@ export const HermesWsRpcDefinitions = [
   Rpc.make(HERMES_WS_METHODS.backupRestore, {
     payload: HermesRpcInputs.backupRestore,
     success: HermesRestoreReport,
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.contextSend, {
+    payload: HermesRpcInputs.contextSend,
+    success: written(HermesBriefingManifest),
     error: HermesWriteError,
   }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
 ] as const;

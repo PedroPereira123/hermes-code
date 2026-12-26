@@ -471,6 +471,7 @@ jobs:
           }
           suite hermes-persistence apps/server src/hermes/HermesPersistence.test.ts
           suite hermes-service apps/server src/hermes/HermesService.test.ts
+          suite hermes-context-briefing apps/server src/hermes/HermesContextBriefing.integration.test.ts
           HERMES_LOAD_METRICS_PATH="$root/t3-summary/hermes-load-metrics.json" \
             suite hermes-real-server apps/server src/hermes/HermesRealServer.integration.test.ts
           suite hermes-wave4-e2e apps/server src/hermes/HermesWave4E2E.integration.test.ts
@@ -675,7 +676,7 @@ jobs:
             "t1-windows": "t1-windows-regression",
           };
           // One job uploads both mutation summaries, each under the name of its catalog.
-          const mutationTotals = { "t2-mutations": 22, "t3-mutations": 18 };
+          const mutationTotals = { "t2-mutations": 22, "t3-mutations": 24 };
           const inactive = [];
           const statuses = ["PASS", "FAIL", "NOT_RUN", "BLOCKED"];
 

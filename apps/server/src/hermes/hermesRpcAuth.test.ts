@@ -81,6 +81,19 @@ const projectData = {
   team: [1],
 };
 
+const briefing = {
+  profile: "execution",
+  scope: { type: "node", ids: ["n1"] },
+  allowedCategories: ["overview", "progress"],
+  maxChars: 120_000,
+};
+const briefingSend = {
+  ...briefing,
+  target: { kind: "t3_thread", threadId: "t1" },
+  consent: true,
+  consentSha256: "a".repeat(64),
+};
+
 const reads: Array<[Tag, unknown]> = [
   [HERMES_WS_METHODS.projectsList, {}],
   [HERMES_WS_METHODS.projectsGet, project],
@@ -89,6 +102,8 @@ const reads: Array<[Tag, unknown]> = [
   [HERMES_WS_METHODS.eventsList, { ...project, cursor: "e1", limit: 50 }],
   [HERMES_WS_METHODS.snapshotsList, project],
   [HERMES_WS_METHODS.backupVerify, { ...project, backupId: "b1" }],
+  [HERMES_WS_METHODS.contextPreview, { ...project, ...briefing }],
+  [HERMES_WS_METHODS.contextManifests, project],
 ];
 // Each input fills in every field of its contract, so a field the table refuses would show.
 const writes: Array<[Tag, unknown]> = [
@@ -170,6 +185,7 @@ const writes: Array<[Tag, unknown]> = [
   [HERMES_WS_METHODS.snapshotsCreate, { ...projectWrite, data: { label: "Marco 1" } }],
   [HERMES_WS_METHODS.backupCreate, projectWrite],
   [HERMES_WS_METHODS.backupRestore, { ...projectWrite, backupId: "b1" }],
+  [HERMES_WS_METHODS.contextSend, { ...projectWrite, ...briefingSend }],
 ];
 
 const existingProjectWrites = writes.filter(([tag]) => tag !== HERMES_WS_METHODS.projectsCreate);
@@ -235,9 +251,9 @@ const decodes = (tag: Tag, input: unknown) => {
 };
 
 describe("Hermes RPC authorization", () => {
-  it("covers all 28 methods: 7 reads and 21 writes", () => {
-    expect(reads).toHaveLength(7);
-    expect(writes).toHaveLength(21);
+  it("covers all 31 methods: 9 reads and 22 writes", () => {
+    expect(reads).toHaveLength(9);
+    expect(writes).toHaveLength(22);
     expect([...reads, ...writes].map(([tag]) => tag).sort()).toEqual(
       Object.values(HERMES_WS_METHODS).sort(),
     );
@@ -317,6 +333,32 @@ describe("Hermes RPC inputs are strict", () => {
     }),
   );
 
+  it.effect.each([
+    { consent: false },
+    { consent: undefined },
+    { consentSha256: undefined },
+    { consentSha256: "A".repeat(64) },
+    { maxChars: 120_001 },
+    { maxChars: 0 },
+    { maxChars: 10.5 },
+    { profile: "tudo" },
+    { allowedCategories: ["segredos"] },
+    { allowedCategories: undefined },
+    { scope: { type: "node", ids: [] } },
+    { scope: { type: "project", ids: ["n1"] } },
+    { target: { kind: "t3_thread" } },
+    { target: { kind: "email" } },
+    { presentedMarkdown: "texto do cliente" },
+  ])("refuses a briefing with %j", (change) =>
+    Effect.gen(function* () {
+      const input = { ...projectWrite, ...briefingSend, ...change };
+      expect(decodes(HERMES_WS_METHODS.contextSend, input)).toBe("Failure");
+      expect(yield* callService(HERMES_WS_METHODS.contextSend, input)).toMatchObject({
+        _tag: "HermesValidationError",
+      });
+    }),
+  );
+
   it("creates a project without a revision or a lineage, which it does not have yet", () => {
     const input = { ...project, idempotencyKey: "k1", data: projectData };
     expect(decodes(HERMES_WS_METHODS.projectsCreate, input)).toBe("Success");
@@ -325,8 +367,8 @@ describe("Hermes RPC inputs are strict", () => {
     );
   });
 
-  it("covers all 20 writes to an existing project", () => {
-    expect(existingProjectWrites).toHaveLength(20);
+  it("covers all 21 writes to an existing project", () => {
+    expect(existingProjectWrites).toHaveLength(21);
   });
 
   it.effect.each(existingProjectWrites)(

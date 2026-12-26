@@ -141,6 +141,7 @@ export const HERMES_PERMISSIONS: Readonly<Record<HermesCollection, CollectionPol
       list: { access: "read", fields: [], allProjects: true },
       backup: { access: "write", fields: [] },
       restore: { access: "write", fields: [] },
+      brief: { access: "write", fields: [] },
     },
     fields: {
       ...all("key", "id"),
@@ -376,6 +377,30 @@ export const HERMES_PERMISSIONS: Readonly<Record<HermesCollection, CollectionPol
     locks: [],
     // The server appends an event for each write, in the name of the session that made it.
     stamps: [{ action: "append", set: { by: "authorship", account: "subject" } }],
+  },
+  briefingManifests: {
+    rpcAccess: "read_only",
+    read: true,
+    create: false,
+    update: false,
+    delete: false,
+    acts: {},
+    fields: {
+      ...all("key", "id", "p"),
+      ...all("server", "profile", "allowedCategories", "includedSections", "omittedCategories"),
+      ...all("server", "warnings", "redactionCount", "maxChars", "constructedChars"),
+      ...all("server", "presentedChars", "constructedSha256", "presentedSha256"),
+      ...all("server", "authorizedSha256", "sentSha256", "receivedStatus"),
+      ...within("server", "scope", "type", "ids"),
+      ...within("server", "target", "kind", "threadId"),
+      ...eachOf("server", "omittedItems", "id", "title", "reason"),
+      ...eachOf("server", "manifestEntries", "id", "title", "source", "version", "updated"),
+      ...eachOf("server", "manifestEntries", "status", "url", "relation", "origin"),
+      ...all("stamp", "at", "by", "account"),
+    },
+    locks: [],
+    // Only a governed send appends one, in the name of the session that consented to it.
+    stamps: [{ action: "append", set: { at: "now", by: "authorship", account: "subject" } }],
   },
   agentRuns: denied({
     ...all("denied", "id", "p", "agent", "node", "start", "end", "objective", "handoff"),

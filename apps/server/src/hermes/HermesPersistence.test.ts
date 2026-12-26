@@ -141,6 +141,25 @@ function sealWal(wal: Buffer, bigEndian = false): Buffer {
   return wal;
 }
 
+/** A database as the first release left it, with one project inside. */
+const firstSchema = Effect.gen(function* () {
+  const stateDir = yield* temporaryDirectory;
+  expect(tagOf(() => openDatabase(stateDir, { failAtMigration: 2 }))).toBe("HermesMigrationError");
+  withSqlite(databasePath(stateDir), (db) => {
+    const data = JSON.stringify(project("p1"));
+    db.exec("INSERT INTO hermes_meta VALUES ('lineage_id', 'lin-antiga'), ('created_at', 'x')");
+    db.prepare(
+      `INSERT INTO hermes_projects (id, lineage_id, revision, link_state, data_json, created_at, updated_at)
+       VALUES ('p1', 'lin-antiga', 4, 'active', ?, ?, ?)`,
+    ).run(data, NOW, NOW);
+    db.prepare("INSERT INTO hermes_nodes VALUES ('p1', 'n1', 3, '{\"id\":\"n1\"}')").run();
+    db.prepare(
+      "INSERT INTO hermes_events (project_id, id, data_json) VALUES ('p1', 'ev-1', '{}')",
+    ).run();
+  });
+  return stateDir;
+});
+
 describe("migrations", () => {
   it.effect("HC3-E1 creates the schema once and leaves the T3 database alone", () =>
     Effect.gen(function* () {
@@ -160,7 +179,11 @@ describe("migrations", () => {
       expect(second.db.prepare("SELECT value FROM hermes_meta").all()).toEqual(lineage);
       expect(second.close()).toBe(true);
 
-      expect(applied).toMatchObject([{ version: 1, checksum: expect.stringMatching(/^\w{64}$/) }]);
+      const checksum = expect.stringMatching(/^\w{64}$/);
+      expect(applied).toMatchObject([
+        { version: 1, name: "initial", checksum },
+        { version: 2, name: "briefing_manifests", checksum },
+      ]);
       expect(readSqliteUserVersion(databasePath(stateDir))).toBe(CURRENT_SCHEMA_VERSION);
       expect(sha256(t3)).toBe(before);
     }),
@@ -195,8 +218,69 @@ describe("migrations", () => {
       expect(left).toEqual([0, 0]);
 
       const retried = openDatabase(stateDir);
-      expect(retried.db.prepare("SELECT version FROM hermes_migrations").all()).toHaveLength(1);
+      expect(retried.db.prepare("SELECT version FROM hermes_migrations").all()).toHaveLength(2);
       expect(retried.close()).toBe(true);
+    }),
+  );
+
+  it.effect("adds the second schema to a database of the first one and keeps its data", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* firstSchema;
+      const read = () => withSqlite(databasePath(stateDir), dumpRows);
+      const before = read();
+      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(1);
+      expect(before.hermes_briefing_manifests).toBeUndefined();
+      expect(before.hermes_migrations).toMatchObject([
+        // The published first migration must never change, or this database would be refused.
+        { checksum: "0e92adde1a159187c65f866fd20923ce2e69ff21ab026ab9b37beeb736d9e9d6" },
+      ]);
+
+      expect(openDatabase(stateDir).close()).toBe(true);
+      const { hermes_migrations: migrations, ...after } = read();
+      expect(migrations).toMatchObject([...(before.hermes_migrations ?? []), { version: 2 }]);
+      const { hermes_migrations: _first, ...data } = before;
+      expect(after).toEqual({ ...data, hermes_briefing_manifests: [] });
+      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(2);
+    }),
+  );
+
+  it.effect("rolls a failed second migration back and leaves the first schema usable", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* firstSchema;
+      const before = withSqlite(databasePath(stateDir), dumpRows);
+      expect(propertiesOf(() => openDatabase(stateDir, { failAtMigration: 2 }))).toMatchObject({
+        _tag: "HermesMigrationError",
+        reason: "injected_failure",
+      });
+      expect(withSqlite(databasePath(stateDir), dumpRows)).toEqual(before);
+      expect(openDatabase(stateDir).close()).toBe(true);
+    }),
+  );
+
+  it.effect("refuses the next schema without a byte written, in the header and in the WAL", () =>
+    Effect.gen(function* () {
+      const next = CURRENT_SCHEMA_VERSION + 1;
+      const live = yield* temporaryDirectory;
+      const crashed = yield* temporaryDirectory;
+      openDatabase(live).close();
+      withSqlite(databasePath(live), (db) => {
+        db.exec(`PRAGMA user_version = ${next}`);
+        for (const suffix of ["", "-wal"]) {
+          NodeFS.copyFileSync(databasePath(live) + suffix, databasePath(crashed) + suffix);
+        }
+      });
+      expect(readSqliteUserVersion(databasePath(live))).toBe(next);
+      expect(readSqliteUserVersion(databasePath(crashed))).toBe(CURRENT_SCHEMA_VERSION);
+      expect(readSqliteWalUserVersion(databasePath(crashed))).toBe(next);
+      for (const directory of [live, crashed]) {
+        const before = fingerprint(directory);
+        expect(propertiesOf(() => openDatabase(directory))).toMatchObject({
+          _tag: "HermesNewerSchemaError",
+          found: next,
+          supported: CURRENT_SCHEMA_VERSION,
+        });
+        expect(fingerprint(directory)).toEqual(before);
+      }
     }),
   );
 
@@ -254,7 +338,7 @@ describe("migrations", () => {
     ["with a damaged header", (wal) => flip(wal, 12), null],
     ["with a damaged first page", (wal) => flip(wal, WAL_HEADER + 24 + 200), null],
     ["with a damaged first frame checksum", (wal) => flip(wal, WAL_HEADER + 16), null],
-    ["with a damaged last page", (wal) => flip(wal, wal.length - 1), 1],
+    ["with a damaged last page", (wal) => flip(wal, wal.length - 1), CURRENT_SCHEMA_VERSION],
     [
       "with a last frame that another checksum continues",
       (wal) => {
@@ -263,7 +347,7 @@ describe("migrations", () => {
         );
         return Buffer.concat([wal.subarray(0, -frameSizeOf(wal)), alone.subarray(32)]);
       },
-      1,
+      CURRENT_SCHEMA_VERSION,
     ],
   ];
 
@@ -829,6 +913,99 @@ describe("backup and restore", () => {
       const saved = NodeFS.readdirSync(stateDir).filter((name) => name.includes("before-restore"));
       expect(saved).toEqual(["hermes.sqlite.before-restore-2026-01-03T00-00-00.000Z"]);
       expect(withSqlite(NodePath.join(stateDir, saved[0] ?? ""), dumpRows)).toEqual(before);
+    }),
+  );
+
+  it.effect("restores the briefing manifests of one project and leaves those of another", () =>
+    Effect.gen(function* () {
+      const { service, database, client } = yield* withBackup();
+      const other = makeClient(service, "p2");
+      yield* other.create("Outro projeto");
+      const send = Effect.fn("send")(function* (from: typeof client) {
+        yield* from.refresh();
+        const selection = {
+          profile: "briefing",
+          scope: { type: "project" },
+          allowedCategories: ["overview"],
+          maxChars: 4000,
+        };
+        const { value: preview } = yield* from.read("contextPreview", selection);
+        const sent = yield* from.write("contextSend", {
+          ...selection,
+          target: { kind: "governed_export" },
+          consent: true,
+          consentSha256: preview.presentedSha256,
+        });
+        expect(sent.tag).toBe("ok");
+        return sent.value.record;
+      });
+      const manifestsOf = (from: typeof client) =>
+        from
+          .read("contextManifests")
+          .pipe(
+            Effect.map(({ value }) =>
+              value.manifests.map((entry: { record: unknown }) => entry.record),
+            ),
+          );
+      const kept = yield* send(client);
+      yield* client.refresh();
+      const { value: backup } = yield* client.write("backupCreate");
+      expect(backup.records.briefingManifests).toBe(1);
+      const verified = yield* client.read("backupVerify", { backupId: backup.backupId });
+      expect(verified.value).toMatchObject({ valid: true, problems: [] });
+
+      yield* client.refresh();
+      yield* send(client);
+      const first = yield* send(other);
+      const second = yield* send(other);
+      const report = database.restoreBackupInPlace("p1", String(backup.backupId), LATER);
+      expect(report.records.briefingManifests).toBe(1);
+      expect(yield* manifestsOf(client)).toEqual([kept]);
+      expect(yield* manifestsOf(other)).toEqual([second, first]);
+    }),
+  );
+
+  it.effect("accepts a backup of the first schema, which has no manifests table", () =>
+    Effect.gen(function* () {
+      const old = yield* firstSchema;
+      const backupId = "bkp-antigo";
+      const stateDir = yield* temporaryDirectory;
+      NodeFS.mkdirSync(NodePath.join(stateDir, "hermes-backups"));
+      const file = backupFile(stateDir, backupId);
+      withSqlite(databasePath(old), (db) => db.exec(`VACUUM INTO '${file}'`));
+      const records = {
+        nodes: 1,
+        dependencies: 0,
+        milestones: 0,
+        approvals: 0,
+        decisions: 0,
+        evidence: 0,
+        snapshots: 0,
+        links: 0,
+        events: 1,
+      };
+      const manifest = {
+        backupId,
+        projectId: "p1",
+        lineageId: "lin-antiga",
+        revision: 4,
+        records,
+        schemaVersion: 1,
+        createdAt: NOW,
+        sha256: sha256(file),
+      };
+      NodeFS.writeFileSync(manifestFile(stateDir, backupId), JSON.stringify(manifest));
+
+      const database = openDatabase(stateDir);
+      expect(database.verifyBackup("p1", backupId)).toMatchObject({ valid: true, problems: [] });
+      const report = database.restoreBackupInPlace("p1", backupId, LATER);
+      expect(report.records).toEqual({ ...records, briefingManifests: 0 });
+      expect(database.close()).toBe(true);
+
+      // The offline restore swaps the old file in whole and then migrates it.
+      const offline = restoreBackupOffline(stateDir, backupId, LATER);
+      expect(offline.records).toEqual({ ...records, briefingManifests: 0 });
+      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(CURRENT_SCHEMA_VERSION);
     }),
   );
 

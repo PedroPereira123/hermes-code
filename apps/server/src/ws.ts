@@ -184,6 +184,7 @@ import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HermesService from "./hermes/HermesService.ts";
 import { makeHermesRpcHandlers } from "./hermes/hermesRpcHandlers.ts";
+import { makeThreadDispatch } from "./hermes/hermesThreadDispatch.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -3511,7 +3512,33 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
 
 const layerHermesWsRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
   HermesWsRpcGroup.toLayer(
-    Effect.map(HermesService.HermesService, (hermes) => makeHermesRpcHandlers(hermes, session)),
+    Effect.gen(function* () {
+      const hermes = yield* HermesService.HermesService;
+      const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+      const intakeContext = yield* Effect.context<
+        | ThreadManagementService.ThreadManagementService
+        | ThreadLaunchService.ThreadLaunchService
+        | FileSystem.FileSystem
+        | ServerConfig.ServerConfig
+        | ServerSettings.ServerSettingsService
+        | DocumentText.DocumentText
+      >();
+      // The same intake as a message typed in the thread, with the rights of the same session.
+      const dispatchToThread = makeThreadDispatch((command) =>
+        startup.enqueueCommand(
+          ThreadMessageIntake.dispatchCommand(command, {
+            managesProviders: session.scopes.includes(AuthProvidersManageScope),
+          }).pipe(
+            Effect.provide(intakeContext),
+            Effect.provideService(
+              CanRememberProjectApproval,
+              session.scopes.includes(AuthSettingsWriteScope),
+            ),
+          ),
+        ),
+      );
+      return makeHermesRpcHandlers(hermes, session, dispatchToThread);
+    }),
   );
 
 const layerWsRpc = (

@@ -1,5 +1,6 @@
 import type {
   ApprovalRequest,
+  BriefingManifest,
   Decision,
   Dependency,
   Evidence,
@@ -132,6 +133,7 @@ export interface HermesTransaction {
   readonly decisions: EntityRepository<Decision>;
   readonly evidence: EntityRepository<Evidence>;
   readonly snapshots: EntityRepository<Snapshot>;
+  readonly briefingManifests: EntityRepository<BriefingManifest>;
   readonly links: EntityRepository<Link>;
   readonly events: EventRepository;
   readonly idempotency: IdempotencyRepository;
