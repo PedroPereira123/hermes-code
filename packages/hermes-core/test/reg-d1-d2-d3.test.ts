@@ -14,10 +14,11 @@ import {
 } from "../src/ops.ts";
 import { progressOf } from "../src/progress.ts";
 import { undeclaredPaths } from "../src/schema.ts";
-import { applyImport, DEFAULT_MAPPING } from "../src/sync.ts";
+import { applyImport, DEFAULT_MAPPING, type MappingInput, type SnapshotItem } from "../src/sync.ts";
 import type { Criterion, Dependency, HermesNode, HermesState } from "../src/types.ts";
 import { validate } from "../src/validate.ts";
 import { demoSnapshot } from "./support/githubDemo.ts";
+import { must } from "./support/must.ts";
 import { seed } from "./support/seed.ts";
 import { EXECUTED, nodeById, projectIds, testNode, testState } from "./support/state.ts";
 import { FIXED_ISO, createNodeSha256Digest, createTestDeps } from "./support/testPorts.ts";
@@ -809,6 +810,324 @@ describe("NB-10: an open request never outlives the delivery it was made for", (
     updateNode(s, "leaf", { execution: "in_progress" }, deps);
     const kept = [closed, risk, elsewhere].map(({ deliveryRevision }) => deliveryRevision);
     NodeAssert.deepEqual(kept, ["rev-1", "rev-1", "rev-1"]);
+  });
+});
+
+/** A project at GitHub that each test changes and then reads again, with its local records. */
+function github() {
+  const s = seed();
+  const deps = createTestDeps();
+  const snapshot = demoSnapshot();
+  const item = (number: number): SnapshotItem =>
+    must(
+      snapshot.items.find((entry) => entry.number === number),
+      `item ${number}`,
+    );
+  const node = (number: number): HermesNode => {
+    const { nodeId } = item(number);
+    return must(
+      s.nodes.find((entry) => entry.external?.nodeId === nodeId),
+      `node ${number}`,
+    );
+  };
+  const place = (number: number, parent: number | null) => {
+    item(number).parentNodeId = parent === null ? null : (item(parent).nodeId ?? null);
+  };
+  const add = (number: number, parent: number | null) => {
+    const names = { nodeId: `N_${number}`, itemId: `I_${number}`, title: `Item ${number}` };
+    snapshot.items.push({ ...structuredClone(item(4)), number, blockedBy: [], ...names });
+    place(number, parent);
+  };
+  const remove = (number: number) => {
+    snapshot.items = snapshot.items.filter((entry) => entry.number !== number);
+  };
+  const status = (number: number, value: string) => {
+    const fields = [{ fieldId: "S", name: "Status", type: "single_select", value }];
+    Object.assign(item(number), { state: "OPEN", stateReason: null, fields });
+  };
+  const read = (mapping: MappingInput = DEFAULT_MAPPING) =>
+    applyImport(s, structuredClone(snapshot), deps, mapping);
+  /** An open request that names the first delivery of `target`. */
+  const request = (target: HermesNode) => {
+    const approval = createApproval(s, { ...DELIVERY, p: target.p, node: target.id }, deps);
+    approval.deliveryRevision = "rev-1";
+    return approval;
+  };
+  const withdrawals = (target: HermesNode) =>
+    s.events.filter(
+      (event) => event.node === target.id && event.title.startsWith("Aceite desatualizado"),
+    ).length;
+  return { s, deps, item, node, place, add, remove, status, read, request, withdrawals };
+}
+
+type Standing = Pick<HermesNode, "review" | "approval">;
+const APPROVED: Standing = { review: "approved", approval: "approved" };
+const OPEN_OR_REFUSED: ReadonlyArray<Standing> = [
+  { review: "not_requested", approval: "rejected" },
+  { review: "in_review", approval: "awaiting" },
+  { review: "changes_requested", approval: "awaiting" },
+];
+/** What a reset leaves: only an acceptance that existed is recorded. */
+const resetFrom = ({ review, approval }: Standing) => ({
+  review: "not_requested",
+  approval: "awaiting",
+  recorded: approval === "approved" ? [review, approval] : null,
+});
+
+describe("B-01: a request about an imported step does not outlive its delivery", () => {
+  it.each(["Aguardando aprovação", "Revisão solicitada"])(
+    "refuses a parallel request that was %s",
+    (waiting) => {
+      const { s, deps, node, read, request } = github();
+      read();
+      const leaf = node(2);
+      const criterion = { id: "c1", text: "OK", met: true };
+      Object.assign(leaf, { review: "approved", criteria: [criterion] });
+      const first = request(leaf);
+      const second = request(leaf);
+      const decide = (id: string, verdict = "Aprovar") =>
+        decideApproval(s, id, verdict, "Conferido", deps, {
+          requireEligible: true,
+          currentDeliveryRevision: "rev-1",
+        });
+      if (waiting === "Revisão solicitada") {
+        decide(second.id, "Solicitar revisão");
+        updateNode(s, leaf.id, { review: "approved" }, deps);
+      }
+      NodeAssert.equal(second.status, waiting);
+      decide(first.id);
+      NodeAssert.equal(leaf.approval, "approved");
+
+      updateNode(s, leaf.id, { criteria: [{ ...criterion, met: false }] }, deps);
+      updateNode(s, leaf.id, { criteria: [criterion] }, deps);
+      updateNode(s, leaf.id, { review: "approved" }, deps);
+      NodeAssert.equal(canApproveDelivery(s, leaf), true);
+      NodeAssert.throws(() => decide(second.id), {
+        message: "A entrega mudou depois da solicitação.",
+      });
+      NodeAssert.equal(leaf.approval, "awaiting");
+    },
+  );
+});
+
+describe("B-02: a local change in an imported step ends its acceptance or its review", () => {
+  const edits: ReadonlyArray<[name: string, edit: (s: HermesState, leaf: HermesNode) => void]> = [
+    [
+      "the text of a criterion",
+      (s, leaf) => {
+        const criteria = [{ ...required, text: "Outro resultado" }];
+        updateNode(s, leaf.id, { criteria }, createTestDeps());
+      },
+    ],
+    [
+      "submitted evidence",
+      (s, { id, p }) => void addEvidence(s, { ...PROOF, p, node: id }, createTestDeps()),
+    ],
+  ];
+
+  it.each(edits)("resets the step after a change in %s", (_name, edit) => {
+    for (const standing of [APPROVED, ...OPEN_OR_REFUSED]) {
+      const { s, node, read, withdrawals } = github();
+      read();
+      const leaf = Object.assign(node(2), { ...standing, criteria: [required] });
+      edit(s, leaf);
+      NodeAssert.deepEqual(acceptance(s, leaf.id), resetFrom(standing));
+      NodeAssert.equal(withdrawals(leaf), standing === APPROVED ? 1 : 0);
+      NodeAssert.equal(leaf.reviewStale?.invalidated ?? false, standing === APPROVED);
+    }
+  });
+
+  it("keeps the state after incidental evidence", () => {
+    for (const standing of [APPROVED, ...OPEN_OR_REFUSED]) {
+      const { s, node, read } = github();
+      read();
+      const leaf = Object.assign(node(2), standing);
+      const { id, p } = leaf;
+      addEvidence(s, { ...PROOF, p, node: id, submitted: false }, createTestDeps());
+      NodeAssert.deepEqual(acceptance(s, id), { ...standing, recorded: null });
+    }
+  });
+});
+
+type Origin = ReturnType<typeof github>;
+
+describe("B-02: a change of scope at GitHub reaches the groups above it", () => {
+  /** 10 › 1 › 2 and 3, and beside them 11 › 12, where every group has an open request. */
+  const twoBranches = (standing: Standing) => {
+    const origin = github();
+    origin.add(10, null);
+    origin.add(11, null);
+    origin.add(12, 11);
+    origin.place(1, 10);
+    origin.read();
+    const groups = [10, 1, 11, 12].map((number) => {
+      const group = origin.node(number);
+      const request = origin.request(group);
+      Object.assign(group, standing);
+      return { number, group, request };
+    });
+    Object.assign(origin.node(12), standing);
+    const outcome = () =>
+      groups.map(({ number, group, request }) => ({
+        number,
+        ...acceptance(origin.s, group.id),
+        revision: request.deliveryRevision,
+        withdrawals: origin.withdrawals(group),
+      }));
+    const expected = (changed: ReadonlyArray<number>) =>
+      groups.map(({ number }) =>
+        changed.includes(number)
+          ? {
+              number,
+              ...resetFrom(standing),
+              revision: null,
+              withdrawals: standing === APPROVED ? 1 : 0,
+            }
+          : { number, ...standing, recorded: null, revision: "rev-1", withdrawals: 0 },
+      );
+    return { ...origin, outcome, expected };
+  };
+
+  const changes: ReadonlyArray<
+    [name: string, change: (origin: Origin) => void, groups: ReadonlyArray<number>]
+  > = [
+    ["a new title", ({ item }) => void (item(2).title = "Outro"), [10, 1]],
+    ["a new body", ({ item }) => void (item(2).body = "Outro"), [10, 1]],
+    ["a reopened step", ({ status }) => status(2, "Done"), [10, 1]],
+    ["an added step", ({ add }) => add(20, 1), [10, 1]],
+    ["a removed step", ({ remove }) => remove(3), [10, 1]],
+    ["an archived step", ({ item }) => void (item(3).archived = true), [10, 1]],
+    ["a step moved to another group", ({ place }) => place(2, 12), [10, 1, 11, 12]],
+    ["a step moved out of every group", ({ place }) => place(2, null), [10, 1]],
+    ["a group moved with its steps", ({ place }) => place(1, 12), [10, 11, 12]],
+    ["nothing", () => {}, []],
+    ["the labels of a step", ({ item }) => void (item(2).labels = []), []],
+    ["the progress of a step", ({ status }) => status(3, "In Progress"), []],
+  ];
+
+  it.each(changes)("after %s", (_name, change, groups) => {
+    for (const standing of [APPROVED, ...OPEN_OR_REFUSED]) {
+      const project = twoBranches(standing);
+      change(project);
+      project.read();
+      NodeAssert.deepEqual(project.outcome(), project.expected(groups));
+      project.read();
+      NodeAssert.deepEqual(project.outcome(), project.expected(groups));
+    }
+  });
+
+  it("after a removed step comes back", () => {
+    const project = twoBranches(APPROVED);
+    const kept = project.item(3);
+    project.remove(3);
+    project.read();
+    const group = Object.assign(project.node(1), APPROVED);
+    project.add(3, 1);
+    Object.assign(project.item(3), kept);
+    project.read();
+    NodeAssert.deepEqual([group.review, group.approval], ["not_requested", "awaiting"]);
+    NodeAssert.equal(project.withdrawals(group), 2);
+  });
+
+  it("keeps the review that GitHub asks for a group together with the change", () => {
+    const project = twoBranches(APPROVED);
+    project.status(1, "In Review");
+    project.item(2).title = "Outro";
+    project.read();
+    const { review, approval } = project.node(1);
+    NodeAssert.deepEqual([review, approval], ["awaiting", "awaiting"]);
+  });
+});
+
+describe("NB-A01: GitHub asks for a review when the status changes to it", () => {
+  const imported = (value: string) => {
+    const origin = github();
+    origin.status(2, value);
+    origin.read();
+    return origin;
+  };
+
+  it("also from another status that means executed", () => {
+    for (const title of ["Contrato de leitura", "Outro contrato"]) {
+      const { item, node, status, read } = imported("Done");
+      NodeAssert.equal(node(2).review, "not_requested");
+      status(2, "In Review");
+      item(2).title = title;
+      read();
+      NodeAssert.equal(node(2).review, "awaiting");
+    }
+  });
+
+  it("after a new title withdraws the acceptance", () => {
+    const { s, item, node, status, read } = imported("Done");
+    Object.assign(node(2), APPROVED);
+    status(2, "In Review");
+    item(2).title = "Outro contrato";
+    read();
+    NodeAssert.deepEqual(acceptance(s, node(2).id), { ...WITHDRAWN, review: "awaiting" });
+  });
+
+  it("but not again while the status stays the same", () => {
+    const { item, node, read } = imported("In Review");
+    NodeAssert.equal(node(2).review, "awaiting");
+    item(2).title = "Outro contrato";
+    read();
+    NodeAssert.equal(node(2).review, "not_requested");
+    read();
+    NodeAssert.equal(node(2).review, "not_requested");
+  });
+
+  it("keeps a review that already goes on for the same text", () => {
+    for (const review of ["in_review", "changes_requested", "approved"] as const) {
+      const { node, status, read } = imported("Done");
+      node(2).review = review;
+      status(2, "In Review");
+      read();
+      NodeAssert.equal(node(2).review, review);
+    }
+  });
+
+  it("when the mapping starts to read the same status as a review", () => {
+    const { node, read } = imported("Triagem");
+    NodeAssert.equal(node(2).review, "not_requested");
+    read({ statuses: { ...DEFAULT_MAPPING.statuses, triagem: "in_review" } });
+    NodeAssert.equal(node(2).review, "awaiting");
+  });
+});
+
+describe("NB-A02: a text from GitHub changes only when its content does", () => {
+  const reads = (title: string, body: string) => {
+    const { s, item, node, read, request } = github();
+    Object.assign(item(2), { title: "caf\u00e9", body: "a\nb" });
+    read();
+    const leaf = Object.assign(node(2), APPROVED);
+    const group = Object.assign(node(1), APPROVED);
+    const open = request(leaf);
+    Object.assign(item(2), { title, body });
+    read();
+    const states = [leaf, group].map(({ id }) => acceptance(s, id));
+    return { states, revision: open.deliveryRevision, title: leaf.title };
+  };
+
+  it.each([
+    ["a trailing space in the title", "caf\u00e9 ", "a\nb"],
+    ["a trailing space in the body", "caf\u00e9", "a\nb "],
+    ["CRLF in the body", "caf\u00e9", "a\r\nb\r\n"],
+  ])("keeps the acceptance after %s", (_name, title, body) => {
+    NodeAssert.deepEqual(reads(title, body), { states: [KEPT, KEPT], revision: "rev-1", title });
+  });
+
+  it.each([
+    ["another title", "caf\u00e9s", "a\nb"],
+    ["another body", "caf\u00e9", "a\nc"],
+    ["a line break that is gone", "caf\u00e9", "a b"],
+    ["another Unicode form", "cafe\u0301", "a\nb"],
+  ])("withdraws the acceptance after %s", (_name, title, body) => {
+    NodeAssert.deepEqual(reads(title, body), {
+      states: [WITHDRAWN, WITHDRAWN],
+      revision: null,
+      title,
+    });
   });
 });
 

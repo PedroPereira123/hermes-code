@@ -23,8 +23,8 @@
       "id": "t3-nb09-skip-unapproved-reset",
       "target": "packages/hermes-core/src/ops.ts",
       "suite": "hermes-core",
-      "find": "    const { review } = node;\n    resetAcceptance(node);",
-      "replace": "    const { review } = node;"
+      "find": "    resetAcceptance(node);\n    return;",
+      "replace": "    return;"
     },
     {
       "id": "t3-nb10-skip-clear-open-approvals",
@@ -53,6 +53,27 @@
       "suite": "by11-guard",
       "find": "return matches && !isPdfRead(rawUrl, url, request);",
       "replace": "return false;"
+    },
+    {
+      "id": "t3-b01-skip-imported-invalidation",
+      "target": "packages/hermes-core/src/ops.ts",
+      "suite": "hermes-core",
+      "find": "  invalidateAcceptance(s, node, previous, reason, deps);",
+      "replace": "  if (!node.external?.connectionId) invalidateAcceptance(s, node, previous, reason, deps);"
+    },
+    {
+      "id": "t3-b02-skip-sync-ancestor-invalidation",
+      "target": "packages/hermes-core/src/sync.ts",
+      "suite": "hermes-core",
+      "find": "  invalidateScopes(context, byId, before, materialReasons);\n",
+      "replace": ""
+    },
+    {
+      "id": "t3-nba02-raw-sync-fingerprint",
+      "target": "packages/hermes-core/src/sync.ts",
+      "suite": "hermes-core",
+      "find": "  const cleanTitle = normalizeText(title);\n  const cleanBody = normalizeText(body);",
+      "replace": "  const cleanTitle = title;\n  const cleanBody = body;"
     }
   ]
 }

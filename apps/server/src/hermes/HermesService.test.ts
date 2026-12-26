@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import type * as NodeSqlite from "node:sqlite";
 
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { HERMES_WS_METHODS } from "@t3tools/contracts/hermesRpc";
@@ -1582,6 +1583,87 @@ describe("delivery approvals", () => {
       expect((yield* decide((yield* request(id)).id)).tag).toBe("ok");
       expect((yield* decide((yield* request(group)).id)).tag).toBe("ok");
     }),
+  );
+
+  /** Makes GitHub the origin of a step, as an import would. */
+  const takeOver = (database: { readonly db: NodeSqlite.DatabaseSync }, id: string) =>
+    database.db
+      .prepare(
+        `UPDATE hermes_nodes
+           SET data_json = json_set(data_json, '$.external', json('{"connectionId":"con-1"}'))
+           WHERE id = ?`,
+      )
+      .run(id);
+
+  it.effect.each(["Aguardando aprovação", "Revisão solicitada"])(
+    "B-01 refuses a parallel request about an imported step that was %s",
+    (waiting) =>
+      Effect.gen(function* () {
+        const project = yield* openProject();
+        const { database, add, update, request, decide, node, approval } = project;
+        const criteria = (met: boolean) => [{ id: "c1", text: "OK", met }];
+        const id = yield* add("Entrega", "p1", { criteria: criteria(true) });
+        yield* update(id, { execution: "executed" });
+        takeOver(database, id);
+        const first = yield* request(id);
+        const second = yield* request(id);
+        if (waiting === "Revisão solicitada") {
+          expect((yield* decide(second.id, "Solicitar revisão")).tag).toBe("ok");
+          expect((yield* update(id, { review: "approved" })).tag).toBe("ok");
+        }
+        expect(approval(second.id)?.status).toBe(waiting);
+        expect((yield* decide(first.id)).tag).toBe("ok");
+
+        expect((yield* update(id, { criteria: criteria(false) })).tag).toBe("ok");
+        expect(node(id)?.approval).toBe("awaiting");
+        expect((yield* update(id, { criteria: criteria(true) })).tag).toBe("ok");
+        expect(yield* decide(second.id)).toMatchObject({
+          tag: "HermesConflictError",
+          error: { collection: "approvals", id: second.id },
+        });
+        expect(node(id)?.approval).toBe("awaiting");
+        expect((yield* decide((yield* request(id)).id)).tag).toBe("ok");
+        expect(node(id)?.approval).toBe("approved");
+      }),
+  );
+
+  it.effect.each(["Aprovar", "Rejeitar"])(
+    "B-02 resets an imported step after any change in its content, once decided: %s",
+    (verdict) =>
+      Effect.gen(function* () {
+        const { client, database, add, update, request, decide, node } = yield* openProject();
+        const proof = { type: "Commit", title: "Prova", author: "Equipe" };
+        const wording = (text: string) => [{ id: "c1", text, met: true }];
+        const changes: ReadonlyArray<
+          readonly [method: Method, build: (id: string, evidence: string) => Json]
+        > = [
+          ["nodesUpdate", (id) => ({ id, patch: { criteria: wording("Outro") } })],
+          ["evidenceCreate", (id) => ({ data: { ...proof, node: id } })],
+          ["evidenceDelete", (_id, evidence) => ({ id: evidence })],
+        ];
+        for (const [method, build] of changes) {
+          const id = yield* add("Entrega", "p1", { criteria: wording("OK") });
+          const evidence = recordId(
+            yield* client.write("evidenceCreate", { data: { ...proof, node: id } }),
+          );
+          yield* update(id, { execution: "executed" });
+          takeOver(database, id);
+          expect((yield* decide((yield* request(id)).id, verdict)).tag).toBe("ok");
+          const decided = verdict === "Aprovar" ? "approved" : "rejected";
+          expect(node(id)?.approval).toBe(decided);
+
+          expect([method, (yield* client.write(method, build(id, evidence))).tag]).toEqual([
+            method,
+            "ok",
+          ]);
+          expect([method, node(id)?.review, node(id)?.approval]).toEqual([
+            method,
+            "not_requested",
+            "awaiting",
+          ]);
+          expect(node(id)?.acceptanceHistory ?? []).toHaveLength(verdict === "Aprovar" ? 1 : 0);
+        }
+      }),
   );
 });
 

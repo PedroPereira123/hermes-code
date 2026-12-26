@@ -105,10 +105,7 @@ export function invalidateAcceptance(
 ): void {
   clearOpenDeliveryApprovals(s, node);
   if (previous.review !== "approved" && previous.approval !== "approved") {
-    const { review } = node;
     resetAcceptance(node);
-    // GitHub may ask for a review along with the new content, and that request is about it.
-    if (review !== previous.review) node.review = review;
     return;
   }
   const at = origin.date ?? deps.clock.nowIso();
@@ -139,8 +136,7 @@ function invalidateChanged(
   reason: string,
   deps: DomainDeps,
 ): void {
-  // On an imported item, the sync decides when the acceptance falls.
-  if (!node.external?.connectionId) invalidateAcceptance(s, node, previous, reason, deps);
+  invalidateAcceptance(s, node, previous, reason, deps);
   for (const group of ancestors(s, node.id)) {
     if (group.id === node.id || group.p !== node.p) continue;
     const scope = `Escopo alterado em ${node.title}: ${reason}`;

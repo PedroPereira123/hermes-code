@@ -1,7 +1,9 @@
+import { normalizeText } from "./canonical.ts";
 import type { Change } from "./changes.ts";
 import { invalidateAcceptance, logEvent } from "./ops.ts";
 import type { DomainDeps } from "./ports.ts";
-import { setExecution } from "./states.ts";
+import { ancestors, nodeIndex } from "./progress.ts";
+import { isActive, setExecution } from "./states.ts";
 import type { DomainIssue } from "./supervision.ts";
 import type {
   Connection,
@@ -388,8 +390,12 @@ function reconcileEvidence(
 const projectIdFor = (s: HermesState, snap: GitHubSnapshot): string =>
   s.connections.find((c) => c.externalProjectId === snap.project.nodeId)?.p ||
   `gh-${slug(snap.project.nodeId)}`;
-const fingerprint = (title: string, body: string): string =>
-  `${slug(`${title}\u0000${body}`)}:${title.length + body.length}`;
+/** Reads the texts as the hash of the delivery does, so both agree on what a new content is. */
+const fingerprint = (title: string, body: string): string => {
+  const cleanTitle = normalizeText(title);
+  const cleanBody = normalizeText(body);
+  return `${slug(`${cleanTitle}\u0000${cleanBody}`)}:${cleanTitle.length + cleanBody.length}`;
+};
 const tracked = (node: HermesNode): string =>
   JSON.stringify([
     node.title,
@@ -592,7 +598,15 @@ const reference = (repository: Maybe<string>, number: Maybe<number>): string =>
 
 const FROM_SYNC = { by: "Atlas Connect", source: "GitHub", nature: "sync" } as const;
 
-function importItem(context: ImportContext, item: VisibleItem): "added" | "updated" | null {
+interface ItemOutcome {
+  readonly outcome: "added" | "updated" | null;
+  /** Why the content that an acceptance covers is no longer the same. */
+  readonly materialReason: string | null;
+  /** The review that GitHub asks for in this read, about the content as it is now. */
+  readonly requestedReview: Review | null;
+}
+
+function importItem(context: ImportContext, item: VisibleItem): ItemOutcome {
   const { s, snap, mapping, p, now, deps, byExternal, transferred, ids } = context;
   const existing = byExternal.get(item.nodeId);
   const fresh = !existing;
@@ -624,10 +638,11 @@ function importItem(context: ImportContext, item: VisibleItem): "added" | "updat
   const state: MappedState = keepState
     ? { execution: old.mappedExecution, blocked: false }
     : mapState(item, mapping);
-  if (state.execution && (fresh || old.mappedExecution !== state.execution)) {
-    setExecution(node, state.execution, null);
-    if (state.review && node.review === "not_requested") node.review = state.review;
-  }
+  const executionChanged = fresh || old.mappedExecution !== state.execution;
+  // Two statuses can mean the same execution, and only one of them asks for a review.
+  const statusChanged = executionChanged || (!keepState && old.status !== status);
+  const requestedReview = (statusChanged && state.review) || null;
+  if (state.execution && executionChanged) setExecution(node, state.execution, null);
   // Applied on every read: a Status can lose its mapping without changing the execution.
   if (!keepState && state.execution === "not_started") node.progress = state.unknown ? null : 0;
   const ownedFields = applyFields(node, item, mapping, whole);
@@ -695,16 +710,17 @@ function importItem(context: ImportContext, item: VisibleItem): "added" | "updat
   if (node.sync?.state !== observed) node.sync = { state: observed };
   node.reviewStale ??= null;
   const newEvidence = reconcileEvidence(s, node, item, now, deps);
-  if (fresh) return "added";
+  if (fresh) return { outcome: "added", materialReason: null, requestedReview };
 
   const reopened = old.state === "CLOSED" && item.state === "OPEN";
   // Without an earlier fingerprint there is no basis to say that the text changed.
   const rewritten = !!old.fingerprint && old.fingerprint !== print;
+  let materialReason: string | null = null;
   if (reopened || rewritten) {
-    const reason = reopened
+    materialReason = reopened
       ? "Issue reaberta no GitHub"
       : "Título ou descrição alterados no GitHub";
-    invalidateAcceptance(s, node, previous, reason, deps, { ...FROM_SYNC, date: now });
+    invalidateAcceptance(s, node, previous, materialReason, deps, { ...FROM_SYNC, date: now });
   } else if (previous.execution === "executed" && node.execution !== "executed") {
     const reason = "A execução mudou na origem";
     invalidateAcceptance(s, node, previous, reason, deps, { ...FROM_SYNC, date: now });
@@ -712,7 +728,62 @@ function importItem(context: ImportContext, item: VisibleItem): "added" | "updat
     const reason = "Nova evidência importada depois do aceite";
     node.reviewStale = { at: now, reason, invalidated: false };
   }
-  return before === tracked(node) ? null : "updated";
+  const outcome = before === tracked(node) ? null : "updated";
+  return { outcome, materialReason, requestedReview };
+}
+
+/** Where a node stood before a read: its parent, whether it counted as work, and its groups. */
+interface Placement {
+  readonly parent: string;
+  readonly active: boolean;
+  readonly groups: ReadonlyArray<HermesNode>;
+}
+
+/** From the root down to the direct parent. */
+const groupsOf = (node: HermesNode, byId: ReadonlyMap<string, HermesNode>): Array<HermesNode> =>
+  ancestors({ nodes: [] }, node.id, byId).filter((group) => group.id !== node.id);
+
+function placements(nodes: ReadonlyArray<HermesNode>): Map<string, Placement> {
+  const byId = nodeIndex(nodes);
+  return new Map(
+    nodes.map((node) => [
+      node.id,
+      { parent: node.parent, active: isActive(node), groups: groupsOf(node, byId) },
+    ]),
+  );
+}
+
+/** What a read changed in one node is a change of scope for every group above it, old or new. */
+function invalidateScopes(
+  { s, deps, now }: ImportContext,
+  byId: ReadonlyMap<string, HermesNode>,
+  before: ReadonlyMap<string, Placement>,
+  materialReasons: ReadonlyMap<string, string>,
+): void {
+  for (const node of byId.values()) {
+    const invalidate = (groups: Iterable<HermesNode>, change: string) => {
+      const reason = `Escopo alterado em ${node.title}: ${change}`;
+      for (const group of groups) {
+        const { review, approval, execution } = group;
+        const accepted = { review, approval, execution };
+        invalidateAcceptance(s, group, accepted, reason, deps, { ...FROM_SYNC, date: now });
+      }
+    };
+    const groups = groupsOf(node, byId);
+    const old = before.get(node.id);
+    if (!old) {
+      invalidate(groups, "Etapa acrescentada no GitHub");
+      continue;
+    }
+    if (old.parent !== node.parent) {
+      invalidate(old.groups, "Etapa movida para outro grupo no GitHub");
+      invalidate(groups, "Etapa recebida de outro grupo no GitHub");
+    }
+    const either = new Set([...old.groups, ...groups]);
+    const material = materialReasons.get(node.id);
+    if (material) invalidate(either, material);
+    if (old.active !== isActive(node)) invalidate(either, "Disponibilidade alterada no GitHub");
+  }
 }
 
 /** Breaks cycles that came from the origin without dropping any element. */
@@ -794,12 +865,18 @@ export function applyImport(
     transferred,
     ids,
   };
+  const before = placements(s.nodes.filter((node) => node.p === p));
+  const materialReasons = new Map<string, string>();
+  const requestedReviews = new Map<string, Review>();
   let added = 0;
   const changes: Array<string> = [];
   for (const item of visible) {
-    const outcome = importItem(context, item);
+    const id = ids.get(item.nodeId) ?? "";
+    const { outcome, materialReason, requestedReview } = importItem(context, item);
     if (outcome === "added") added += 1;
-    if (outcome === "updated") changes.push(ids.get(item.nodeId) ?? "");
+    if (outcome === "updated") changes.push(id);
+    if (materialReason) materialReasons.set(id, materialReason);
+    if (requestedReview) requestedReviews.set(id, requestedReview);
   }
   const updated = changes.length;
 
@@ -808,6 +885,12 @@ export function applyImport(
   const byId = new Map(mine.map((node) => [node.id, node]));
   breakHierarchyCycles(mine, byId, p);
   markAbsent(context, imported, known);
+  invalidateScopes(context, byId, before, materialReasons);
+  // Only now, because the request is about the new content and must outlive the old review.
+  for (const [id, review] of requestedReviews) {
+    const node = byId.get(id);
+    if (node?.review === "not_requested") node.review = review;
+  }
   for (const node of imported) {
     const inside = imported.filter(
       (x) => x.external.parentIssueId === node.external.nodeId && x.sync?.state !== "removed",
