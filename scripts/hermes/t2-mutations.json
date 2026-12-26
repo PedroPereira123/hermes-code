@@ -11,6 +11,11 @@
       "cwd": "packages/hermes-core",
       "copy": ["packages/hermes-core"],
       "tests": ["test/reg-d1-d2-d3.test.ts", "test/fixtures-100-25.test.ts"]
+    },
+    "hermes-persistence": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes", "packages/hermes-core"],
+      "tests": ["src/hermes/HermesPersistence.test.ts", "src/hermes/HermesService.test.ts"]
     }
   },
   "mutations": [
@@ -139,6 +144,34 @@
       "suite": "hermes-core",
       "find": "add(\"dependency-cycle\", \"\", \"Dependência circular\");",
       "replace": ""
+    },
+    {
+      "id": "hermes-lock-release-on-close-fail",
+      "target": "apps/server/src/hermes/HermesWriterLock.ts",
+      "suite": "hermes-persistence",
+      "find": "if (!dbClosedCleanly) {",
+      "replace": "if (dbClosedCleanly === undefined) {"
+    },
+    {
+      "id": "hermes-skip-newer-schema-check",
+      "target": "apps/server/src/hermes/HermesMigrations.ts",
+      "suite": "hermes-persistence",
+      "find": "if (userVersion !== null && userVersion > CURRENT_SCHEMA_VERSION) {",
+      "replace": "if (userVersion === undefined) {"
+    },
+    {
+      "id": "hermes-skip-lineage-check",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "hermes-persistence",
+      "find": "if (input.lineageId !== project.lineageId) {",
+      "replace": "if (input.lineageId === undefined) {"
+    },
+    {
+      "id": "hermes-skip-secret-redaction",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "hermes-persistence",
+      "find": "redactDeep(value);",
+      "replace": "value;"
     }
   ]
 }

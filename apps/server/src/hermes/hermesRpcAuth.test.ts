@@ -278,7 +278,7 @@ describe("Hermes RPC authorization", () => {
     Effect.gen(function* () {
       expect(yield* call(tag, input)).toMatchObject({
         _tag: "HermesUnavailableError",
-        message: "Hermes persistence is not initialized in Wave 2",
+        message: "Hermes persistence is unavailable.",
         operation: tag,
       });
     }),

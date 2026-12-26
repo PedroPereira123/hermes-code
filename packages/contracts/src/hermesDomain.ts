@@ -412,10 +412,12 @@ export class HermesValidationError extends Schema.TaggedError<HermesValidationEr
 
 export class HermesUnavailableError extends Schema.TaggedError<HermesUnavailableError>()(
   "HermesUnavailableError",
-  { operation: Schema.String },
+  { operation: Schema.String, reason: Schema.optionalKey(Schema.String) },
 ) {
   override get message(): string {
-    return "Hermes persistence is not initialized in Wave 2";
+    return this.reason
+      ? `Hermes persistence is unavailable (${this.reason}).`
+      : "Hermes persistence is unavailable.";
   }
 }
 

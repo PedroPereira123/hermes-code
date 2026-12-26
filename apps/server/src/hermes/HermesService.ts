@@ -1,5 +1,11 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Request hashes and identifiers are made inside a synchronous transaction.
+import * as NodeCrypto from "node:crypto";
+
 import {
   HermesAuthorizationError,
+  HermesConflictError,
+  HermesLineageError,
+  HermesNotFoundError,
   HermesUnavailableError,
   HermesValidationError,
 } from "@t3tools/contracts/hermesDomain";
@@ -8,6 +14,46 @@ import {
   HERMES_WS_METHODS,
   HermesWsRpcDefinitions,
 } from "@t3tools/contracts/hermesRpc";
+import {
+  canonicalizeJson,
+  deliveryContentHash,
+  deliveryRevision,
+} from "@t3tools/hermes-core/canonical";
+import {
+  addEvidence,
+  checkpoint,
+  createApproval,
+  createDecision,
+  decideApproval,
+  invalidateAcceptance,
+  logEvent,
+  updateNode,
+  verifyEvidence,
+  type NodePatch,
+} from "@t3tools/hermes-core/ops";
+import type {
+  ClockPort,
+  DigestPort,
+  DomainDeps,
+  EntityRepository,
+  IdPort,
+  ProjectScope,
+  Versioned,
+  WriteResult,
+} from "@t3tools/hermes-core/ports";
+import { ancestors, childIndex, nodeIndex, progressOf } from "@t3tools/hermes-core/progress";
+import { redact, redactDeep } from "@t3tools/hermes-core/redact";
+import { assertRecord, assertSafe } from "@t3tools/hermes-core/store";
+import type {
+  Decision,
+  Dependency,
+  HermesEvent,
+  HermesNode,
+  HermesState,
+  Milestone,
+  Project,
+} from "@t3tools/hermes-core/types";
+import { validate } from "@t3tools/hermes-core/validate";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -15,7 +61,19 @@ import * as Option from "effect/Option";
 import type * as Rpc from "effect/rpc/Rpc";
 import * as Schema from "effect/Schema";
 
-import { authorizeHermesOperation, type HermesSession } from "./authorize.ts";
+import {
+  authorizeHermesOperation,
+  isRecordAuthorization,
+  type HermesRecordAuthorization,
+  type HermesSession,
+} from "./authorize.ts";
+import type {
+  HermesRepository,
+  HermesStoreTransaction,
+  RecordCollection,
+  StoredProject,
+} from "./HermesRepository.ts";
+import { HermesBackupNotFoundError, type HermesDatabase } from "./HermesSqlite.ts";
 import type { HermesCollection } from "./permissionTable.ts";
 
 type HermesMethod = keyof typeof HERMES_WS_METHODS;
@@ -144,17 +202,30 @@ const authorizeCall = Effect.fn("HermesService.authorizeCall")(function* (
   return authorization;
 });
 
-const unavailable = (method: HermesMethod) => (session: HermesSession, input: unknown) =>
-  authorizeCall(method, session, input).pipe(
-    Effect.andThen(
-      Effect.fail(new HermesUnavailableError({ operation: HERMES_WS_METHODS[method] })),
-    ),
-  );
+/** Names a failure for the log. Codes come first, because file errors repeat local paths. */
+export function describeHermesFailure(cause: unknown): string {
+  if (!(cause instanceof Error)) return "unknown";
+  if (cause.name.startsWith("Hermes")) return redact(cause.message);
+  const code = "code" in cause && typeof cause.code === "string" ? cause.code : undefined;
+  return code === undefined || code === "ERR_SQLITE_ERROR"
+    ? redact(`${cause.name}: ${cause.message}`)
+    : code;
+}
 
-/** Refuses exactly what the real service will refuse, then reports that it has no storage. */
-export const layerUnavailable = Layer.succeed(
-  HermesService,
-  HermesService.of({
+/** Refuses exactly what the live service refuses, then reports that it has no storage. */
+function makeUnavailable(reason: string | undefined): HermesService["Service"] {
+  const unavailable = (method: HermesMethod) => (session: HermesSession, input: unknown) =>
+    authorizeCall(method, session, input).pipe(
+      Effect.andThen(
+        Effect.fail(
+          new HermesUnavailableError({
+            operation: HERMES_WS_METHODS[method],
+            ...(reason === undefined ? {} : { reason }),
+          }),
+        ),
+      ),
+    );
+  return HermesService.of({
     projectsList: unavailable("projectsList"),
     projectsGet: unavailable("projectsGet"),
     roadmapGet: unavailable("roadmapGet"),
@@ -183,5 +254,1176 @@ export const layerUnavailable = Layer.succeed(
     snapshotsCreate: unavailable("snapshotsCreate"),
     backupCreate: unavailable("backupCreate"),
     backupRestore: unavailable("backupRestore"),
-  }),
+  });
+}
+
+export const makeUnavailableLayer = (reason?: string) =>
+  Layer.succeed(HermesService, makeUnavailable(reason));
+
+export const layerUnavailable = makeUnavailableLayer();
+
+type Input<Method extends HermesMethod> = Rpc.Payload<HermesRpc<Method>>;
+type Output<Method extends HermesMethod> = Rpc.Success<HermesRpc<Method>>;
+type Values = Readonly<Record<string, unknown>>;
+type ReadMethod =
+  | "projectsList"
+  | "projectsGet"
+  | "roadmapGet"
+  | "nodesGet"
+  | "eventsList"
+  | "snapshotsList"
+  | "backupVerify";
+type WriteMethod = Exclude<HermesMethod, ReadMethod>;
+/** Every write except the first one names the revision and the lineage it was based on. */
+type ExistingWrite = Exclude<WriteMethod, "projectsCreate">;
+
+const HermesReadFailure = Schema.Union([
+  HermesAuthorizationError,
+  HermesValidationError,
+  HermesUnavailableError,
+  HermesNotFoundError,
+]);
+const HermesWriteFailure = Schema.Union([
+  HermesReadFailure,
+  HermesConflictError,
+  HermesLineageError,
+]);
+type ReadFailure = typeof HermesReadFailure.Type;
+type WriteFailure = typeof HermesWriteFailure.Type;
+const isMissingBackup = Schema.is(HermesBackupNotFoundError);
+const isReadFailure = Schema.is(HermesReadFailure);
+const isWriteFailure = Schema.is(HermesWriteFailure);
+
+const encoders = new Map(
+  HermesWsRpcDefinitions.map(
+    (rpc) => [rpc._tag, Schema.decodeUnknownSync(Schema.toType(rpc.successSchema))] as const,
+  ),
 );
+/** Stored JSON is checked against the contract before it leaves the server. */
+const output = <Method extends HermesMethod>(method: Method, value: unknown): Output<Method> =>
+  encoders.get(HERMES_WS_METHODS[method])?.(value) as Output<Method>;
+
+const digest: DigestPort = {
+  sha256Hex: (text) => NodeCrypto.createHash("sha256").update(text, "utf8").digest("hex"),
+};
+const ids: IdPort = {
+  nextId: (prefix) => `${prefix}-${NodeCrypto.randomBytes(12).toString("hex")}`,
+};
+
+const RECORDS = [
+  "nodes",
+  "milestones",
+  "approvals",
+  "decisions",
+  "evidence",
+  "snapshots",
+] as const satisfies ReadonlyArray<RecordCollection>;
+
+const emptyState = (project: Project): HermesState => ({
+  projects: [project],
+  nodes: [],
+  docs: [],
+  decisions: [],
+  events: [],
+  approvals: [],
+  dependencies: [],
+  evidence: [],
+  integrations: [],
+  milestones: [],
+  agentRuns: [],
+  snapshots: [],
+  links: [],
+  syncRuns: [],
+  connections: [],
+  presets: [],
+  supervision: [],
+  learningLog: [],
+});
+
+/** Earlier snapshots are never edited, so a write does not have to load them. */
+function loadState(tx: HermesStoreTransaction, project: Project): HermesState {
+  const scope = { projectId: project.id };
+  const records = <T>(repository: { list(of: ProjectScope): ReadonlyArray<Versioned<T>> }) =>
+    repository.list(scope).map(({ record: stored }) => stored);
+  return {
+    ...emptyState(project),
+    nodes: records(tx.nodes),
+    dependencies: records(tx.dependencies),
+    milestones: records(tx.milestones),
+    approvals: records(tx.approvals),
+    decisions: records(tx.decisions),
+    evidence: records(tx.evidence),
+  };
+}
+
+interface Call {
+  readonly method: WriteMethod;
+  readonly session: HermesSession;
+  readonly projectId: string;
+  readonly idempotencyKey: string;
+  readonly requestHash: string;
+  /** One instant for the whole write, so its records and events agree. */
+  readonly deps: DomainDeps;
+  readonly now: string;
+}
+
+interface WriteContext extends Call {
+  readonly tx: HermesStoreTransaction;
+  readonly state: HermesState;
+  readonly authorization: HermesRecordAuthorization;
+}
+
+interface Operating {
+  readonly method: HermesMethod;
+}
+const operationOf = (call: Operating) => HERMES_WS_METHODS[call.method];
+const notFound = (collection: string, id: string) =>
+  new HermesNotFoundError({ collection, id: redact(id) });
+const invalid = (call: Operating) => new HermesValidationError({ operation: operationOf(call) });
+
+/** The domain refuses with plain errors, whose text may repeat what the client sent. */
+function domain<T>(call: Operating, work: () => T): T {
+  try {
+    return work();
+  } catch {
+    // The cause would carry the rejected text to the client.
+    throw invalid(call);
+  }
+}
+
+function authorizeRecord(
+  { method, session, projectId }: Call,
+  input: unknown,
+  current: Values | undefined,
+): HermesRecordAuthorization {
+  const { collection, action, fields } = OPERATIONS[method];
+  const authorization = authorizeHermesOperation({
+    session,
+    collection,
+    action,
+    projectId,
+    fields: fields?.(input),
+    current,
+  });
+  if (isRecordAuthorization(authorization)) return authorization;
+  const reason = authorization.allowed ? "project_required" : authorization.reason;
+  const path = authorization.allowed ? undefined : authorization.path;
+  throw new HermesAuthorizationError({
+    reason,
+    collection,
+    action,
+    ...(path === undefined ? {} : { path }),
+  });
+}
+
+function missingReference(
+  { tx, method }: Operating & Pick<WriteContext, "tx">,
+  collection: RecordCollection | "projects",
+  id: string,
+): HermesAuthorizationError | HermesNotFoundError {
+  if (!tx.existsInAnotherProject(collection, id)) return notFound(collection, id);
+  const { collection: target, action } = OPERATIONS[method];
+  return new HermesAuthorizationError({ reason: "cross_project", collection: target, action });
+}
+
+function requireRecord<T extends { readonly id: string }>(
+  context: Pick<WriteContext, "tx" | "method">,
+  collection: RecordCollection,
+  list: ReadonlyArray<T>,
+  id: string,
+): T {
+  const found = list.find((item) => item.id === id);
+  if (found === undefined) throw missingReference(context, collection, id);
+  return found;
+}
+
+function requireParent(context: WriteContext, parent: string): void {
+  if (parent === context.projectId) return;
+  if (context.state.nodes.some((node) => node.id === parent)) return;
+  const isProject = context.tx.existsInAnotherProject("projects", parent);
+  throw missingReference(context, isProject ? "projects" : "nodes", parent);
+}
+
+/** Hermes stores no documents yet, so a reference to one could only be broken. */
+function refuseDocuments(documents: ReadonlyArray<string | null | undefined>): void {
+  const document = documents.find((id) => id !== null && id !== undefined);
+  if (document !== undefined) throw notFound("docs", document);
+}
+
+/** The scope of every group above `node` changed, so none of them keeps its acceptance. */
+function invalidateGroups(context: WriteContext, node: HermesNode, reason: string): void {
+  for (const group of ancestors(context.state, node.id)) {
+    if (group.id === node.id) continue;
+    const { review, approval, execution } = group;
+    const text = `Escopo alterado em ${node.title}: ${reason}`;
+    invalidateAcceptance(context.state, group, { review, approval, execution }, text, context.deps);
+  }
+}
+
+const log = (
+  { state, projectId, deps }: WriteContext,
+  title: string,
+  detail: Partial<HermesEvent> = {},
+) => logEvent(state, { p: projectId, title, ...detail }, deps);
+
+const MARK_FIELD = /^history\[\]\.(\w+)$/;
+
+/** Fills in who acted and when. These values come from the session, never from the input. */
+function stamp(target: object, { authorization, session, now }: WriteContext): void {
+  const values = { authorship: authorization.authorship, subject: session.subject, now };
+  const history = field(target, "history");
+  const entry: unknown = Array.isArray(history) ? history.at(-1) : undefined;
+  for (const [path, kind] of Object.entries(authorization.stamps)) {
+    const nested = MARK_FIELD.exec(path)?.[1];
+    if (nested === undefined) Reflect.set(target, path, values[kind]);
+    else if (entry !== null && typeof entry === "object") Reflect.set(entry, nested, values[kind]);
+  }
+}
+
+const copy = <T>(value: unknown): T => structuredClone(value) as T;
+const texts = (list: ReadonlyArray<string> | undefined): Array<string> =>
+  (list ?? []).map((item) => item.trim()).filter(Boolean);
+
+function signApproval(
+  decision: Decision,
+  { state, authorization, session, now }: WriteContext,
+): void {
+  decision.approver = authorization.authorship;
+  Reflect.set(decision, "approverAccount", session.subject);
+  decision.effective = now.slice(0, 10);
+  const replaced = state.decisions.find((item) => item.id === decision.replaces);
+  if (replaced && !replaced.supersededBy) {
+    replaced.status = "Substituída";
+    replaced.supersededBy = decision.id;
+  }
+}
+
+function checkMilestone(
+  context: WriteContext,
+  value: { readonly node?: string | null; readonly members?: ReadonlyArray<string> },
+): void {
+  for (const id of [value.node, ...(value.members ?? [])]) {
+    if (id !== null && id !== undefined) requireRecord(context, "nodes", context.state.nodes, id);
+  }
+}
+
+function checkDecision(
+  context: WriteContext,
+  value: Pick<Input<"decisionsUpdate">["patch"], "node" | "doc" | "replaces" | "relations">,
+): void {
+  const { state } = context;
+  if (value.node !== undefined) requireRecord(context, "nodes", state.nodes, value.node);
+  refuseDocuments([value.doc]);
+  for (const id of [value.replaces, ...(value.relations ?? []).map(({ target }) => target)]) {
+    if (id !== null && id !== undefined) {
+      requireRecord(context, "decisions", state.decisions, id);
+    }
+  }
+}
+
+function removeFrom<T>(list: Array<T>, item: T): void {
+  list.splice(list.indexOf(item), 1);
+}
+
+interface WriteHandler<Method extends ExistingWrite> {
+  /** The stored record that the write acts on, or nothing when it creates one. */
+  readonly current?: (context: Omit<WriteContext, "authorization">, input: Input<Method>) => object;
+  /** Changes the loaded state, and returns the record to answer with unless it was deleted. */
+  readonly apply: (context: WriteContext, input: Input<Method>) => object | undefined;
+}
+
+const currentProject = ({ state }: Pick<WriteContext, "state">): Project => {
+  const [project] = state.projects;
+  if (project === undefined) throw notFound("projects", "");
+  return project;
+};
+const findDependency = (
+  { state }: Pick<WriteContext, "state">,
+  { from, to }: { readonly from: string; readonly to: string },
+): Dependency => {
+  const matches = state.dependencies.filter((item) => item.from === from && item.to === to);
+  const found = matches.find((item) => item.source !== "github") ?? matches[0];
+  if (found === undefined) throw notFound("dependencies", `${from}>${to}`);
+  return found;
+};
+
+const HANDLERS: {
+  readonly [
+    Method in Exclude<ExistingWrite, "backupCreate" | "backupRestore">
+  ]: WriteHandler<Method>;
+} = {
+  projectsUpdate: {
+    current: currentProject,
+    apply(context, { patch: changes }) {
+      const project = Object.assign(currentProject(context), copy<Partial<Project>>(changes));
+      log(context, `Projeto atualizado · ${project.name}`);
+      return project;
+    },
+  },
+  projectsDelete: {
+    current: currentProject,
+    apply(context) {
+      log(context, `Projeto excluído · ${currentProject(context).name}`);
+      context.state.projects = [];
+      return undefined;
+    },
+  },
+  nodesCreate: {
+    apply(context, { data: values }) {
+      requireParent(context, values.parent);
+      const node: HermesNode = {
+        weight: 1,
+        criteria: [],
+        requiresReview: false,
+        description: "",
+        ...copy<Pick<HermesNode, "title" | "parent">>(values),
+        id: ids.nextId("node"),
+        p: context.projectId,
+        execution: "not_started",
+        progress: 0,
+        review: "not_requested",
+        approval: "not_required",
+        blocked: null,
+      };
+      context.state.nodes.push(node);
+      log(context, `Etapa criada · ${node.title}`, { node: node.id, entity: node.id });
+      invalidateGroups(context, node, "Etapa acrescentada");
+      return node;
+    },
+  },
+  nodesUpdate: {
+    current: (context, { id }) => requireRecord(context, "nodes", context.state.nodes, id),
+    apply(context, { id, patch: changes }) {
+      const { state } = context;
+      const node = requireRecord(context, "nodes", state.nodes, id);
+      const moved = changes.parent !== undefined && changes.parent !== node.parent;
+      if (changes.parent !== undefined) requireParent(context, changes.parent);
+      if (moved) invalidateGroups(context, node, "Etapa movida para outro grupo");
+      domain(context, () => updateNode(state, id, copy<NodePatch>(changes), context.deps));
+      if (moved) invalidateGroups(context, node, "Etapa recebida de outro grupo");
+      return node;
+    },
+  },
+  nodesDelete: {
+    current: (context, { id }) => requireRecord(context, "nodes", context.state.nodes, id),
+    apply(context, { id }) {
+      const { state } = context;
+      const node = requireRecord(context, "nodes", state.nodes, id);
+      const used =
+        state.nodes.some((item) => item.parent === id) ||
+        state.evidence.some((item) => item.node === id) ||
+        state.approvals.some((item) => item.node === id) ||
+        state.decisions.some((item) => item.node === id || item.nodes.includes(id)) ||
+        state.milestones.some((item) => item.node === id || item.members?.includes(id));
+      // Deleting it would leave broken references, or erase a history that must stay.
+      if (used) throw invalid(context);
+      invalidateGroups(context, node, "Etapa excluída");
+      state.dependencies = state.dependencies.filter((item) => item.from !== id && item.to !== id);
+      removeFrom(state.nodes, node);
+      log(context, `Etapa excluída · ${node.title}`, { node: id, entity: id });
+      return undefined;
+    },
+  },
+  dependenciesCreate: {
+    apply(context, { from, to }) {
+      const { state, projectId } = context;
+      for (const id of [from, to]) requireRecord(context, "nodes", state.nodes, id);
+      const known = state.dependencies.some(
+        (item) => item.from === from && item.to === to && item.source !== "github",
+      );
+      if (known) {
+        throw new HermesConflictError({
+          collection: "dependencies",
+          id: `${from}>${to}`,
+          expectedRevision: null,
+          currentRevision: null,
+        });
+      }
+      const dependency: Dependency = { from, to, p: projectId, source: "local" };
+      state.dependencies.push(dependency);
+      log(context, "Dependência criada", { node: to, entity: `${from}>${to}` });
+      return dependency;
+    },
+  },
+  dependenciesDelete: {
+    current: findDependency,
+    apply(context, input) {
+      removeFrom(context.state.dependencies, findDependency(context, input));
+      log(context, "Dependência excluída", {
+        node: input.to,
+        entity: `${input.from}>${input.to}`,
+      });
+      return undefined;
+    },
+  },
+  milestonesCreate: {
+    apply(context, { data: values }) {
+      checkMilestone(context, values);
+      const milestone: Milestone = {
+        node: null,
+        members: [],
+        approval: "not_required",
+        ...copy<Pick<Milestone, "title">>(values),
+        id: ids.nextId("ms"),
+        p: context.projectId,
+      };
+      context.state.milestones.push(milestone);
+      log(context, `Marco criado · ${milestone.title}`, { entity: milestone.id });
+      return milestone;
+    },
+  },
+  milestonesUpdate: {
+    current: (context, { id }) =>
+      requireRecord(context, "milestones", context.state.milestones, id),
+    apply(context, { id, patch: changes }) {
+      checkMilestone(context, changes);
+      const milestone = requireRecord(context, "milestones", context.state.milestones, id);
+      const before = milestone.approval;
+      Object.assign(milestone, copy<Partial<Milestone>>(changes));
+      const moved = milestone.approval !== before;
+      log(context, `Marco atualizado · ${milestone.title}`, {
+        entity: id,
+        ...(moved
+          ? { nature: "human_decision", before, after: milestone.approval }
+          : { nature: "operation" }),
+      });
+      return milestone;
+    },
+  },
+  milestonesDelete: {
+    current: (context, { id }) =>
+      requireRecord(context, "milestones", context.state.milestones, id),
+    apply(context, { id }) {
+      const milestone = requireRecord(context, "milestones", context.state.milestones, id);
+      removeFrom(context.state.milestones, milestone);
+      log(context, `Marco excluído · ${milestone.title}`, { entity: id });
+      return undefined;
+    },
+  },
+  approvalsCreate: {
+    apply(context, { data: values }) {
+      const { state, projectId, deps } = context;
+      requireRecord(context, "nodes", state.nodes, values.node);
+      if (values.decision !== undefined) {
+        requireRecord(context, "decisions", state.decisions, values.decision);
+      }
+      const { alternatives, docs = [], ...rest } = values;
+      refuseDocuments(docs);
+      const approval = domain(context, () =>
+        createApproval(state, { ...rest, p: projectId }, deps),
+      );
+      approval.alternatives = texts(alternatives);
+      approval.evidenceIds = state.evidence
+        .filter((item) => item.node === approval.node && item.submitted !== false)
+        .map((item) => item.id);
+      stamp(approval, context);
+      return approval;
+    },
+  },
+  approvalsDecide: {
+    current: (context, { id }) => requireRecord(context, "approvals", context.state.approvals, id),
+    apply(context, { id, verdict, reason }) {
+      const { state, deps } = context;
+      const approval = domain(context, () => decideApproval(state, id, verdict, reason, deps));
+      stamp(approval, context);
+      const decision = state.decisions.find((item) => item.id === approval.decision);
+      if (decision && approval.status === "Aprovada") signApproval(decision, context);
+      return approval;
+    },
+  },
+  decisionsCreate: {
+    apply(context, { data: values }) {
+      checkDecision(context, values);
+      const {
+        alternatives,
+        rejected,
+        risks,
+        relations = [],
+        doc: _doc,
+        replaces,
+        ...rest
+      } = values;
+      const decision = domain(context, () =>
+        createDecision(context.state, { ...rest, p: context.projectId }, context.deps),
+      );
+      decision.alternatives = texts(alternatives);
+      decision.rejected = texts(rejected);
+      decision.risks = texts(risks);
+      decision.relations = relations.map((relation) => ({ ...relation }));
+      decision.replaces = replaces ?? null;
+      stamp(decision, context);
+      return decision;
+    },
+  },
+  decisionsUpdate: {
+    current: (context, { id }) => requireRecord(context, "decisions", context.state.decisions, id),
+    apply(context, { id, patch: changes }) {
+      checkDecision(context, changes);
+      const decision = requireRecord(context, "decisions", context.state.decisions, id);
+      if (changes.replaces === id) throw invalid(context);
+      const before = decision.status;
+      Object.assign(decision, copy<Partial<Decision>>(changes));
+      if (changes.node !== undefined) {
+        decision.nodes = [...new Set([changes.node, ...decision.nodes])];
+      }
+      const moved = decision.status !== before;
+      if (moved) {
+        decision.date = context.now.slice(0, 10);
+        if (decision.status === "Aprovada") signApproval(decision, context);
+        else if (decision.status !== "Substituída") {
+          // The earlier approval stays in the events, but it no longer holds.
+          decision.approver = null;
+          decision.effective = null;
+          Reflect.deleteProperty(decision, "approverAccount");
+        }
+      }
+      log(context, `Decisão atualizada · ${decision.title}`, {
+        node: decision.node,
+        entity: id,
+        ...(moved ? { nature: "human_decision", before, after: decision.status } : {}),
+        ...(changes.reason === undefined ? {} : { reason: changes.reason }),
+      });
+      return decision;
+    },
+  },
+  evidenceCreate: {
+    apply(context, { data: values }) {
+      const { state, projectId, deps } = context;
+      const node = requireRecord(context, "nodes", state.nodes, values.node);
+      refuseDocuments([values.doc]);
+      const { criterion = null } = values;
+      if (criterion !== null && !node.criteria?.some((item) => item.id === criterion)) {
+        const elsewhere = state.nodes.some((item) =>
+          item.criteria?.some((candidate) => candidate.id === criterion),
+        );
+        // Criteria live inside their step, so one from another step is just as foreign.
+        throw elsewhere ? invalid(context) : notFound("criteria", criterion);
+      }
+      const evidence = domain(context, () =>
+        addEvidence(state, { ...values, criterion, p: projectId }, deps),
+      );
+      stamp(evidence, context);
+      return evidence;
+    },
+  },
+  evidenceVerify: {
+    current: (context, { id }) => requireRecord(context, "evidence", context.state.evidence, id),
+    apply(context, { id }) {
+      const { state, deps, authorization } = context;
+      const evidence = domain(context, () =>
+        verifyEvidence(state, id, deps, authorization.authorship),
+      );
+      stamp(evidence, context);
+      return evidence;
+    },
+  },
+  evidenceDelete: {
+    current: (context, { id }) => requireRecord(context, "evidence", context.state.evidence, id),
+    apply(context, { id }) {
+      const { state, deps } = context;
+      const evidence = requireRecord(context, "evidence", state.evidence, id);
+      removeFrom(state.evidence, evidence);
+      log(context, `Evidência excluída · ${evidence.title}`, { node: evidence.node, entity: id });
+      const node = state.nodes.find((item) => item.id === evidence.node);
+      if (node && evidence.submitted !== false) {
+        const { review, approval, execution } = node;
+        const reason = "Evidência excluída";
+        invalidateAcceptance(state, node, { review, approval, execution }, reason, deps);
+        invalidateGroups(context, node, reason);
+      }
+      return undefined;
+    },
+  },
+  snapshotsCreate: {
+    apply(context, { data: { label } }) {
+      const snapshot = checkpoint(context.state, context.projectId, label, context.deps);
+      log(context, `Marco de memória registrado · ${label}`, { entity: snapshot.id });
+      return snapshot;
+    },
+  },
+};
+
+const STRUCTURAL = [
+  "duplicate-id",
+  "missing-ref",
+  "cross-project",
+  "hierarchy-cycle",
+  "dependency-cycle",
+  "invalid-weight",
+];
+
+function checkState(context: WriteContext): void {
+  const { state, projectId } = context;
+  const ids = [projectId];
+  const broken = validate(state, ids).some((issue) => STRUCTURAL.includes(issue.code));
+  if (broken) throw invalid(context);
+  domain(context, () => assertSafe(state));
+}
+
+function contentHash(state: HermesState, node: HermesNode): string {
+  const children = state.nodes.filter((item) => item.parent === node.id);
+  return deliveryContentHash(
+    {
+      title: node.title,
+      description: node.description,
+      criteria: (node.criteria ?? []).map(({ id, text, required }) => ({ id, text, required })),
+      evidenceIds: state.evidence
+        .filter((item) => item.node === node.id && item.submitted !== false)
+        .map((item) => item.id),
+      ...(children.length === 0
+        ? {}
+        : {
+            children: children.map((child) => ({
+              id: child.id,
+              deliveryContentHash: contentHash(state, child),
+            })),
+          }),
+    },
+    digest,
+  );
+}
+
+const isSubmitted = (node: HermesNode): boolean =>
+  node.execution === "executed" ||
+  node.review !== "not_requested" ||
+  node.approval !== "not_required";
+
+/** A submitted node gets a new delivery revision only when the content it delivers changed. */
+function recordDeliveries(context: WriteContext, touched: ReadonlySet<string>): void {
+  const { tx, state, projectId, now } = context;
+  const affected = new Map(
+    [...touched].flatMap((id) => ancestors(state, id)).map((node) => [node.id, node]),
+  );
+  for (const node of affected.values()) {
+    if (!isSubmitted(node)) continue;
+    const hash = contentHash(state, node);
+    const latest = tx.lineage.latest({ projectId }, node.id);
+    if (latest?.deliveryContentHash === hash) continue;
+    const entry = {
+      projectId,
+      nodeId: node.id,
+      sequence: (latest?.sequence ?? 0) + 1,
+      deliveryContentHash: hash,
+    };
+    tx.lineage.append({
+      ...entry,
+      deliveryRevision: deliveryRevision(entry, digest),
+      recordedAt: now,
+    });
+  }
+}
+
+const conflicted = (
+  collection: string,
+  id: string,
+  expectedRevision: number | null,
+  currentRevision: number | null,
+) => new HermesConflictError({ collection, id: redact(id), expectedRevision, currentRevision });
+
+function expectWritten(collection: string, id: string, result: WriteResult): void {
+  if (result.status === "conflict") {
+    throw conflicted(collection, id, null, result.currentRevision);
+  }
+}
+
+interface Stored {
+  readonly revision: number;
+  readonly json: string;
+}
+type Baseline = Readonly<Record<RecordCollection, ReadonlyMap<string, Stored>>>;
+
+const dependencyKey = ({ from, to, source = "local" }: Dependency) =>
+  canonicalizeJson([from, to, source]);
+
+function baselineOf(tx: HermesStoreTransaction, projectId: string): Baseline {
+  const of = (collection: RecordCollection) =>
+    new Map(
+      collection === "snapshots"
+        ? []
+        : tx[collection]
+            .list({ projectId })
+            .map(({ record: stored, revision }) => [
+              stored.id,
+              { revision, json: canonicalizeJson(stored) },
+            ]),
+    );
+  return {
+    nodes: of("nodes"),
+    milestones: of("milestones"),
+    approvals: of("approvals"),
+    decisions: of("decisions"),
+    evidence: of("evidence"),
+    snapshots: of("snapshots"),
+  };
+}
+
+/** Everything that leaves this function was cleared of secrets, whatever field it came from. */
+const withoutSecrets = <T>(value: T): T => redactDeep(value);
+
+/** Writes the difference between the loaded state and the changed one, and nothing else. */
+function persistRecords(context: WriteContext, baseline: Baseline): Set<string> {
+  const { tx, state, projectId } = context;
+  const touched = new Set<string>();
+  for (const collection of RECORDS) {
+    const known = new Map(baseline[collection]);
+    const repository: EntityRepository<{ readonly id: string }> = tx[collection];
+    for (const item of state[collection]) {
+      const before = known.get(item.id);
+      known.delete(item.id);
+      if (before?.json === canonicalizeJson(item)) continue;
+      touched.add("node" in item && item.node !== null ? item.node : item.id);
+      const written = repository.put({
+        projectId,
+        record: withoutSecrets(item),
+        expectedRevision: before?.revision ?? null,
+      });
+      expectWritten(collection, item.id, written);
+    }
+    for (const [id, { revision, json }] of known) {
+      const owner = field(JSON.parse(json), collection === "nodes" ? "parent" : "node");
+      if (typeof owner === "string") touched.add(owner);
+      expectWritten(collection, id, repository.remove({ projectId, id }, revision));
+    }
+  }
+  const edges = new Map(
+    tx.dependencies.list({ projectId }).map((item) => [dependencyKey(item.record), item]),
+  );
+  for (const dependency of state.dependencies) {
+    if (edges.delete(dependencyKey(dependency))) continue;
+    const { from, to } = dependency;
+    const written = tx.dependencies.put({ projectId, record: dependency, expectedRevision: null });
+    expectWritten("dependencies", `${from}>${to}`, written);
+  }
+  for (const { record: gone, revision } of edges.values()) {
+    const { from, to, source = "local" } = gone;
+    const removed = tx.dependencies.remove({ projectId, from, to, source }, revision);
+    expectWritten("dependencies", `${from}>${to}`, removed);
+  }
+  return touched;
+}
+
+/** Every event of a write carries the session that made it, whatever the domain wrote there. */
+function appendEvents(context: WriteContext): void {
+  const { tx, state, projectId, authorization, session } = context;
+  for (const event of state.events.toReversed()) {
+    const signed = { ...event, by: authorization.authorship, account: session.subject };
+    tx.events.append({ projectId }, withoutSecrets(signed));
+  }
+}
+
+function remember({ tx, session, now, ...call }: WriteContext, response: unknown): void {
+  tx.idempotency.record({
+    projectId: call.projectId,
+    subject: session.subject,
+    operation: operationOf(call),
+    key: call.idempotencyKey,
+    requestHash: call.requestHash,
+    result: canonicalizeJson(response),
+    recordedAt: now,
+  });
+}
+
+function replayOf(
+  tx: HermesStoreTransaction,
+  call: Call,
+): { readonly response: unknown; readonly lineageId: string } | undefined {
+  const { projectId, session, idempotencyKey: key, requestHash } = call;
+  const operation = operationOf(call);
+  const known = tx.idempotency.find({ projectId, subject: session.subject, operation, key });
+  if (known === null) return undefined;
+  if (known.requestHash !== requestHash) {
+    const revision = tx.project()?.revision ?? null;
+    throw conflicted("idempotency", key, null, revision);
+  }
+  return { response: JSON.parse(known.result), lineageId: known.lineageId };
+}
+
+interface ExistingInput {
+  readonly projectId: string;
+  readonly idempotencyKey: string;
+  readonly lineageId: string;
+  readonly expectedRevision: number;
+}
+
+/**
+ * Admits a write to an existing project, or returns the answer it already received. A replay is
+ * found before the record is checked, because a repeated verdict or deletion no longer has the
+ * record state it was first allowed on.
+ */
+function admit(tx: HermesStoreTransaction, call: Call, input: ExistingInput) {
+  const { projectId, method } = call;
+  const project = tx.project();
+  if (project === null) {
+    const replay = method === "projectsDelete" ? replayOf(tx, call) : undefined;
+    if (replay?.lineageId === input.lineageId) return { replay: replay.response };
+    throw notFound("projects", projectId);
+  }
+  if (input.lineageId !== project.lineageId) {
+    throw new HermesLineageError({
+      projectId,
+      expectedLineageId: redact(input.lineageId),
+      currentLineageId: project.lineageId,
+    });
+  }
+  const replay = replayOf(tx, call);
+  if (replay !== undefined) return { replay: replay.response };
+  if (input.expectedRevision !== project.revision) {
+    throw conflicted("projects", projectId, input.expectedRevision, project.revision);
+  }
+  return { project };
+}
+
+const project = (stored: StoredProject) => ({
+  revision: stored.revision,
+  record: stored.record,
+  lineageId: stored.lineageId,
+  linkState: stored.linkState,
+});
+
+const EVENTS_PAGE = 100;
+
+/** The Hermes project service over its own database. */
+export function makeLiveHermesService(
+  database: HermesDatabase,
+  repository: HermesRepository,
+  clock: ClockPort,
+): HermesService["Service"] {
+  const beginCall = (
+    method: WriteMethod,
+    session: HermesSession,
+    input: { readonly projectId: string; readonly idempotencyKey: string },
+  ): Call => {
+    const { projectId, idempotencyKey } = input;
+    // Both are stored as keys, where hiding a secret would merge different records.
+    if ([projectId, idempotencyKey].some((key) => redact(key) !== key)) throw invalid({ method });
+    const now = clock.nowIso();
+    const nowMs = clock.nowMs();
+    return {
+      method,
+      session,
+      projectId,
+      idempotencyKey,
+      requestHash: domain({ method }, () => {
+        assertRecord({ id: projectId });
+        return digest.sha256Hex(canonicalizeJson(input));
+      }),
+      deps: { ids, clock: { nowIso: () => now, nowMs: () => nowMs } },
+      now,
+    };
+  };
+
+  const createProject = (session: HermesSession, input: Input<"projectsCreate">): unknown => {
+    const call = beginCall("projectsCreate", session, input);
+    const { projectId, now } = call;
+    return repository.withTransaction({ projectId }, (tx) => {
+      const authorization = authorizeRecord(call, input, undefined);
+      const replay = replayOf(tx, call);
+      if (replay !== undefined) return replay.response;
+      const existing = tx.project();
+      if (existing !== null) throw conflicted("projects", projectId, null, existing.revision);
+      const record: Project = {
+        type: "Projeto",
+        description: "",
+        color: "#64748b",
+        code: "",
+        team: [],
+        ...copy<Pick<Project, "name">>(input.data),
+        id: projectId,
+        origin: "local",
+      };
+      const context: WriteContext = { ...call, tx, state: emptyState(record), authorization };
+      tx.authorize(authorization);
+      const written = tx.projects.put({
+        projectId,
+        record: withoutSecrets(record),
+        expectedRevision: null,
+      });
+      expectWritten("projects", projectId, written);
+      const created = tx.project();
+      if (created === null) throw notFound("projects", projectId);
+      if (input.lineageId !== undefined && input.lineageId !== created.lineageId) {
+        throw new HermesLineageError({
+          projectId,
+          expectedLineageId: redact(input.lineageId),
+          currentLineageId: created.lineageId,
+        });
+      }
+      log(context, `Projeto criado · ${record.name}`, { date: now });
+      appendEvents(context);
+      const { revision, lineageId } = created;
+      const response = { revision, projectId, lineageId, record: created.record };
+      remember(context, response);
+      return response;
+    });
+  };
+
+  const writeExisting = <Method extends keyof typeof HANDLERS>(
+    method: Method,
+    session: HermesSession,
+    input: Input<Method> & ExistingInput,
+  ): unknown => {
+    const call = beginCall(method, session, input);
+    const { projectId } = call;
+    const handler = HANDLERS[method] as unknown as WriteHandler<Method>;
+    return repository.withTransaction({ projectId }, (tx) => {
+      const admitted = admit(tx, call, input);
+      if (admitted.project === undefined) return admitted.replay;
+      const { record: stored, lineageId } = admitted.project;
+      const baseline = baselineOf(tx, projectId);
+      const state = loadState(tx, stored);
+      const current = handler.current?.({ ...call, tx, state }, input);
+      const authorization = authorizeRecord(call, input, current && { ...current });
+      const context: WriteContext = { ...call, tx, state, authorization };
+      tx.authorize(authorization);
+      const answer = handler.apply(context, input);
+      if (state.projects.length > 0) checkState(context);
+
+      const revision = tx.nextRevision();
+      const [changed] = state.projects;
+      if (changed !== undefined) {
+        const record = withoutSecrets(changed);
+        expectWritten(
+          "projects",
+          projectId,
+          tx.projects.put({ projectId, record, expectedRevision: revision }),
+        );
+        recordDeliveries(context, persistRecords(context, baseline));
+      }
+      appendEvents(context);
+      const response = {
+        revision,
+        projectId,
+        lineageId,
+        ...(answer === undefined ? {} : { record: withoutSecrets(answer) }),
+      };
+      remember(context, response);
+      if (changed === undefined) {
+        const removed = tx.projects.remove({ projectId, id: projectId }, revision);
+        expectWritten("projects", projectId, removed);
+      }
+      return response;
+    });
+  };
+
+  /** Records a backup or a restore after it happened, because neither fits in a transaction. */
+  const recordBackupAct = (
+    call: Call,
+    input: unknown,
+    title: string,
+    respond: (revision: number) => unknown,
+  ): unknown =>
+    repository.withTransaction({ projectId: call.projectId }, (tx) => {
+      const stored = tx.project();
+      if (stored === null) throw notFound("projects", call.projectId);
+      const authorization = authorizeRecord(call, input, { ...stored.record });
+      tx.authorize(authorization);
+      const context: WriteContext = {
+        ...call,
+        tx,
+        state: emptyState(stored.record),
+        authorization,
+      };
+      log(context, title);
+      const response = respond(tx.nextRevision());
+      appendEvents(context);
+      remember(context, response);
+      return response;
+    });
+
+  const admitBackupAct = (call: Call, input: ExistingInput) =>
+    repository.withTransaction({ projectId: call.projectId }, (tx) => {
+      const admitted = admit(tx, call, input);
+      if (admitted.project !== undefined) {
+        authorizeRecord(call, input, { ...admitted.project.record });
+      }
+      return admitted;
+    });
+
+  const createBackup = (session: HermesSession, input: Input<"backupCreate">): unknown => {
+    const call = beginCall("backupCreate", session, input);
+    const admitted = admitBackupAct(call, input);
+    if (admitted.project === undefined) return admitted.replay;
+    const manifest = database.createBackup(call.projectId, ids.nextId("bkp"), call.now);
+    const title = `Backup criado · ${manifest.backupId}`;
+    return recordBackupAct(call, input, title, () => manifest);
+  };
+
+  const verifiedBackup = (
+    method: "backupVerify" | "backupRestore",
+    projectId: string,
+    backupId: string,
+  ) => {
+    let verification: ReturnType<HermesDatabase["verifyBackup"]>;
+    try {
+      verification = database.verifyBackup(projectId, backupId);
+    } catch (cause) {
+      throw isMissingBackup(cause) ? notFound("backups", backupId) : cause;
+    }
+    if (verification.manifest.projectId !== projectId) {
+      const { collection, action } = OPERATIONS[method];
+      throw new HermesAuthorizationError({ reason: "cross_project", collection, action });
+    }
+    return verification;
+  };
+
+  const restoreBackup = (session: HermesSession, input: Input<"backupRestore">): unknown => {
+    const call = beginCall("backupRestore", session, input);
+    const { projectId, now } = call;
+    const { backupId } = input;
+    const admitted = admitBackupAct(call, input);
+    if (admitted.project === undefined) return admitted.replay;
+    const { valid, problems } = verifiedBackup("backupRestore", projectId, backupId);
+    if (!valid) {
+      throw new HermesUnavailableError({
+        operation: operationOf(call),
+        reason: `backup_refused: ${problems.join(", ")}`,
+      });
+    }
+    const report = database.restoreBackupInPlace(projectId, backupId, now);
+    // The restored copy has a new lineage and no retry keys, so this entry starts them again.
+    return recordBackupAct(call, input, `Backup restaurado · ${backupId}`, (revision) => ({
+      ...report,
+      revision,
+      records: { ...report.records, events: (report.records.events ?? 0) + 1 },
+    }));
+  };
+
+  const readProject = <T>(
+    projectId: string,
+    work: (tx: HermesStoreTransaction, stored: StoredProject) => T,
+  ): T =>
+    repository.read({ projectId }, (tx) => {
+      const stored = tx.project();
+      if (stored === null) throw notFound("projects", projectId);
+      return work(tx, stored);
+    });
+
+  /** Fails with what the contract declares. Anything else is logged and reported as storage. */
+  const attempt = <Method extends HermesMethod, Failure>(
+    method: Method,
+    isExpected: (cause: unknown) => cause is Failure,
+    work: () => unknown,
+  ): Effect.Effect<Output<Method>, Failure | HermesUnavailableError> =>
+    Effect.suspend((): Effect.Effect<Output<Method>, Failure | HermesUnavailableError> => {
+      try {
+        return Effect.succeed(output(method, work()));
+      } catch (cause) {
+        if (isExpected(cause)) return Effect.fail(cause);
+        const operation = HERMES_WS_METHODS[method];
+        return Effect.logError("A Hermes operation failed in storage", {
+          operation,
+          error: describeHermesFailure(cause),
+        }).pipe(
+          Effect.andThen(
+            Effect.fail(new HermesUnavailableError({ operation, reason: "storage_failed" })),
+          ),
+        );
+      }
+    });
+
+  const read =
+    <Method extends ReadMethod>(method: Method, work: (input: Input<Method>) => unknown) =>
+    (session: HermesSession, input: Input<Method>) =>
+      authorizeCall(method, session, input).pipe(
+        Effect.andThen(attempt<Method, ReadFailure>(method, isReadFailure, () => work(input))),
+      );
+  const write =
+    <Method extends WriteMethod>(
+      method: Method,
+      work: (session: HermesSession, input: Input<Method>) => unknown,
+    ) =>
+    (session: HermesSession, input: Input<Method>) =>
+      authorizeCall(method, session, input).pipe(
+        Effect.andThen(
+          attempt<Method, WriteFailure>(method, isWriteFailure, () => work(session, input)),
+        ),
+      );
+  const existing = <Method extends keyof typeof HANDLERS>(method: Method) =>
+    write(method, (session, input) =>
+      writeExisting(method, session, input as Input<Method> & ExistingInput),
+    );
+
+  return HermesService.of({
+    projectsList: read("projectsList", () => ({
+      projects: repository.listProjects().map(project),
+    })),
+    projectsGet: read("projectsGet", ({ projectId }) =>
+      readProject(projectId, (_tx, stored) => project(stored)),
+    ),
+    roadmapGet: read("roadmapGet", ({ projectId }) =>
+      readProject(projectId, (tx, stored) => {
+        const scope = { projectId };
+        const nodes = tx.nodes.list(scope);
+        const state = { nodes: nodes.map(({ record: node }) => node) };
+        const children = childIndex(state.nodes);
+        const byId = nodeIndex(state.nodes);
+        return {
+          projectId,
+          lineageId: stored.lineageId,
+          revision: stored.revision,
+          linkState: stored.linkState,
+          project: stored.record,
+          progress: progressOf(state, projectId, children, byId),
+          nodes: nodes.map((node) => ({
+            ...node,
+            progress: progressOf(state, node.record.id, children, byId),
+          })),
+          dependencies: tx.dependencies.list(scope),
+          milestones: tx.milestones.list(scope),
+          approvals: tx.approvals.list(scope),
+          decisions: tx.decisions.list(scope),
+          evidence: tx.evidence.list(scope),
+        };
+      }),
+    ),
+    nodesGet: read("nodesGet", ({ projectId, id }) =>
+      readProject(projectId, (tx) => {
+        const node = tx.nodes.get({ projectId, id });
+        if (node === null) throw missingReference({ tx, method: "nodesGet" }, "nodes", id);
+        const nodes = tx.nodes.list({ projectId }).map(({ record: item }) => item);
+        return { ...node, progress: progressOf({ nodes }, id) };
+      }),
+    ),
+    eventsList: read("eventsList", ({ projectId, cursor = "0", limit = EVENTS_PAGE }) =>
+      readProject(projectId, (tx) => {
+        const afterSequence = Number(cursor);
+        if (!/^\d+$/.test(cursor) || !Number.isSafeInteger(afterSequence)) {
+          throw invalid({ method: "eventsList" });
+        }
+        const page = tx.events.list({ projectId, afterSequence, limit: limit + 1 });
+        const shown = page.slice(0, limit);
+        return {
+          events: shown.map(({ event }) => event),
+          nextCursor: page.length > limit ? String(shown.at(-1)?.sequence) : null,
+        };
+      }),
+    ),
+    snapshotsList: read("snapshotsList", ({ projectId }) =>
+      readProject(projectId, (tx) => ({ snapshots: tx.snapshots.list({ projectId }) })),
+    ),
+    backupVerify: read("backupVerify", ({ projectId, backupId }) =>
+      readProject(projectId, () => verifiedBackup("backupVerify", projectId, backupId)),
+    ),
+    projectsCreate: write("projectsCreate", createProject),
+    projectsUpdate: existing("projectsUpdate"),
+    projectsDelete: existing("projectsDelete"),
+    nodesCreate: existing("nodesCreate"),
+    nodesUpdate: existing("nodesUpdate"),
+    nodesDelete: existing("nodesDelete"),
+    dependenciesCreate: existing("dependenciesCreate"),
+    dependenciesDelete: existing("dependenciesDelete"),
+    milestonesCreate: existing("milestonesCreate"),
+    milestonesUpdate: existing("milestonesUpdate"),
+    milestonesDelete: existing("milestonesDelete"),
+    approvalsCreate: existing("approvalsCreate"),
+    approvalsDecide: existing("approvalsDecide"),
+    decisionsCreate: existing("decisionsCreate"),
+    decisionsUpdate: existing("decisionsUpdate"),
+    evidenceCreate: existing("evidenceCreate"),
+    evidenceVerify: existing("evidenceVerify"),
+    evidenceDelete: existing("evidenceDelete"),
+    snapshotsCreate: existing("snapshotsCreate"),
+    backupCreate: write("backupCreate", createBackup),
+    backupRestore: write("backupRestore", restoreBackup),
+  });
+}
