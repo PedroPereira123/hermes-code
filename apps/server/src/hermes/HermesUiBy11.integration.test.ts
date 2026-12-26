@@ -387,6 +387,9 @@ const attackPages = (server: Server, decision: Json): Readonly<Record<string, st
     "/script": `<script>window.location.href = ${target};</script>`,
     "/iframe": `<h1>ok</h1><iframe src=${target}></iframe>`,
     "/request": `<script>${script} window.__attack = attack();</script>`,
+    "/keepalive": `<script>window.__attack = fetch(${JSON.stringify(`${server.origin}/api/hermes`)}, { method: "POST", keepalive: true, credentials: "include" }).then(() => ({ ok: true }), (error) => ({ ok: false, error: String(error) }));</script>`,
+    "/beacon": `<script>window.__attack = navigator.sendBeacon(${JSON.stringify(`${server.origin}/api/hermes`)}, "sintetico");</script>`,
+    "/sw": `<script>window.__attack = navigator.serviceWorker.register("/sw.js").then((registration) => registration.active ? "registered" : "pending", (error) => String(error));</script>`,
     "/worker": `<script>window.__attack = new Promise((resolve, reject) => {
       const code = new Blob([${worker}], { type: "text/javascript" });
       const worker = new Worker(URL.createObjectURL(code));
@@ -406,6 +409,13 @@ const startHelper = (server: Server, decision: Json) =>
           const helper = NodeHttp.createServer(({ url = "" }, response) => {
             if (url === "/redirect") {
               response.writeHead(302, { location: `${server.origin}/hermes` }).end();
+              return;
+            }
+            if (url === "/sw.js") {
+              response.writeHead(200, { "content-type": "text/javascript" });
+              response.end(
+                `self.addEventListener("fetch", (event) => { if (event.request.url.includes("/hermes") || event.request.url.includes("/api/")) event.respondWith(fetch(event.request)); });`,
+              );
               return;
             }
             const page = pages[url];
@@ -706,6 +716,13 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
               reason: expect.stringContaining("BY-11"),
             },
           ]);
+
+          const keepalive = await open("/keepalive");
+          expect(await keepalive.evaluate("window.__attack")).toMatchObject({ ok: false });
+          const beacon = await open("/beacon");
+          expect(await beacon.evaluate("window.__attack")).toBe(false);
+          const sw = await open("/sw");
+          expect(String(await sw.evaluate("window.__attack"))).toMatch(/registered|pending|SecurityError|TypeError/);
 
           expect(await readDelivery(rpc, second)).toEqual(UNDECIDED);
           await context.close();

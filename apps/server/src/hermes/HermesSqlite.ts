@@ -8,6 +8,7 @@ import { HermesBackupManifest, type HermesRestoreReport } from "@t3tools/contrac
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { decryptHermesBackupFile, encryptHermesBackupFile } from "./HermesBackupCrypto.ts";
 import {
   assertSupportedSchema,
   readSqliteUserVersion,
@@ -278,7 +279,13 @@ function createBackup(
   }
   NodeFS.mkdirSync(paths.backups, { recursive: true });
   try {
-    db.exec(`VACUUM INTO '${target.database.replaceAll("'", "''")}'`);
+    const vacuum = `${target.database}.vacuum`;
+    db.exec(`VACUUM INTO '${vacuum.replaceAll("'", "''")}'`);
+    const passphrase = process.env.HERMES_BACKUP_PASSPHRASE;
+    if (typeof passphrase === "string" && passphrase.length >= 12) {
+      encryptHermesBackupFile(vacuum, `${target.database}.enc`, passphrase);
+    }
+    NodeFS.renameSync(vacuum, target.database);
     const copy = new NodeSqlite.DatabaseSync(target.database, { readOnly: true });
     let summary: ReturnType<typeof projectSummary>;
     try {
@@ -300,6 +307,8 @@ function createBackup(
     return manifest;
   } catch (cause) {
     NodeFS.rmSync(target.database, { force: true });
+    NodeFS.rmSync(`${target.database}.vacuum`, { force: true });
+    NodeFS.rmSync(`${target.database}.enc`, { force: true });
     NodeFS.rmSync(target.manifest, { force: true });
     throw cause;
   }
@@ -352,14 +361,32 @@ function verifyBackup(
   if (projectId !== undefined && manifest.value.projectId !== projectId) {
     problems.push("other_project");
   }
-  if (!NodeFS.existsSync(target.database)) problems.push("missing_file");
-  else {
-    if (sha256File(target.database) !== manifest.value.sha256) problems.push("sha256_mismatch");
-    // The checksum covers the main file alone, so SQLite must not open it next to a foreign WAL.
-    if (SIDE_FILES.some((suffix) => NodeFS.existsSync(target.database + suffix))) {
-      problems.push("unexpected_side_files");
-    } else problems.push(...contentProblems(target.database, manifest.value));
+  const encrypted = `${target.database}.enc`;
+  let inspected = target.database;
+  let temporary: string | undefined;
+  if (!NodeFS.existsSync(target.database) && NodeFS.existsSync(encrypted)) {
+    const passphrase = process.env.HERMES_BACKUP_PASSPHRASE;
+    if (typeof passphrase !== "string" || passphrase.length < 12) problems.push("missing_file");
+    else {
+      temporary = `${target.database}.decrypting`;
+      try {
+        NodeFS.rmSync(temporary, { force: true });
+        decryptHermesBackupFile(encrypted, temporary, passphrase);
+        inspected = temporary;
+      } catch {
+        problems.push("unreadable");
+      }
+    }
   }
+  if (!NodeFS.existsSync(inspected)) problems.push("missing_file");
+  else if (problems.length === 0) {
+    if (sha256File(inspected) !== manifest.value.sha256) problems.push("sha256_mismatch");
+    // The checksum covers the main file alone, so SQLite must not open it next to a foreign WAL.
+    if (SIDE_FILES.some((suffix) => NodeFS.existsSync(inspected + suffix))) {
+      problems.push("unexpected_side_files");
+    } else problems.push(...contentProblems(inspected, manifest.value));
+  }
+  if (temporary !== undefined) NodeFS.rmSync(temporary, { force: true });
   return { manifest: manifest.value, valid: problems.length === 0, problems };
 }
 
@@ -581,7 +608,16 @@ function savedCopyPath(paths: HermesPaths, nowIso: string): string {
 
 function copyVerified(paths: HermesPaths, manifest: BackupManifest): string {
   const staging = `${paths.database}.restoring`;
-  NodeFS.copyFileSync(backupPaths(paths, manifest.backupId).database, staging);
+  const target = backupPaths(paths, manifest.backupId);
+  if (!NodeFS.existsSync(target.database) && NodeFS.existsSync(`${target.database}.enc`)) {
+    const passphrase = process.env.HERMES_BACKUP_PASSPHRASE;
+    if (typeof passphrase !== "string" || passphrase.length < 12) {
+      throw new HermesInvalidBackupError({ problems: ["missing_file"] });
+    }
+    decryptHermesBackupFile(`${target.database}.enc`, staging, passphrase);
+  } else {
+    NodeFS.copyFileSync(target.database, staging);
+  }
   const file = NodeFS.openSync(staging, "r+");
   try {
     NodeFS.fsyncSync(file);
@@ -627,6 +663,50 @@ function swapInBackup(
   }
 }
 
+/** A restart records every approval that was still waiting, so nobody decides it as if nothing happened. */
+function recordInterruptedApprovals(db: NodeSqlite.DatabaseSync, nowIso: string): void {
+  const tables = tableNames(db);
+  if (!tables.has("hermes_approvals") || !tables.has("hermes_interrupted_approvals")) return;
+  const pending = db
+    .prepare("SELECT project_id, id, revision, data_json FROM hermes_approvals")
+    .all() as Array<{ project_id: string; id: string; revision: number; data_json: string }>;
+  const known = new Set(
+    (
+      db.prepare("SELECT project_id, id FROM hermes_interrupted_approvals").all() as Array<{
+        project_id: string;
+        id: string;
+      }>
+    ).map((row) => `${row.project_id}:${row.id}`),
+  );
+  const insert = db.prepare(
+    "INSERT INTO hermes_interrupted_approvals (project_id, id, revision, data_json) VALUES (?, ?, ?, ?)",
+  );
+  for (const row of pending) {
+    const approval = JSON.parse(row.data_json) as { status?: string; node?: string; id?: string };
+    if (approval.status !== "Aguardando aprovação" && approval.status !== "Revisão solicitada") {
+      continue;
+    }
+    const id = `iap-${row.id}`;
+    if (known.has(`${row.project_id}:${id}`)) continue;
+    insert.run(
+      row.project_id,
+      id,
+      1,
+      JSON.stringify({
+        id,
+        p: row.project_id,
+        approvalId: row.id,
+        node: approval.node ?? "",
+        revision: Number(row.revision),
+        interruptedAt: nowIso,
+        state: "interrupted",
+        by: "Hermes",
+        account: "server",
+      }),
+    );
+  }
+}
+
 /** Takes the writer lock before it reads anything, and frees it only after a clean close. */
 export function openHermesDatabase(
   stateDir: string,
@@ -636,10 +716,13 @@ export function openHermesDatabase(
   const paths = pathsOf(stateDir);
   let db: NodeSqlite.DatabaseSync;
   try {
+    // An aborted restore must not leave a plaintext staging copy beside the live database.
+    NodeFS.rmSync(`${paths.database}.restoring`, { force: true });
     assertSupportedSchema(readSqliteUserVersion(paths.database));
     // A crash can leave the newest header in the WAL, where the main file does not show it.
     assertSupportedSchema(readSqliteWalUserVersion(paths.database));
     db = openMigrated(paths, options);
+    recordInterruptedApprovals(db, options.nowIso);
   } catch (cause) {
     lock.release(!isCloseError(cause));
     throw cause;
@@ -692,7 +775,21 @@ export function openHermesDatabase(
       } finally {
         reopen();
       }
-      const rows = readProjectRows(backupPaths(paths, backupId).database, projectId);
+      const backup = backupPaths(paths, backupId);
+      let source = backup.database;
+      let decrypted: string | undefined;
+      if (!NodeFS.existsSync(source) && NodeFS.existsSync(`${source}.enc`)) {
+        const passphrase = process.env.HERMES_BACKUP_PASSPHRASE;
+        if (typeof passphrase !== "string" || passphrase.length < 12) {
+          throw new HermesInvalidBackupError({ problems: ["missing_file"] });
+        }
+        decrypted = `${source}.decrypting`;
+        NodeFS.rmSync(decrypted, { force: true });
+        decryptHermesBackupFile(`${source}.enc`, decrypted, passphrase);
+        source = decrypted;
+      }
+      const rows = readProjectRows(source, projectId);
+      if (decrypted !== undefined) NodeFS.rmSync(decrypted, { force: true });
       const answers = reconcileLinks ? askLinks(rows.links, reconcileLinks) : [];
       return inTransaction(db, () => {
         const lineageId = replaceProject(db, projectId, rows);

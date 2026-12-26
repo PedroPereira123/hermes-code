@@ -1448,3 +1448,57 @@ describe("backup and restore", () => {
     expect(found).toEqual([]);
   });
 });
+
+describe("T4 interrupted approvals and backup hygiene", () => {
+  it.effect("records a pending approval that a restart interrupted", () =>
+    Effect.gen(function* () {
+      const first = yield* openHermes();
+      const { stateDir } = first;
+      const client = makeClient(first.service, "p1");
+      yield* client.create();
+      const node = String(
+        (yield* client.write("nodesCreate", { data: { title: "Etapa", parent: "p1" } })).value.record
+          .id,
+      );
+      yield* client.write("approvalsCreate", {
+        data: { node, kind: "Aceite de risco", title: "Aceite", justification: "Motivo" },
+      });
+      const listed = yield* client.read("interruptedApprovalsList");
+      expect(listed.value.approvals).toEqual([]);
+      expect(first.database.close()).toBe(true);
+      const again = yield* openHermes(stateDir);
+      const interrupted = yield* makeClient(again.service, "p1").read("interruptedApprovalsList");
+      expect(interrupted.value.approvals).toMatchObject([
+        { record: { state: "interrupted", node } },
+      ]);
+    }),
+  );
+
+  it.effect("removes a leftover .restoring file when the database opens", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* temporaryDirectory;
+      openDatabase(stateDir).close();
+      NodeFS.writeFileSync(`${databasePath(stateDir)}.restoring`, "resto-sintetico");
+      expect(openDatabase(stateDir).close()).toBe(true);
+      expect(NodeFS.existsSync(`${databasePath(stateDir)}.restoring`)).toBe(false);
+    }),
+  );
+
+  it.effect("encrypts a synthetic VACUUM INTO copy and leaves no vacuum leftover", () =>
+    Effect.gen(function* () {
+      const previous = process.env.HERMES_BACKUP_PASSPHRASE;
+      process.env.HERMES_BACKUP_PASSPHRASE = "frase-sintetica-t4";
+      try {
+        const { stateDir, backupId } = yield* closedWithBackup();
+        const backups = NodePath.join(stateDir, "hermes-backups");
+        expect(NodeFS.existsSync(NodePath.join(backups, `${backupId}.sqlite`))).toBe(true);
+        expect(NodeFS.existsSync(NodePath.join(backups, `${backupId}.sqlite.enc`))).toBe(true);
+        expect(NodeFS.existsSync(NodePath.join(backups, `${backupId}.sqlite.vacuum`))).toBe(false);
+      } finally {
+        if (previous === undefined) delete process.env.HERMES_BACKUP_PASSPHRASE;
+        else process.env.HERMES_BACKUP_PASSPHRASE = previous;
+      }
+    }),
+  );
+});
+
