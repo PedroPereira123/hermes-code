@@ -1120,7 +1120,7 @@ describe("NB-A01: GitHub asks for a review when the status changes to it", () =>
     const { item, node, read } = imported("Done");
     const mapping = { statuses: { ...DEFAULT_MAPPING.statuses, done: "in_review" } };
     NodeAssert.deepEqual([node(2).execution, node(2).review], ["executed", "not_requested"]);
-    const savedFields = item(2).fields;
+    const savedFields = must(item(2).fields, "fields");
     item(2).fields = [];
     item(2).truncated = ["fieldValues"];
     read(mapping);
