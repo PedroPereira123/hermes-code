@@ -357,6 +357,12 @@ function fakeHermes(...initial: ReadonlyArray<Roadmap>) {
     linksList: answer("linksList", () => ({ links: links.map(versioned) })),
     handoffsList: answer("handoffsList", () => ({ handoffs: handoffs.map(versioned) })),
     fatigueGet: answer("fatigueGet", () => fatigue),
+    gitEvidenceList: answer("gitEvidenceList", () => ({ evidence: [] })),
+    ciEvidenceList: answer("ciEvidenceList", () => ({ evidence: [] })),
+    terminalEvidenceList: answer("terminalEvidenceList", () => ({ evidence: [] })),
+    runtimePolicyGet: answer("runtimePolicyGet", () => ({ policies: [] })),
+    capabilitiesList: answer("capabilitiesList", () => ({ capabilities: [] })),
+    interruptedApprovalsList: answer("interruptedApprovalsList", () => ({ approvals: [] })),
 
     projectsCreate: answer("projectsCreate", ({ projectId, data }) => {
       const empty = roadmap();

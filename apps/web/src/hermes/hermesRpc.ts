@@ -145,6 +145,12 @@ export function createLiveHermesClient(
     linksList: call(HERMES_BINDINGS.linksList),
     handoffsList: call(HERMES_BINDINGS.handoffsList),
     fatigueGet: call(HERMES_BINDINGS.fatigueGet),
+    gitEvidenceList: call(HERMES_BINDINGS.gitEvidenceList),
+    ciEvidenceList: call(HERMES_BINDINGS.ciEvidenceList),
+    terminalEvidenceList: call(HERMES_BINDINGS.terminalEvidenceList),
+    runtimePolicyGet: call(HERMES_BINDINGS.runtimePolicyGet),
+    capabilitiesList: call(HERMES_BINDINGS.capabilitiesList),
+    interruptedApprovalsList: call(HERMES_BINDINGS.interruptedApprovalsList),
 
     projectsCreate: call(HERMES_BINDINGS.projectsCreate),
     projectsUpdate: call(HERMES_BINDINGS.projectsUpdate),

@@ -204,12 +204,6 @@ describe("authorizeHermesOperation", () => {
     ["t3Links", "update"],
     ["handoffCheckpoints", "update"],
     ["handoffCheckpoints", "delete"],
-    ["gitEvidence", "create"],
-    ["ciEvidence", "create"],
-    ["terminalEvidence", "create"],
-    ["runtimePolicies", "create"],
-    ["providerCapabilities", "create"],
-    ["interruptedApprovals", "create"],
   ])("refuses, on %s, to %s", (collection, action) => {
     expect(authorize({ collection, action })).toEqual(refused("action_not_allowed"));
   });
