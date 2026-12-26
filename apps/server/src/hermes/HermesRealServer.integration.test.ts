@@ -616,6 +616,11 @@ describe.skipIf(!NodeFS.existsSync(BIN))("built server", () => {
       expect(metrics.writes).toBeGreaterThanOrEqual(200);
       expect(rssMb).toBeGreaterThan(0);
       NodeFS.writeSync(1, `HERMES_LOAD_METRICS ${JSON.stringify(metrics)}\n`);
+      // CI keeps these numbers as evidence. They name no path, host, or account.
+      const { HERMES_LOAD_METRICS_PATH: metricsPath } = yield* HostProcess.Environment;
+      if (metricsPath) {
+        NodeFS.writeFileSync(metricsPath, `${JSON.stringify(metrics, null, 2)}\n`);
+      }
     }),
   );
 });

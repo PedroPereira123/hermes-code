@@ -117,6 +117,8 @@ const REPLACED_TABLES = [
   "hermes_links",
   "hermes_delivery_lineage",
 ];
+/** What SQLite keeps next to a database, and applies to it when it opens the file. */
+const SIDE_FILES = ["-wal", "-shm"];
 const SAFE_BACKUP_ID = /^[A-Za-z0-9._-]{1,200}$/;
 
 const decodeManifest = Schema.decodeUnknownOption(
@@ -263,6 +265,7 @@ function contentProblems(path: string, manifest: BackupManifest): Array<string> 
     const userVersion = readSqliteUserVersion(path);
     if (userVersion !== manifest.schemaVersion) problems.push("schema_version_mismatch");
     assertSupportedSchema(userVersion);
+    assertSupportedSchema(readSqliteWalUserVersion(path));
     db = new NodeSqlite.DatabaseSync(path, { readOnly: true });
     if (!isIntact(db)) problems.push("integrity");
     const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
@@ -306,7 +309,10 @@ function verifyBackup(
   if (!NodeFS.existsSync(target.database)) problems.push("missing_file");
   else {
     if (sha256File(target.database) !== manifest.value.sha256) problems.push("sha256_mismatch");
-    problems.push(...contentProblems(target.database, manifest.value));
+    // The checksum covers the main file alone, so SQLite must not open it next to a foreign WAL.
+    if (SIDE_FILES.some((suffix) => NodeFS.existsSync(target.database + suffix))) {
+      problems.push("unexpected_side_files");
+    } else problems.push(...contentProblems(target.database, manifest.value));
   }
   return { manifest: manifest.value, valid: problems.length === 0, problems };
 }
@@ -473,8 +479,6 @@ function rotateLineage(db: NodeSqlite.DatabaseSync, previousLineageId: string): 
   });
   return lineageId;
 }
-
-const SIDE_FILES = ["-wal", "-shm"];
 
 function copyDatabase(from: string, to: string): void {
   for (const suffix of ["", ...SIDE_FILES]) {

@@ -592,6 +592,56 @@ describe("backup and restore", () => {
     }),
   );
 
+  /** A WAL that renames the step, which neither the checksum nor the manifest of a backup covers. */
+  const foreignWal = Effect.fn("foreignWal")(function* (backup: string) {
+    const copy = NodePath.join(yield* temporaryDirectory, "copy.sqlite");
+    NodeFS.copyFileSync(backup, copy);
+    return withSqlite(copy, (db) => {
+      db.exec("PRAGMA journal_mode = WAL");
+      db.exec("UPDATE hermes_nodes SET data_json = replace(data_json, 'Antes', 'Trocada')");
+      return NodeFS.readFileSync(`${copy}-wal`);
+    });
+  });
+
+  it.effect.each([["-wal"], ["-shm"]] as const)(
+    "NB-W3-01 refuses a backup with a %s file next to it, and changes no byte",
+    ([suffix]) =>
+      Effect.gen(function* () {
+        const { stateDir, backupId } = yield* closedWithBackup();
+        const file = backupFile(stateDir, backupId);
+        const content = suffix === "-wal" ? yield* foreignWal(file) : Buffer.alloc(32_768);
+        NodeFS.writeFileSync(file + suffix, content);
+        const before = fingerprint(stateDir);
+        const refusal = {
+          _tag: "HermesInvalidBackupError",
+          problems: ["unexpected_side_files"],
+        };
+        expect(propertiesOf(() => restoreBackupOffline(stateDir, backupId, LATER))).toMatchObject(
+          refusal,
+        );
+        expect(fingerprint(stateDir)).toEqual(before);
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { database } = yield* openHermes(stateDir);
+            const rows = dumpRows(database.db);
+            expect(database.verifyBackup("p1", backupId)).toMatchObject({
+              valid: false,
+              problems: ["unexpected_side_files"],
+            });
+            expect(
+              propertiesOf(() => database.restoreBackupInPlace("p1", backupId, LATER)),
+            ).toMatchObject(refusal);
+            expect(dumpRows(database.db)).toEqual(rows);
+          }),
+        );
+        expect(fingerprint(stateDir)).toEqual(before);
+
+        NodeFS.rmSync(file + suffix);
+        expect(restoreBackupOffline(stateDir, backupId, LATER).records.nodes).toBe(1);
+      }),
+  );
+
   it.effect("restores offline, keeps the previous copy, and rotates the lineage", () =>
     Effect.gen(function* () {
       const { stateDir, backupId, lineageId } = yield* closedWithBackup();
