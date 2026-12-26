@@ -22,6 +22,8 @@ export interface HermesWorkspace {
   readonly rpc: HermesClient;
   readonly roadmap: HermesOutput<"roadmapGet">;
   readonly busy: boolean;
+  /** Whether this session may send a briefing. Without an answer, it may. */
+  readonly canSendBriefing?: boolean;
   /** Runs one write and reloads the project. Resolves to `null` when the server refused it. */
   readonly write: <A>(
     operation: string,

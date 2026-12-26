@@ -2,7 +2,9 @@ import {
   DATA_NOTICE,
   PROFILES,
   SECTIONS,
+  SIZE_LIMIT,
   constructContext,
+  sectionHeading,
   sectionOfDocument,
   type ContextScope,
   type ManifestEntry,
@@ -11,7 +13,7 @@ import {
   type SectionKey,
 } from "./context.ts";
 import { REDACTION_NOTICE, findResidualSecrets, redact, redactDeep } from "./redact.ts";
-import type { HermesState, Project } from "./types.ts";
+import type { HermesEvent, HermesState, Project } from "./types.ts";
 
 /** The most text that one turn sent to a provider can carry. */
 export const BRIEFING_MAX_CHARS = 120_000;
@@ -36,6 +38,7 @@ const sectionsOf = (category: BriefingCategory): ReadonlyArray<SectionKey> =>
   BRIEFING_CATEGORIES[category];
 
 const NOT_ALLOWED = "categoria não autorizada";
+const NOTHING_TO_SHOW = "sem conteúdo neste escopo";
 const CUT = "Texto cortado no limite de tamanho";
 
 export interface BriefingOptions {
@@ -99,6 +102,94 @@ function truncate(text: string, limit: number): string {
   return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
 }
 
+/** The categories that the opening words of an event title are about. The first match counts. */
+const EVENT_TITLES: ReadonlyArray<readonly [RegExp, ReadonlyArray<BriefingCategory>]> = [
+  [/^(?:Briefing|Backup|Snapshot|Marco de memória)\b/, ["history"]],
+  [/^Projeto\b/, ["overview"]],
+  [/^(?:Etapa|Marco|Dependência|Bloqueio)\b/, ["progress"]],
+  [/^(?:Aceite|Aviso de aceite)\b/, ["progress", "requirements"]],
+  [/^(?:Critério|Aprovação|Revisão|Solicitação)\b/, ["requirements"]],
+  [/^(?:Aprovada|Rejeitada|Revisão solicitada|Aguardando) · /, ["requirements"]],
+  [/^Decisão\b/, ["decisions"]],
+  [/^(?:Evidência|CI|Resultados de CI)\b/, ["evidence"]],
+  [/^(?:Issue|Documento|Link|Vínculo|Sync|Sincronização)\b/, ["content"]],
+];
+
+/** Finds the categories of an event. One that names none it knows cannot be cleared. */
+function eventCategories(
+  state: HermesState,
+): (event: HermesEvent) => ReadonlySet<BriefingCategory> {
+  const origins = new Map<string, Set<BriefingCategory>>();
+  const add = (category: BriefingCategory, records: ReadonlyArray<{ readonly id: string }>) => {
+    for (const { id } of records) origins.set(id, (origins.get(id) ?? new Set()).add(category));
+  };
+  add("overview", state.projects);
+  add("progress", state.nodes);
+  add("progress", state.milestones);
+  add("requirements", state.approvals);
+  // A request about a decision repeats its title.
+  add(
+    "decisions",
+    state.approvals.filter((approval) => approval.decision),
+  );
+  add("decisions", state.decisions);
+  add("evidence", state.evidence);
+  add("content", state.docs);
+  return ({ title, entity, node }) =>
+    new Set([
+      ...(EVENT_TITLES.find(([opening]) => opening.test(title))?.[1] ?? []),
+      ...[entity, node].flatMap((id) => (id ? [...(origins.get(id) ?? [])] : [])),
+    ]);
+}
+
+/** Takes out of the state what would carry a denied category into a section of an allowed one. */
+function isolate(
+  state: HermesState,
+  p: string,
+  allowed: ReadonlySet<BriefingCategory>,
+): { readonly state: HermesState; readonly hidden: number } {
+  if (CATEGORY_KEYS.every((key) => allowed.has(key))) return { state, hidden: 0 };
+  // The next actions name the request that they wait for.
+  const approvals = allowed.has("requirements")
+    ? state.approvals
+    : state.approvals.map((approval) => ({ ...approval, title: NOT_ALLOWED }));
+  if (!allowed.has("history")) return { state: { ...state, approvals }, hidden: 0 };
+  const categoriesOf = eventCategories(state);
+  const events = state.events.filter((event) => {
+    const known = EVENT_TITLES.some(([opening]) => opening.test(event.title));
+    return known && [...categoriesOf(event)].every((category) => allowed.has(category));
+  });
+  const own = (list: ReadonlyArray<HermesEvent>) => list.filter((event) => event.p === p).length;
+  return { state: { ...state, approvals, events }, hidden: own(state.events) - own(events) };
+}
+
+/** The sections whose heading is whole in the first `limit` characters of the redacted text. */
+function presentedSections(
+  { sections, headings }: Pick<ReturnType<typeof constructContext>, "sections" | "headings">,
+  limit: number,
+): ReadonlySet<SectionKey> {
+  // Redaction moves the headings, and a record can hold a line that looks like one of them. So
+  // each heading gets a mark that no record contains, and its position is read after redaction.
+  let code = 0xe000;
+  while (sections.includes(String.fromCharCode(code))) code += 1;
+  const mark = String.fromCharCode(code);
+  let marked = "";
+  let from = 0;
+  for (const { at } of headings) {
+    marked += sections.slice(from, at) + mark;
+    from = at;
+  }
+  const [before = "", ...parts] = redact(marked + sections.slice(from)).split(mark);
+  const present = new Set<SectionKey>();
+  let at = before.length;
+  for (const part of parts) {
+    const found = headings.find(({ key }) => part.startsWith(`${sectionHeading(key)}\n`));
+    if (found && at + sectionHeading(found.key).length <= limit) present.add(found.key);
+    at += part.length;
+  }
+  return present;
+}
+
 /** Compiles, redacts, and digests the only text that a governed send may carry. */
 export function compileGovernedBriefing(
   state: HermesState,
@@ -129,9 +220,10 @@ export function compileGovernedBriefing(
     DATA_NOTICE,
     originNotice(project),
   ];
+  const isolated = isolate(state, p, new Set(allowedCategories));
   const noticeBlock = `\n\n${notices.map((notice) => `> ${notice}`).join("\n")}`;
 
-  const built = constructContext(state, {
+  const built = constructContext(isolated.state, {
     p,
     scope,
     now,
@@ -140,6 +232,7 @@ export function compileGovernedBriefing(
     maxChars: maxChars - noticeBlock.length,
     // Otherwise the documentation section would pick up the documents of a denied section.
     canAccess: (doc) => allowed.has(sectionOfDocument(doc)),
+    neutralHeading: !allowed.has("overview"),
   });
   const constructed = built.heading + noticeBlock + built.sections;
 
@@ -166,18 +259,34 @@ export function compileGovernedBriefing(
   const clean = redactDeep(structuredClone({ json: built.json, candidates: built.candidates }));
   const warnings = new Set(clean.json.warnings);
   if (head.length + body.length > maxChars) warnings.add(CUT);
-  const dropped = new Set(clean.json.omitted.map((item) => item.id));
+  const present = presentedSections(built, maxChars - head.length);
+  const listed = new Set(clean.json.omitted.map((item) => item.id));
+  const absent = sections.filter((key) => !present.has(key) && !listed.has(key));
   return {
     profile,
     scope,
     allowedCategories,
-    includedSections: sections.filter((key) => !dropped.has(key)),
+    includedSections: sections.filter((key) => present.has(key)),
     omittedCategories: CATEGORY_KEYS.filter((key) =>
       sectionsOf(key).some((section) => denied.includes(section)),
     ),
     omittedItems: [
       ...denied.map((key) => ({ id: key, title: SECTIONS[key], reason: NOT_ALLOWED })),
       ...clean.json.omitted,
+      ...absent.map((key) => ({
+        id: key,
+        title: SECTIONS[key],
+        reason: built.empty.includes(key) ? NOTHING_TO_SHOW : SIZE_LIMIT,
+      })),
+      ...(isolated.hidden > 0 && sections.includes("history")
+        ? [
+            {
+              id: "history-filtered",
+              title: "Eventos de categorias não autorizadas",
+              reason: NOT_ALLOWED,
+            },
+          ]
+        : []),
     ],
     warnings: [...warnings],
     redactionCount: counter.count,

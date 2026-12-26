@@ -43,13 +43,19 @@ import type {
   DigestPort,
   DomainDeps,
   EntityRepository,
+  IdempotencyKey,
   IdPort,
   ProjectScope,
   Versioned,
   WriteResult,
 } from "@t3tools/hermes-core/ports";
 import { ancestors, childIndex, nodeIndex, progressOf } from "@t3tools/hermes-core/progress";
-import { redact, redactDeep } from "@t3tools/hermes-core/redact";
+import {
+  findResidualSecrets,
+  findResidualSecretsDeep,
+  redact,
+  redactDeep,
+} from "@t3tools/hermes-core/redact";
 import { assertRecord, assertSafe } from "@t3tools/hermes-core/store";
 import type {
   BriefingManifest,
@@ -432,6 +438,7 @@ const IDENTIFIER_FIELDS: ReadonlyArray<string> = [
   "id",
   "idempotencyKey",
   "ids",
+  "lineageId",
   "members",
   "node",
   "parent",
@@ -447,6 +454,23 @@ function identifiersIn(value: unknown, name = ""): ReadonlyArray<string> {
   if (typeof value === "string") return IDENTIFIER_FIELDS.includes(name) ? [value] : [];
   if (Array.isArray(value)) return value.flatMap((item) => identifiersIn(item, name));
   return Object.entries(record(value) ?? {}).flatMap(([key, item]) => identifiersIn(item, key));
+}
+
+/** Names the patterns that matched, and never the text that they matched in. */
+function refuseSecrets(call: Operating, names: ReadonlyArray<string>): void {
+  if (names.length === 0) return;
+  const reason = `residual_secret: ${[...new Set(names)].toSorted().join(", ")}`;
+  throw new HermesValidationError({ operation: operationOf(call), reason });
+}
+
+/** Hiding a secret inside an identifier would merge different records, or break a reference. */
+function assertCleanIdentifiers(call: Operating, input: unknown): void {
+  const identifiers = identifiersIn(input);
+  refuseSecrets(
+    call,
+    identifiers.flatMap((id) => findResidualSecrets(id)),
+  );
+  if (identifiers.some((id) => redact(id) !== id)) throw invalid(call);
 }
 
 /** The domain refuses with plain errors, whose text may repeat what the client sent. */
@@ -1122,18 +1146,23 @@ function remember({ tx, session, now, ...call }: WriteContext, response: unknown
   });
 }
 
+const keyOf = (call: Call): IdempotencyKey => ({
+  projectId: call.projectId,
+  subject: call.session.subject,
+  operation: operationOf(call),
+  key: call.idempotencyKey,
+});
+
+const keyTaken = (tx: HermesStoreTransaction, { idempotencyKey }: Call) =>
+  conflicted("idempotency", idempotencyKey, null, tx.project()?.revision ?? null);
+
 function replayOf(
   tx: HermesStoreTransaction,
   call: Call,
 ): { readonly response: unknown; readonly lineageId: string } | undefined {
-  const { projectId, session, idempotencyKey: key, requestHash } = call;
-  const operation = operationOf(call);
-  const known = tx.idempotency.find({ projectId, subject: session.subject, operation, key });
+  const known = tx.idempotency.find(keyOf(call));
   if (known === null) return undefined;
-  if (known.requestHash !== requestHash) {
-    const revision = tx.project()?.revision ?? null;
-    throw conflicted("idempotency", key, null, revision);
-  }
+  if (known.requestHash !== call.requestHash) throw keyTaken(tx, call);
   return { response: JSON.parse(known.result), lineageId: known.lineageId };
 }
 
@@ -1236,8 +1265,7 @@ export function makeLiveHermesService(
     input: { readonly projectId: string; readonly idempotencyKey: string },
   ): Call => {
     const { projectId, idempotencyKey } = input;
-    // Hiding a secret inside an identifier would merge different records, or break a reference.
-    if (identifiersIn(input).some((id) => redact(id) !== id)) throw invalid({ method });
+    assertCleanIdentifiers({ method }, input);
     const now = clock.nowIso();
     const nowMs = clock.nowMs();
     return {
@@ -1252,6 +1280,20 @@ export function makeLiveHermesService(
       deps: { ids, clock: { nowIso: () => now, nowMs: () => nowMs } },
       now,
     };
+  };
+
+  /** The sends on their way, by key, with their project. A stored one without a key outlived a crash. */
+  const inFlightDispatches = new Map<string, string>();
+  const flightOf = (call: Call) => canonicalizeJson({ ...keyOf(call) });
+
+  /** Without its project, a message that was sent could no longer be recorded. */
+  const refuseWhileDispatching = (
+    tx: HermesStoreTransaction,
+    { projectId, expectedRevision }: ExistingInput,
+  ): void => {
+    const active = [...inFlightDispatches.values()].includes(projectId);
+    if (!active && !tx.briefingDispatches.hasAny()) return;
+    throw conflicted("projects", projectId, expectedRevision, tx.project()?.revision ?? null);
   };
 
   const createProject = (session: HermesSession, input: Input<"projectsCreate">): unknown => {
@@ -1310,6 +1352,7 @@ export function makeLiveHermesService(
     return repository.withTransaction({ projectId }, (tx) => {
       const admitted = admit(tx, call, input);
       if (admitted.project === undefined) return admitted.replay;
+      if (method === "projectsDelete") refuseWhileDispatching(tx, input);
       const { record: stored, lineageId } = admitted.project;
       const baseline = baselineOf(tx, projectId);
       const state = loadState(tx, stored);
@@ -1377,6 +1420,7 @@ export function makeLiveHermesService(
     repository.withTransaction({ projectId: call.projectId }, (tx) => {
       const admitted = admit(tx, call, input);
       if (admitted.project !== undefined) {
+        if (call.method === "backupRestore") refuseWhileDispatching(tx, input);
         authorizeRecord(call, input, { ...admitted.project.record });
       }
       return admitted;
@@ -1435,88 +1479,178 @@ export function makeLiveHermesService(
   };
 
   type SendInput = Input<"contextSend">;
-  /** `replay` is the answer that the same request already received. */
-  type PreparedSend =
-    | { readonly replay: unknown }
-    | { readonly call: Call; readonly briefing: GovernedBriefing };
+  /** A send that nothing refuses any more, with everything that will be recorded about it. */
+  interface DraftedSend {
+    readonly context: WriteContext;
+    readonly manifest: BriefingManifest;
+    readonly text: string;
+  }
+
+  const sendContext = (
+    tx: HermesStoreTransaction,
+    call: Call,
+    input: SendInput,
+    { record: stored }: StoredProject,
+  ): WriteContext => {
+    const authorization = authorizeRecord(call, input, { ...stored });
+    return { ...call, tx, state: emptyState(stored), authorization };
+  };
+
+  /** Finds the answer, or the unfinished send, that this request already has. */
+  const admitSend = (tx: HermesStoreTransaction, call: Call, input: SendInput) => {
+    const pending = tx.briefingDispatches.find(keyOf(call));
+    const stored = tx.project();
+    if (pending === null || stored === null) return admit(tx, call, input);
+    if (pending.requestHash !== call.requestHash) throw keyTaken(tx, call);
+    if (inFlightDispatches.has(flightOf(call))) throw keyTaken(tx, call);
+    // It was admitted before the crash, and the project may have moved on since.
+    return { project: stored, pending };
+  };
 
   /** Everything that can refuse a send, before anything leaves the server. */
-  const prepareSend = (session: HermesSession, input: SendInput): PreparedSend => {
+  const draftSend = (
+    context: WriteContext,
+    input: SendInput,
+    stored: StoredProject,
+    at: string,
+  ): DraftedSend => {
+    const { tx, projectId, session, now, authorization } = context;
+    const briefing = compileBriefing(context, tx, stored, input, Date.parse(at));
+    // The person consented to one text. Any other one needs a new preview and a new consent.
+    if (briefing.presentedSha256 !== input.consentSha256) {
+      throw conflicted("briefing", projectId, input.expectedRevision, stored.revision);
+    }
+    const { presentedMarkdown, notices: _notices, candidates: _candidates, ...facts } = briefing;
+    const { target } = input;
+    const manifest = withoutSecrets<BriefingManifest>({
+      ...facts,
+      id: ids.nextId("brf"),
+      p: projectId,
+      at: now,
+      by: authorization.authorship,
+      account: session.subject,
+      target,
+      authorizedSha256: input.consentSha256,
+      sentSha256: digest.sha256Hex(presentedMarkdown),
+      receivedStatus: "unverified",
+    });
+    const destination = target.kind === "t3_thread" ? `Conversa ${target.threadId}` : "Exportação";
+    log(context, `Briefing enviado · ${manifest.id}`, {
+      entity: manifest.id,
+      after: `SHA-256 ${manifest.sentSha256}`,
+      reason: `${destination}, recebimento não verificado`,
+    });
+    // Checked before the dispatch, because a message that was sent must never go unrecorded.
+    const { events } = context.state;
+    refuseSecrets(context, findResidualSecretsDeep({ manifest, events }));
+    return { context, manifest, text: presentedMarkdown };
+  };
+
+  /** Records a send: its manifest, its event, and its retry answer, or nothing. */
+  const recordSend = (tx: HermesStoreTransaction, draft: DraftedSend): unknown => {
+    const { manifest } = draft;
+    const context: WriteContext = { ...draft.context, tx };
+    const { projectId, authorization } = context;
+    const stored = tx.project();
+    if (stored === null) throw notFound("projects", projectId);
+    tx.authorize(authorization);
+    const revision = tx.nextRevision();
+    // The lineage may have changed during the dispatch, and the message was sent all the same.
+    const response = { revision, projectId, lineageId: stored.lineageId, record: manifest };
+    const { events } = context.state;
+    refuseSecrets(context, findResidualSecretsDeep({ manifest, events, response }));
+    const written = tx.briefingManifests.put({
+      projectId,
+      record: manifest,
+      expectedRevision: null,
+    });
+    expectWritten("briefingManifests", manifest.id, written);
+    appendEvents(context);
+    remember(context, response);
+    return response;
+  };
+
+  /** One transaction, so nothing can change between the consent and the record. */
+  const exportBriefing = (session: HermesSession, input: SendInput): unknown => {
     const call = beginCall("contextSend", session, input);
-    const { projectId } = call;
-    return repository.read({ projectId }, (tx) => {
-      const admitted = admit(tx, call, input);
-      if (admitted.project === undefined) return { replay: admitted.replay };
-      authorizeRecord(call, input, { ...admitted.project.record });
-      const briefing = compileBriefing(call, tx, admitted.project, input, clock.nowMs());
-      // The person consented to one text. Any other one needs a new preview and a new consent.
-      if (briefing.presentedSha256 !== input.consentSha256) {
-        const { revision } = admitted.project;
-        throw conflicted("briefing", projectId, input.expectedRevision, revision);
-      }
-      return { call, briefing };
+    return repository.withTransaction({ projectId: call.projectId }, (tx) => {
+      const admitted = admitSend(tx, call, input);
+      if (admitted.project === undefined) return admitted.replay;
+      const context = sendContext(tx, call, input, admitted.project);
+      return recordSend(tx, draftSend(context, input, admitted.project, call.now));
     });
   };
 
-  /** Records a send that happened: its manifest, its event, and its retry answer, or nothing. */
-  const recordSend = (call: Call, input: SendInput, briefing: GovernedBriefing): unknown => {
-    const { projectId, session, now } = call;
-    return repository.withTransaction({ projectId }, (tx) => {
-      const stored = tx.project();
-      if (stored === null) throw notFound("projects", projectId);
-      if (stored.lineageId !== input.lineageId) {
-        throw new HermesLineageError({
-          projectId,
-          expectedLineageId: redact(input.lineageId),
-          currentLineageId: stored.lineageId,
-        });
-      }
-      // The same request can finish twice, because a dispatch leaves room for others to run.
-      const replay = replayOf(tx, call);
-      if (replay !== undefined) return replay.response;
-      const authorization = authorizeRecord(call, input, { ...stored.record });
-      tx.authorize(authorization);
-      const { presentedMarkdown, notices: _notices, candidates: _candidates, ...facts } = briefing;
-      const { target } = input;
-      const manifest = withoutSecrets<BriefingManifest>({
-        ...facts,
-        id: ids.nextId("brf"),
-        p: projectId,
-        at: now,
-        by: authorization.authorship,
-        account: session.subject,
-        target,
-        authorizedSha256: input.consentSha256,
-        sentSha256: digest.sha256Hex(presentedMarkdown),
-        receivedStatus: "unverified",
-      });
-      const context: WriteContext = {
-        ...call,
-        tx,
-        state: emptyState(stored.record),
-        authorization,
-      };
-      const destination =
-        target.kind === "t3_thread" ? `Conversa ${target.threadId}` : "Exportação";
-      log(context, `Briefing enviado · ${manifest.id}`, {
-        entity: manifest.id,
-        after: `SHA-256 ${manifest.sentSha256}`,
-        reason: `${destination}, recebimento não verificado`,
-      });
-      const { lineageId } = stored;
-      const revision = tx.nextRevision();
-      const written = tx.briefingManifests.put({
-        projectId,
-        record: manifest,
-        expectedRevision: null,
-      });
-      expectWritten("briefingManifests", manifest.id, written);
-      appendEvents(context);
-      const response = { revision, projectId, lineageId, record: manifest };
-      remember(context, response);
-      return response;
+  /** Ends an unfinished send whose text cannot be compiled again, and leaves a trace of it. */
+  const abandonSend = (context: WriteContext, { consentSha256 }: SendInput): void => {
+    const { tx, authorization } = context;
+    tx.authorize(authorization);
+    context.state.events = [];
+    log(context, "Briefing sem confirmação de envio", {
+      after: `SHA-256 ${consentSha256}`,
+      reason: "O projeto mudou antes que o envio interrompido fosse confirmado",
     });
+    tx.nextRevision();
+    appendEvents(context);
+    tx.briefingDispatches.release(keyOf(context));
   };
+
+  /** Stores that a message is about to leave, so not even a crash can hide that it may have. */
+  const reserveSend = (session: HermesSession, input: SendInput) => {
+    const call = beginCall("contextSend", session, input);
+    const { projectId, requestHash, now, idempotencyKey } = call;
+    const reserved = repository.withTransaction({ projectId }, (tx) => {
+      const admitted = admitSend(tx, call, input);
+      if (admitted.project === undefined) return { replay: admitted.replay };
+      const { project: stored } = admitted;
+      const pending = "pending" in admitted ? admitted.pending : undefined;
+      const context = sendContext(tx, call, input, stored);
+      let draft: DraftedSend;
+      try {
+        // The next actions depend on the date, so a resumed send compiles for its first one.
+        draft = draftSend(context, input, stored, pending?.createdAt ?? now);
+      } catch (cause) {
+        if (pending === undefined || !isWriteFailure(cause)) throw cause;
+        abandonSend(context, input);
+        return { refusal: cause };
+      }
+      if (pending !== undefined) return { draft, dispatchKey: pending.dispatchKey };
+      const { lineageId } = input;
+      const { sentSha256 } = draft.manifest;
+      const dispatchKey = digest.sha256Hex(
+        canonicalizeJson([
+          projectId,
+          lineageId,
+          session.subject,
+          idempotencyKey,
+          requestHash,
+          sentSha256,
+        ]),
+      );
+      tx.authorize(context.authorization);
+      tx.briefingDispatches.reserve({
+        ...keyOf(call),
+        requestHash,
+        dispatchKey,
+        lineageId,
+        createdAt: now,
+      });
+      return { draft, dispatchKey };
+    });
+    // Thrown out here, so that what the refusal recorded is not rolled back.
+    if (reserved.refusal !== undefined) throw reserved.refusal;
+    if (reserved.draft !== undefined) inFlightDispatches.set(flightOf(call), projectId);
+    return reserved;
+  };
+
+  /** Ends a send that was reserved, together with whatever `work` records about it. */
+  const settleSend = <T>({ context }: DraftedSend, work: (tx: HermesStoreTransaction) => T): T =>
+    repository.withTransaction({ projectId: context.projectId }, (tx) => {
+      const result = work(tx);
+      tx.authorize(context.authorization);
+      tx.briefingDispatches.release(keyOf(context));
+      return result;
+    });
 
   const readProject = <T>(
     projectId: string,
@@ -1555,7 +1689,12 @@ export function makeLiveHermesService(
     <Method extends ReadMethod>(method: Method, work: (input: Input<Method>) => unknown) =>
     (session: HermesSession, input: Input<Method>) =>
       authorizeCall(method, session, input).pipe(
-        Effect.andThen(attempt(method, isReadFailure, () => output(method, work(input)))),
+        Effect.andThen(
+          attempt(method, isReadFailure, () => {
+            assertCleanIdentifiers({ method }, input);
+            return output(method, work(input));
+          }),
+        ),
       );
   const write =
     <Method extends WriteMethod>(
@@ -1571,38 +1710,37 @@ export function makeLiveHermesService(
       writeExisting(method, session, input as Input<Method> & ExistingInput),
     );
 
-  const contextSend: HermesService["Service"]["contextSend"] = Effect.fn(
-    "HermesService.contextSend",
-  )(function* (session, input, dispatchToThread) {
+  const sendToThread = Effect.fn("HermesService.sendToThread")(function* (
+    session: HermesSession,
+    input: SendInput,
+    threadId: string,
+    dispatchToThread: DispatchToThread,
+  ) {
     const operation = HERMES_WS_METHODS.contextSend;
-    yield* authorizeCall("contextSend", session, input);
-    const prepared = yield* attempt("contextSend", isWriteFailure, () =>
-      prepareSend(session, input),
+    const reserved = yield* attempt("contextSend", isWriteFailure, () =>
+      reserveSend(session, input),
     );
-    if ("replay" in prepared) return output("contextSend", prepared.replay);
-    const { call, briefing } = prepared;
+    if (reserved.draft === undefined) return output("contextSend", reserved.replay);
+    const { draft, dispatchKey } = reserved;
+    // Nothing is recorded, so the same request can be sent again.
+    const release = attempt("contextSend", isWriteFailure, () =>
+      settleSend(draft, () => undefined),
+    );
     const record = attempt("contextSend", isWriteFailure, () =>
-      output("contextSend", recordSend(call, input, briefing)),
-    );
-    const { target } = input;
-    if (target.kind === "governed_export") return yield* record;
-    if (dispatchToThread === undefined) {
-      return yield* new HermesUnavailableError({ operation, reason: "thread_dispatch_missing" });
-    }
-    const { projectId, session: sender, idempotencyKey } = call;
-    const dispatched = dispatchToThread({
-      threadId: target.threadId,
-      dispatchKey: digest.sha256Hex(
-        canonicalizeJson([projectId, input.lineageId, sender.subject, idempotencyKey]),
+      output(
+        "contextSend",
+        settleSend(draft, (tx) => recordSend(tx, draft)),
       ),
-      text: briefing.presentedMarkdown,
-    }).pipe(
+    );
+    return yield* Effect.suspend(() =>
+      dispatchToThread({ threadId, dispatchKey, text: draft.text }),
+    ).pipe(
       Effect.catchCause((cause) =>
-        // Nothing is recorded, so the same request can be sent again.
         Effect.logError("A Hermes briefing did not reach its thread", {
           operation,
           error: failureTag(cause),
         }).pipe(
+          Effect.andThen(release),
           Effect.andThen(
             Effect.fail(
               new HermesUnavailableError({ operation, reason: "thread_dispatch_failed" }),
@@ -1610,9 +1748,29 @@ export function makeLiveHermesService(
           ),
         ),
       ),
+      Effect.andThen(record),
+      Effect.ensuring(Effect.sync(() => void inFlightDispatches.delete(flightOf(draft.context)))),
     );
-    // A client that leaves between the two must not hide a message that was already sent.
-    return yield* Effect.uninterruptible(Effect.andThen(dispatched, record));
+  });
+
+  const contextSend: HermesService["Service"]["contextSend"] = Effect.fn(
+    "HermesService.contextSend",
+  )(function* (session, input, dispatchToThread) {
+    const operation = HERMES_WS_METHODS.contextSend;
+    yield* authorizeCall("contextSend", session, input);
+    const { target } = input;
+    if (target.kind === "governed_export") {
+      return yield* attempt("contextSend", isWriteFailure, () =>
+        output("contextSend", exportBriefing(session, input)),
+      );
+    }
+    if (dispatchToThread === undefined) {
+      return yield* new HermesUnavailableError({ operation, reason: "thread_dispatch_missing" });
+    }
+    // A client that leaves halfway must not hide a message that was already sent.
+    return yield* Effect.uninterruptible(
+      sendToThread(session, input, target.threadId, dispatchToThread),
+    );
   });
 
   return HermesService.of({

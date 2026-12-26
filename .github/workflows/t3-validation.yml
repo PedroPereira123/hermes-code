@@ -676,7 +676,7 @@ jobs:
             "t1-windows": "t1-windows-regression",
           };
           // One job uploads both mutation summaries, each under the name of its catalog.
-          const mutationTotals = { "t2-mutations": 22, "t3-mutations": 24 };
+          const mutationTotals = { "t2-mutations": 22, "t3-mutations": 29 };
           const inactive = [];
           const statuses = ["PASS", "FAIL", "NOT_RUN", "BLOCKED"];
 

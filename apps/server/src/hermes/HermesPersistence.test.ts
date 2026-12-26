@@ -183,6 +183,7 @@ describe("migrations", () => {
       expect(applied).toMatchObject([
         { version: 1, name: "initial", checksum },
         { version: 2, name: "briefing_manifests", checksum },
+        { version: 3, name: "briefing_dispatches", checksum },
       ]);
       expect(readSqliteUserVersion(databasePath(stateDir))).toBe(CURRENT_SCHEMA_VERSION);
       expect(sha256(t3)).toBe(before);
@@ -218,12 +219,12 @@ describe("migrations", () => {
       expect(left).toEqual([0, 0]);
 
       const retried = openDatabase(stateDir);
-      expect(retried.db.prepare("SELECT version FROM hermes_migrations").all()).toHaveLength(2);
+      expect(retried.db.prepare("SELECT version FROM hermes_migrations").all()).toHaveLength(3);
       expect(retried.close()).toBe(true);
     }),
   );
 
-  it.effect("adds the second schema to a database of the first one and keeps its data", () =>
+  it.effect("adds the later schemas to a database of the first one and keeps its data", () =>
     Effect.gen(function* () {
       const stateDir = yield* firstSchema;
       const read = () => withSqlite(databasePath(stateDir), dumpRows);
@@ -237,10 +238,49 @@ describe("migrations", () => {
 
       expect(openDatabase(stateDir).close()).toBe(true);
       const { hermes_migrations: migrations, ...after } = read();
-      expect(migrations).toMatchObject([...(before.hermes_migrations ?? []), { version: 2 }]);
+      expect(migrations).toMatchObject([
+        ...(before.hermes_migrations ?? []),
+        { version: 2 },
+        { version: 3 },
+      ]);
       const { hermes_migrations: _first, ...data } = before;
-      expect(after).toEqual({ ...data, hermes_briefing_manifests: [] });
+      expect(after).toEqual({
+        ...data,
+        hermes_briefing_manifests: [],
+        hermes_briefing_dispatches: [],
+      });
+      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(3);
+    }),
+  );
+
+  it.effect("adds the third schema to a database of the second one and keeps its manifests", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* firstSchema;
+      expect(tagOf(() => openDatabase(stateDir, { failAtMigration: 3 }))).toBe(
+        "HermesMigrationError",
+      );
+      const read = () => withSqlite(databasePath(stateDir), dumpRows);
+      withSqlite(databasePath(stateDir), (db) =>
+        db.exec("INSERT INTO hermes_briefing_manifests VALUES ('p1', 'brf-1', 5, '{}')"),
+      );
+      const before = read();
       expect(readSqliteUserVersion(databasePath(stateDir))).toBe(2);
+      expect(before.hermes_briefing_dispatches).toBeUndefined();
+      expect(before.hermes_migrations).toMatchObject([
+        // Both are published, so a database that already ran them would be refused after a change.
+        { checksum: "0e92adde1a159187c65f866fd20923ce2e69ff21ab026ab9b37beeb736d9e9d6" },
+        { checksum: "da41dcb652f4c1a20f3e53d4bfbd5147cabe564ced150c9f33f422f571030dfe" },
+      ]);
+
+      expect(openDatabase(stateDir).close()).toBe(true);
+      const { hermes_migrations: migrations, ...after } = read();
+      const { hermes_migrations: applied, ...data } = before;
+      expect(migrations).toMatchObject([
+        ...(applied ?? []),
+        { version: 3, name: "briefing_dispatches" },
+      ]);
+      expect(after).toEqual({ ...data, hermes_briefing_dispatches: [] });
+      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(3);
     }),
   );
 
@@ -962,6 +1002,39 @@ describe("backup and restore", () => {
       expect(report.records.briefingManifests).toBe(1);
       expect(yield* manifestsOf(client)).toEqual([kept]);
       expect(yield* manifestsOf(other)).toEqual([second, first]);
+    }),
+  );
+
+  it.effect("refuses to restore or delete a project while a briefing of it is on its way", () =>
+    Effect.gen(function* () {
+      const { client, service, database, backupId } = yield* withBackup();
+      const other = makeClient(service, "p2");
+      yield* other.create("Projeto Beta");
+      database.db
+        .prepare("INSERT INTO hermes_briefing_dispatches VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .run("p1", "sessao", "hermes.context.send", "chave", "hash", "envio", "lin-1", NOW);
+      yield* client.refresh();
+      const before = dumpRows(database.db);
+      const { expectedRevision } = client.position;
+      const refused = {
+        tag: "HermesConflictError",
+        error: {
+          collection: "projects",
+          id: "p1",
+          expectedRevision,
+          currentRevision: expectedRevision,
+        },
+      };
+      expect(yield* client.write("backupRestore", { backupId })).toMatchObject(refused);
+      expect(yield* client.write("projectsDelete")).toMatchObject(refused);
+      expect(dumpRows(database.db)).toEqual(before);
+
+      // Another project is not held back, and everything goes on once the send is settled.
+      expect((yield* other.write("projectsDelete")).tag).toBe("ok");
+      database.db.exec("DELETE FROM hermes_briefing_dispatches");
+      expect((yield* client.write("backupRestore", { backupId })).tag).toBe("ok");
+      yield* client.refresh();
+      expect((yield* client.write("projectsDelete")).tag).toBe("ok");
     }),
   );
 

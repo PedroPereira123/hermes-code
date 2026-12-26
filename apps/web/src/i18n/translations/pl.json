@@ -8208,6 +8208,8 @@
   "94e7f462ee4b24c6": "Only the categories you select enter the briefing.",
   "46a4059108be292c": "Review and send",
   "15e8ee41c0d589af": "Generate a preview to see exactly what would be sent.",
+  "d312d737d9382dd2": "This session is read-only",
+  "ed5e89853ac79d90": "You can generate a preview, but this session does not have permission to send briefings.",
   "6ffb1af823762d5c": "Send briefing",
   "4856912344231f82": "Sent briefings",
   "d38984ebc8ff6d07": "By",

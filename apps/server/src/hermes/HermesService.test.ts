@@ -1821,7 +1821,7 @@ describe("secrets", () => {
         "HermesValidationError",
         "HermesValidationError",
         "HermesValidationError",
-        "HermesLineageError",
+        "HermesValidationError",
       ]);
       const texts = outcomes.map(({ error }) => `${JSON.stringify(error)} ${error.message}`);
       expect(leaks(texts.join("\n"))).toEqual([]);

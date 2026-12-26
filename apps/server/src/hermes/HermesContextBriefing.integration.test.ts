@@ -11,9 +11,12 @@ import { MARK, REDACTION_NOTICE } from "@t3tools/hermes-core/redact";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
+import { resolveSessionCookieName } from "../auth/utils.ts";
 import type { HermesSession } from "./authorize.ts";
-import type { HermesService } from "./HermesService.ts";
+import type { HermesRepository } from "./HermesRepository.ts";
+import { makeLiveHermesService, type HermesService } from "./HermesService.ts";
 import {
+  NOW,
   call,
   dumpRows,
   makeClient,
@@ -136,6 +139,42 @@ function recorder(failures = 0) {
     });
   return { received, dispatch };
 }
+
+type Message = Extract<OrchestrationV2Command, { type: "message.dispatch" }>;
+
+/** Answers as T3 does: a repeated command gets its receipt, and a rejection is final for its id. */
+function orchestrator() {
+  const accepted: Array<Message> = [];
+  const receipts = new Map<string, "accepted" | "rejected">();
+  const state = { refuse: false };
+  const dispatch = makeThreadDispatch((command) =>
+    // Another request gets its turn here, as it does while the real command is on its way.
+    Effect.andThen(
+      Effect.yieldNow,
+      Effect.suspend(() => {
+        const receipt = receipts.get(command.commandId);
+        if (receipt === "accepted") return Effect.void;
+        if (receipt === "rejected") {
+          return Effect.fail({ _tag: "OrchestratorCommandPreviouslyRejectedError" });
+        }
+        receipts.set(command.commandId, state.refuse ? "rejected" : "accepted");
+        if (state.refuse) return Effect.fail({ _tag: "OrchestratorDispatchError" });
+        accepted.push(command);
+        return Effect.void;
+      }),
+    ),
+  );
+  return { accepted, state, dispatch };
+}
+
+/** Runs `work` once the message is with the thread, and before Hermes records it. */
+const afterDispatch =
+  (dispatch: DispatchToThread, work: Effect.Effect<unknown>): DispatchToThread =>
+  (briefing) =>
+    dispatch(briefing).pipe(Effect.andThen(work), Effect.asVoid);
+
+const pendingOf = (db: NodeSqlite.DatabaseSync) =>
+  dumpRows(db).hermes_briefing_dispatches as ReadonlyArray<Json>;
 
 const manifestsOf = (client: Client) =>
   client.read("contextManifests").pipe(Effect.map(({ value }) => value.manifests as Array<Json>));
@@ -265,29 +304,14 @@ describe("send to a thread", () => {
 
   it.effect("sends an ordinary user message without attachments, once per request", () =>
     Effect.gen(function* () {
-      const commands: Array<Extract<OrchestrationV2Command, { type: "message.dispatch" }>> = [];
-      const receipts = new Map<string, "accepted" | "rejected">();
-      let refuse = true;
-      // T3 answers a repeated command from its receipt, and a rejection is final for its id.
-      const dispatch = makeThreadDispatch((command) =>
-        Effect.suspend(() => {
-          const receipt = receipts.get(command.commandId);
-          if (receipt === "accepted") return Effect.void;
-          if (receipt === "rejected") {
-            return Effect.fail({ _tag: "OrchestratorCommandPreviouslyRejectedError" });
-          }
-          receipts.set(command.commandId, refuse ? "rejected" : "accepted");
-          if (refuse) return Effect.fail({ _tag: "OrchestratorDispatchError" });
-          commands.push(command);
-          return Effect.void;
-        }),
-      );
+      const { accepted: commands, state, dispatch } = orchestrator();
+      state.refuse = true;
       const { service, client } = yield* seeded();
       const { preview, input } = yield* consented(client, THREAD);
       for (let attempt = 0; attempt < 2; attempt += 1) {
         expect((yield* sendWith(service, input, dispatch)).tag).toBe("HermesUnavailableError");
       }
-      refuse = false;
+      state.refuse = false;
       expect((yield* sendWith(service, input, dispatch)).tag).toBe("ok");
       const [command] = commands;
       expect(command).toMatchObject({
@@ -353,6 +377,265 @@ describe("send to a thread", () => {
         },
       });
       expect(received).toHaveLength(1);
+    }),
+  );
+});
+
+describe("sends that overlap or break off", () => {
+  it.effect("accepts one of two different sends that share a key at the same time", () =>
+    Effect.gen(function* () {
+      const { service, database, client } = yield* seeded();
+      const { input } = yield* consented(client, THREAD);
+      const narrow = { ...SELECTION, allowedCategories: ["overview"] };
+      const { input: other } = yield* consented(client, THREAD, narrow);
+      const divergent: Json = { ...other, idempotencyKey: input.idempotencyKey };
+      expect(divergent.consentSha256).not.toBe(input.consentSha256);
+
+      const { accepted, dispatch } = orchestrator();
+      const [first, second] = yield* Effect.all(
+        [sendWith(service, input, dispatch), sendWith(service, divergent, dispatch)],
+        { concurrency: 2 },
+      );
+      expect(first?.tag).toBe("ok");
+      expect(second).toMatchObject({
+        tag: "HermesConflictError",
+        error: { collection: "idempotency", id: input.idempotencyKey },
+      });
+      expect(accepted).toHaveLength(1);
+      const manifests = yield* manifestsOf(client);
+      expect(manifests).toHaveLength(1);
+      expect(manifests[0]?.record.sentSha256).toBe(sha256(accepted[0]?.text ?? ""));
+      expect(pendingOf(database.db)).toEqual([]);
+    }),
+  );
+
+  it.effect("refuses a second copy of a send that is still on its way", () =>
+    Effect.gen(function* () {
+      const { service, client } = yield* seeded();
+      const { input } = yield* consented(client, THREAD);
+      const { accepted, dispatch } = orchestrator();
+      const outcomes = yield* Effect.all(
+        [sendWith(service, input, dispatch), sendWith(service, input, dispatch)],
+        { concurrency: 2 },
+      );
+      expect(outcomes).toMatchObject([
+        { tag: "ok" },
+        { tag: "HermesConflictError", error: { collection: "idempotency" } },
+      ]);
+      expect(yield* sendWith(service, input, dispatch)).toEqual(outcomes[0]);
+      expect(accepted).toHaveLength(1);
+      expect(yield* manifestsOf(client)).toHaveLength(1);
+    }),
+  );
+
+  it.effect("gives another request with the same key and text another dispatch key", () =>
+    Effect.gen(function* () {
+      const { service, client } = yield* seeded();
+      const { input } = yield* consented(client, THREAD);
+      const { dispatch } = recorder(1);
+      const seen: Array<ThreadBriefing> = [];
+      const watched: DispatchToThread = (briefing) => {
+        seen.push(briefing);
+        return dispatch(briefing);
+      };
+      expect((yield* sendWith(service, input, watched)).tag).toBe("HermesUnavailableError");
+      const target = { ...THREAD, threadId: "thread-2" };
+      expect((yield* sendWith(service, { ...input, target }, watched)).tag).toBe("ok");
+      expect(seen.map(({ threadId }) => threadId)).toEqual(["thread-1", "thread-2"]);
+      expect(seen[0]?.text).toBe(seen[1]?.text);
+      expect(seen[0]?.dispatchKey).not.toBe(seen[1]?.dispatchKey);
+    }),
+  );
+
+  it.effect("refuses to delete or restore the project of a message on its way", () =>
+    Effect.gen(function* () {
+      const { service, database, client } = yield* seeded();
+      const { value: backup } = yield* client.write("backupCreate");
+      const { preview, input } = yield* consented(client, THREAD);
+      const { accepted, dispatch } = orchestrator();
+      const refusals: Array<unknown> = [];
+      const meanwhile = Effect.gen(function* () {
+        expect(pendingOf(database.db)).toMatchObject([{ project_id: "p1" }]);
+        refusals.push(yield* client.write("projectsDelete"));
+        refusals.push(yield* client.write("backupRestore", { backupId: backup.backupId }));
+      });
+      const sent = yield* sendWith(service, input, afterDispatch(dispatch, meanwhile));
+      const refused = {
+        tag: "HermesConflictError",
+        error: { collection: "projects", id: "p1" },
+      };
+      expect(refusals).toMatchObject([refused, refused]);
+      expect(sent.tag).toBe("ok");
+      expect(accepted).toHaveLength(1);
+      const manifests = yield* manifestsOf(client);
+      expect(manifests.map(({ record }) => record)).toEqual([sent.value.record]);
+      expect(sent.value.record.sentSha256).toBe(preview.presentedSha256);
+      expect(pendingOf(database.db)).toEqual([]);
+
+      yield* client.refresh();
+      expect((yield* client.write("backupRestore", { backupId: backup.backupId })).tag).toBe("ok");
+      yield* client.refresh();
+      expect((yield* client.write("projectsDelete")).tag).toBe("ok");
+    }),
+  );
+
+  it.effect("records a message even if the lineage changed while it was on its way", () =>
+    Effect.gen(function* () {
+      const { service, database, client } = yield* seeded();
+      const { input } = yield* consented(client, THREAD);
+      const { accepted, dispatch } = orchestrator();
+      const rotate = Effect.sync(() =>
+        database.db.exec("UPDATE hermes_projects SET lineage_id = 'lin-nova' WHERE id = 'p1'"),
+      );
+      const sent = yield* sendWith(service, input, afterDispatch(dispatch, rotate));
+      expect(sent).toMatchObject({ tag: "ok", value: { lineageId: "lin-nova" } });
+      expect(accepted).toHaveLength(1);
+      const manifests = yield* manifestsOf(client);
+      expect(manifests.map(({ record }) => record)).toEqual([sent.value.record]);
+      expect(sent.value.record.sentSha256).toBe(sha256(accepted[0]?.text ?? ""));
+      expect(pendingOf(database.db)).toEqual([]);
+    }),
+  );
+
+  /** Leaves the message with the thread and nothing recorded, as a crash at that moment would. */
+  const brokenOff = Effect.fn("brokenOff")(function* (
+    stateDir: string,
+    dispatch: DispatchToThread,
+  ) {
+    const { service, database, client } = yield* seeded(stateDir);
+    const { value: backup } = yield* client.write("backupCreate");
+    const narrow = { ...SELECTION, allowedCategories: ["overview"] };
+    const { input } = yield* consented(client, THREAD, narrow);
+    database.db.exec(
+      "CREATE TEMP TRIGGER falha BEFORE INSERT ON hermes_briefing_manifests BEGIN SELECT RAISE(ABORT, 'falha'); END",
+    );
+    expect(yield* sendWith(service, input, dispatch)).toMatchObject({
+      tag: "HermesUnavailableError",
+      error: { reason: "storage_failed" },
+    });
+    expect(yield* manifestsOf(client)).toEqual([]);
+    return { input, backupId: String(backup.backupId) };
+  });
+
+  it.effect("finishes a send that a crash cut off, without a second message", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* temporaryDirectory;
+      const { accepted, dispatch } = orchestrator();
+      const { input, backupId } = yield* Effect.scoped(brokenOff(stateDir, dispatch));
+      expect(accepted).toHaveLength(1);
+
+      const { service, database } = yield* openHermes(stateDir);
+      const client = makeClient(service, "p1");
+      yield* client.refresh();
+      const [pending] = pendingOf(database.db);
+      expect(pending).toMatchObject({
+        project_id: "p1",
+        subject: operator.subject,
+        operation: "hermes.context.send",
+        idempotency_key: input.idempotencyKey,
+        lineage_id: input.lineageId,
+      });
+      const refused = { tag: "HermesConflictError", error: { collection: "projects", id: "p1" } };
+      expect(yield* client.write("projectsDelete")).toMatchObject(refused);
+      expect(yield* client.write("backupRestore", { backupId })).toMatchObject(refused);
+      const divergent = { ...input, maxChars: 50_000 };
+      expect(yield* sendWith(service, divergent, dispatch)).toMatchObject({
+        tag: "HermesConflictError",
+        error: { collection: "idempotency" },
+      });
+
+      // The project moves on without changing the text, and the send can still be finished.
+      expect(
+        (yield* client.write("nodesCreate", { data: { title: "Outra", parent: "p1" } })).tag,
+      ).toBe("ok");
+      const seen: Array<string> = [];
+      const sent = yield* sendWith(service, input, (briefing) => {
+        seen.push(briefing.dispatchKey);
+        return dispatch(briefing);
+      });
+      expect(sent.tag).toBe("ok");
+      expect(seen).toEqual([pending?.dispatch_key]);
+      expect(accepted).toHaveLength(1);
+      expect(sent.value.record.sentSha256).toBe(sha256(accepted[0]?.text ?? ""));
+      const manifests = yield* manifestsOf(client);
+      expect(manifests.map(({ record }) => record)).toEqual([sent.value.record]);
+      const { value } = yield* client.read("eventsList");
+      expect(value.events.at(-1)).toMatchObject({
+        title: `Briefing enviado · ${sent.value.record.id}`,
+      });
+      expect(pendingOf(database.db)).toEqual([]);
+      expect(yield* sendWith(service, input, dispatch)).toEqual(sent);
+      expect(accepted).toHaveLength(1);
+    }),
+  );
+
+  it.effect("resumes with the stored dispatch key, whatever it is", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* temporaryDirectory;
+      const { input } = yield* Effect.scoped(brokenOff(stateDir, recorder().dispatch));
+      const { service, database } = yield* openHermes(stateDir);
+      database.db.exec("UPDATE hermes_briefing_dispatches SET dispatch_key = 'chave-guardada'");
+      const { received, dispatch } = recorder();
+      expect((yield* sendWith(service, input, dispatch)).tag).toBe("ok");
+      expect(received).toMatchObject([{ dispatchKey: "chave-guardada" }]);
+      expect(pendingOf(database.db)).toEqual([]);
+    }),
+  );
+
+  it.effect("ends a broken send whose text changed, and leaves a trace of it", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* temporaryDirectory;
+      const { input } = yield* Effect.scoped(brokenOff(stateDir, recorder().dispatch));
+      const { service, database } = yield* openHermes(stateDir);
+      const client = makeClient(service, "p1");
+      yield* client.refresh();
+      const patch = { description: "Outra" };
+      const edited = yield* client.write("projectsUpdate", { idempotencyKey: "depois", patch });
+      expect(edited.tag).toBe("ok");
+      const { received, dispatch } = recorder();
+      expect(yield* sendWith(service, input, dispatch)).toMatchObject({
+        tag: "HermesConflictError",
+        error: { collection: "briefing" },
+      });
+      expect(received).toEqual([]);
+      expect(yield* manifestsOf(client)).toEqual([]);
+      const { value } = yield* client.read("eventsList");
+      expect(value.events.at(-1)).toMatchObject({
+        title: "Briefing sem confirmação de envio",
+        after: `SHA-256 ${input.consentSha256}`,
+      });
+      expect(pendingOf(database.db)).toEqual([]);
+      yield* client.refresh();
+      expect((yield* client.write("projectsDelete")).tag).toBe("ok");
+    }),
+  );
+
+  it.effect("exports nothing for a project that changed just before the record", () =>
+    Effect.gen(function* () {
+      const { database, repository, client } = yield* seeded();
+      const { input } = yield* consented(client);
+      let edits = 0;
+      const raced: HermesRepository = {
+        ...repository,
+        withTransaction(scope, work) {
+          if (edits === 0) {
+            edits += 1;
+            // What another writer would commit between the consent and the record.
+            storeDescription(database.db, "p1", "Outra");
+            database.db.exec("UPDATE hermes_projects SET revision = revision + 1 WHERE id = 'p1'");
+          }
+          return repository.withTransaction(scope, work);
+        },
+      };
+      const clock = { nowIso: () => NOW, nowMs: () => Date.parse(NOW) };
+      const service = makeLiveHermesService(database, raced, clock);
+      const sent = yield* sendWith(service, input);
+      expect(edits).toBe(1);
+      expect(sent).toMatchObject({
+        tag: "HermesConflictError",
+        error: { collection: "projects", currentRevision: input.expectedRevision + 1 },
+      });
+      expect(yield* manifestsOf(client)).toEqual([]);
     }),
   );
 });
@@ -473,6 +756,65 @@ describe("what a send refuses", () => {
     }),
   );
 
+  const server = {
+    mode: "web",
+    port: 3773,
+    host: "127.0.0.1",
+    instanceKey: "instancia",
+    environmentId: "ambiente",
+    development: false,
+  } as const;
+  it.effect.each([
+    ["older servers", "t3_session"],
+    ["the desktop", resolveSessionCookieName({ ...server, mode: "desktop" })],
+    ["a local server", resolveSessionCookieName(server)],
+    ["a remote server", resolveSessionCookieName({ ...server, host: "0.0.0.0" })],
+  ] as const)("BY-10 hides the session cookie of %s everywhere", ([, cookie]) =>
+    Effect.gen(function* () {
+      expect(cookie).toMatch(/^t3_session(?:_3773)?(?:_[0-9a-f]{12})?$/);
+      const { service, database, client } = yield* seeded();
+      const description = `Antes ${cookie}=SYNTHETICSESSION0 depois`;
+      const updated = yield* client.write("projectsUpdate", { patch: { description } });
+      expect(updated.tag).toBe("ok");
+      expect(JSON.stringify([updated, dumpRows(database.db)])).not.toContain("SYNTHETIC");
+      expect(updated.value.record.description).toBe(`Antes ${cookie}=${MARK} depois`);
+
+      storeDescription(database.db, "p1", description);
+      const { preview, input } = yield* consented(client, THREAD);
+      expect(preview.redactionCount).toBeGreaterThanOrEqual(1);
+      const { received, dispatch } = recorder();
+      const sent = yield* sendWith(service, input, dispatch);
+      expect(sent.value.record.redactionCount).toBeGreaterThanOrEqual(1);
+      const { hermes_projects: _stored, ...rows } = dumpRows(database.db);
+      expect(JSON.stringify([preview, sent, received, rows])).not.toContain("SYNTHETIC");
+    }),
+  );
+
+  it.effect("BY-10 refuses an identifier that hides a grant behind an invisible character", () =>
+    Effect.gen(function* () {
+      const { service, database, client } = yield* seeded();
+      const { input } = yield* consented(client, THREAD);
+      const { received, dispatch } = recorder();
+      const before = dumpRows(database.db);
+      const split = ["ha", "g_SYNTH\u200BETICGRANT_0000"].join("");
+      const refused = {
+        tag: "HermesValidationError",
+        error: { reason: "residual_secret: hermes_grant" },
+      };
+      const outcomes = [
+        yield* sendWith(service, { ...input, target: { ...THREAD, threadId: split } }, dispatch),
+        yield* sendWith(service, { ...input, idempotencyKey: split }, dispatch),
+        yield* sendWith(service, { ...input, lineageId: split }, dispatch),
+        yield* client.write("nodesUpdate", { id: split, patch: { title: "X" } }),
+        yield* client.read("nodesGet", { id: split }),
+      ];
+      for (const outcome of outcomes) expect(outcome).toMatchObject(refused);
+      expect(received).toEqual([]);
+      expect(dumpRows(database.db)).toEqual(before);
+      expect(JSON.stringify(outcomes)).not.toContain("GRANT");
+    }),
+  );
+
   it.effect("BY-10 keeps an excluded category out of every answer", () =>
     Effect.gen(function* () {
       const { service, database, client, nodeId } = yield* seeded();
@@ -527,6 +869,7 @@ describe("what a send refuses", () => {
       expect(value.omittedCategories).toEqual(ALL);
       expect(value.omittedItems).toHaveLength(20);
       expect(value.presentedMarkdown).not.toMatch(/^## /m);
+      expect(value.presentedMarkdown).not.toContain("Projeto Alfa");
       expect(value.presentedMarkdown).not.toContain("Etapa única");
       expect(value.presentedMarkdown).not.toContain("Descrição inicial");
     }),

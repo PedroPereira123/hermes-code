@@ -206,6 +206,41 @@
       "suite": "hermes-contracts",
       "find": "receivedStatus: Schema.Literal(\"unverified\"),",
       "replace": "receivedStatus: Schema.Literals([\"unverified\", \"received\"]),"
+    },
+    {
+      "id": "t3-b01-omit-request-hash-from-dispatch-key",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "hermes-context",
+      "find": "          requestHash,\n          sentSha256,\n",
+      "replace": "          sentSha256,\n"
+    },
+    {
+      "id": "t3-b02-allow-delete-during-dispatch",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "hermes-context",
+      "find": "if (method === \"projectsDelete\") refuseWhileDispatching(tx, input);",
+      "replace": ""
+    },
+    {
+      "id": "t3-b03-skip-neutral-heading",
+      "target": "packages/hermes-core/src/briefing.ts",
+      "suite": "hermes-briefing",
+      "find": "neutralHeading: !allowed.has(\"overview\"),",
+      "replace": "neutralHeading: false,"
+    },
+    {
+      "id": "t3-b04-legacy-cookie-only",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "hermes-briefing",
+      "find": "t3_session(?:_[A-Za-z0-9]{1,16}){0,2}",
+      "replace": "t3_session"
+    },
+    {
+      "id": "t3-b05-skip-identifier-residual-check",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "hermes-context",
+      "find": "    identifiers.flatMap((id) => findResidualSecrets(id)),\n",
+      "replace": "    [],\n"
     }
   ]
 }

@@ -333,7 +333,7 @@ function ManifestTable({ workspace }: { readonly workspace: HermesWorkspace }) {
 export function HermesContextTab({ workspace }: { readonly workspace: HermesWorkspace }) {
   const gt = useGT();
   const m = useMessages();
-  const { rpc, roadmap, busy } = workspace;
+  const { rpc, roadmap, busy, canSendBriefing = true } = workspace;
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const [preview, setPreview] = useState<ReadyPreview | null>(null);
   const [consentedKey, setConsentedKey] = useState<string | null>(null);
@@ -533,10 +533,24 @@ export function HermesContextTab({ workspace }: { readonly workspace: HermesWork
             />
           </div>
         )}
+        {canSendBriefing ? null : (
+          <Alert variant="warning" size="compact" data-testid="hermes-briefing-readonly">
+            <ShieldAlertIcon aria-hidden />
+            <AlertTitle>
+              <T>This session is read-only</T>
+            </AlertTitle>
+            <AlertDescription>
+              <T>
+                You can generate a preview, but this session does not have permission to send
+                briefings.
+              </T>
+            </AlertDescription>
+          </Alert>
+        )}
         <div>
           <Button
             size="sm"
-            disabled={busy || !consented}
+            disabled={busy || !consented || !canSendBriefing}
             onClick={() => {
               if (shown !== null) void send(shown);
             }}

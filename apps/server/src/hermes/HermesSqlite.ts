@@ -123,7 +123,10 @@ const COUNTED_TABLES = {
   events: "hermes_events",
   briefingManifests: "hermes_briefing_manifests",
 };
-/** What a restore replaces. Events are append-only, so it only adds the ones that are missing. */
+/**
+ * What a restore replaces. Events are append-only, so it only adds the ones that are missing. The
+ * pending briefing dispatches stay out, because no backup knows what is on its way right now.
+ */
 const REPLACED_TABLES = [
   "hermes_nodes",
   "hermes_dependencies",

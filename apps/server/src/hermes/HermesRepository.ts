@@ -48,6 +48,15 @@ interface StoredIdempotencyRecord extends IdempotencyRecord {
   readonly lineageId: string;
 }
 
+/** A briefing that may already be with its thread, while nothing records yet that it was sent. */
+interface PendingDispatch extends IdempotencyKey {
+  readonly requestHash: string;
+  /** What T3 knows the message by, so a send that is resumed never becomes a second message. */
+  readonly dispatchKey: string;
+  readonly lineageId: string;
+  readonly createdAt: string;
+}
+
 const RECORD_TABLES = {
   nodes: "hermes_nodes",
   milestones: "hermes_milestones",
@@ -69,6 +78,12 @@ export interface HermesStoreTransaction extends HermesTransaction {
   readonly idempotency: {
     find(key: IdempotencyKey): StoredIdempotencyRecord | null;
     record(entry: IdempotencyRecord): void;
+  };
+  readonly briefingDispatches: {
+    find(key: IdempotencyKey): PendingDispatch | null;
+    hasAny(): boolean;
+    reserve(entry: PendingDispatch): void;
+    release(key: IdempotencyKey): void;
   };
 }
 
@@ -390,6 +405,54 @@ function makeTransaction(
     },
   };
 
+  const briefingDispatches: HermesStoreTransaction["briefingDispatches"] = {
+    find(key) {
+      if (key.projectId !== projectId) return null;
+      const row = db
+        .prepare(
+          "SELECT * FROM hermes_briefing_dispatches WHERE project_id = ? AND subject = ? AND operation = ? AND idempotency_key = ?",
+        )
+        .get(projectId, key.subject, key.operation, key.key);
+      if (row === undefined) return null;
+      return {
+        projectId,
+        subject: key.subject,
+        operation: key.operation,
+        key: key.key,
+        requestHash: String(row.request_hash),
+        dispatchKey: String(row.dispatch_key),
+        lineageId: String(row.lineage_id),
+        createdAt: String(row.created_at),
+      };
+    },
+    hasAny: () =>
+      db.prepare("SELECT 1 FROM hermes_briefing_dispatches WHERE project_id = ?").get(projectId) !==
+      undefined,
+    reserve(entry) {
+      requireAuthorization(entry);
+      db.prepare(
+        `INSERT INTO hermes_briefing_dispatches
+         (project_id, subject, operation, idempotency_key, request_hash, dispatch_key, lineage_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        projectId,
+        entry.subject,
+        entry.operation,
+        entry.key,
+        entry.requestHash,
+        entry.dispatchKey,
+        entry.lineageId,
+        entry.createdAt,
+      );
+    },
+    release(key) {
+      requireAuthorization(key);
+      db.prepare(
+        "DELETE FROM hermes_briefing_dispatches WHERE project_id = ? AND subject = ? AND operation = ? AND idempotency_key = ?",
+      ).run(projectId, key.subject, key.operation, key.key);
+    },
+  };
+
   const deliveries = (nodeId: string) =>
     db
       .prepare(
@@ -444,6 +507,7 @@ function makeTransaction(
     links,
     events,
     idempotency,
+    briefingDispatches,
     lineage,
   };
   return {

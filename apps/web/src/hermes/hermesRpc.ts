@@ -73,6 +73,10 @@ const HERMES_BINDINGS = {
   contextSend: bind(HERMES_WS_METHODS.contextSend),
 };
 
+/** Whether the session of an environment may send briefings. The server decides again on each send. */
+export const hermesContextSendPermissionAtom = (environmentId: EnvironmentId | null) =>
+  HERMES_BINDINGS.contextSend.command.permissionAtom(environmentId);
+
 /** The RPC tags this panel can call, read from the bindings themselves. */
 export const HERMES_RPC_METHOD_LIST: ReadonlyArray<HermesTag> = Object.values(HERMES_BINDINGS).map(
   ({ tag }) => tag,

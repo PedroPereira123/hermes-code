@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { AlertTriangleIcon, FolderKanbanIcon, ShieldAlertIcon } from "lucide-react";
@@ -46,6 +47,7 @@ import {
   classifyHermesError,
   createIdempotencyKey,
   createLiveHermesClient,
+  hermesContextSendPermissionAtom,
   type HermesClient,
   type HermesOutput,
   type HermesUiError,
@@ -322,7 +324,13 @@ function HermesTabs({ workspace }: { readonly workspace: HermesWorkspace }) {
   );
 }
 
-function HermesSession({ rpc }: { readonly rpc: HermesClient }) {
+function HermesSession({
+  rpc,
+  canSendBriefing,
+}: {
+  readonly rpc: HermesClient;
+  readonly canSendBriefing: boolean;
+}) {
   const [view, setView] = useState<View>({ status: "loading" });
   const [failure, setFailure] = useState<HermesUiError | null>(null);
   const [busy, setBusy] = useState(false);
@@ -420,6 +428,7 @@ function HermesSession({ rpc }: { readonly rpc: HermesClient }) {
     rpc,
     roadmap,
     busy,
+    canSendBriefing,
     write: async <A,>(operation: string, run: (base: HermesWriteBase) => Promise<A>) => {
       setBusy(true);
       const written = await settle(() =>
@@ -495,7 +504,8 @@ function HermesSession({ rpc }: { readonly rpc: HermesClient }) {
 
 function LiveHermesSession({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const [rpc] = useState(() => createLiveHermesClient(appAtomRegistry, environmentId));
-  return <HermesSession rpc={rpc} />;
+  const canSendBriefing = useAtomValue(hermesContextSendPermissionAtom(environmentId));
+  return <HermesSession rpc={rpc} canSendBriefing={canSendBriefing} />;
 }
 
 /** Hermes of the primary environment, or the reason it cannot be shown. */
@@ -518,7 +528,14 @@ function PrimaryHermesSession() {
   );
 }
 
-export function HermesManagementPage({ client }: { readonly client?: HermesClient }) {
+export function HermesManagementPage({
+  client,
+  canSendBriefing = true,
+}: {
+  readonly client?: HermesClient;
+  /** Goes with `client`. The live session asks its own environment. */
+  readonly canSendBriefing?: boolean;
+}) {
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
@@ -535,7 +552,11 @@ export function HermesManagementPage({ client }: { readonly client?: HermesClien
         </div>
         <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
           <WorkspacePageContainer width="expanded" className="min-h-full gap-4">
-            {client === undefined ? <PrimaryHermesSession /> : <HermesSession rpc={client} />}
+            {client === undefined ? (
+              <PrimaryHermesSession />
+            ) : (
+              <HermesSession rpc={client} canSendBriefing={canSendBriefing} />
+            )}
           </WorkspacePageContainer>
         </div>
       </div>

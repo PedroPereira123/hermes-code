@@ -5,7 +5,7 @@ import type * as NodeSqlite from "node:sqlite";
 
 import * as Schema from "effect/Schema";
 
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
 
 export class HermesCorruptDatabaseError extends Schema.TaggedError<HermesCorruptDatabaseError>()(
   "HermesCorruptDatabaseError",
@@ -238,9 +238,24 @@ CREATE TABLE IF NOT EXISTS hermes_migrations (
 // A published migration never changes: its checksum is stored in every database it ran on.
 const V2 = recordTable("hermes_briefing_manifests");
 
+// No foreign key: a row says that a message may be on its way, and only its own send may remove it.
+const V3 = `
+CREATE TABLE hermes_briefing_dispatches (
+  project_id TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  dispatch_key TEXT NOT NULL,
+  lineage_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, subject, operation, idempotency_key)
+);`;
+
 const MIGRATIONS = [
   { version: 1, name: "initial", sql: V1 },
   { version: 2, name: "briefing_manifests", sql: V2 },
+  { version: 3, name: "briefing_dispatches", sql: V3 },
 ].map((migration) => ({
   ...migration,
   checksum: NodeCrypto.createHash("sha256")

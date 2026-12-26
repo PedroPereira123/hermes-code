@@ -553,8 +553,11 @@ const form = (screen: Screen, name: string) => screen.getByRole("form", { name, 
 const projectProgress = (screen: Screen) => screen.getByTestId("hermes-project-progress");
 const banner = (screen: Screen) => screen.getByTestId("hermes-da01-banner");
 
-const renderWith = (client: HermesClient, locale = "en") =>
-  render(<HermesManagementPage client={client} />, { router: "/hermes", locale });
+const renderWith = (client: HermesClient, locale = "en", canSendBriefing = true) =>
+  render(<HermesManagementPage client={client} canSendBriefing={canSendBriefing} />, {
+    router: "/hermes",
+    locale,
+  });
 
 describe("Hermes page states", () => {
   it("announces loading under the permanent security banner", async () => {
@@ -1643,5 +1646,20 @@ describe("Hermes governed briefings", () => {
     await expect
       .element(screen.getByTestId("hermes-briefing-residual-risk"))
       .toMatchTextContent("continuam sendo um risco residual");
+    await expect.element(screen.getByTestId("hermes-briefing-readonly")).not.toBeInTheDocument();
+  });
+
+  it("lets a read-only session preview a briefing, but not send it", async () => {
+    const hermes = fakeHermes(project());
+    await using screen = await renderWith(hermes.client, "pt-BR", false);
+    await openTab(screen, "Contexto");
+    const notice = screen.getByTestId("hermes-briefing-readonly");
+    await expect.element(notice).toHaveAttribute("role", "alert");
+    await expect.element(notice).toMatchTextContent("Esta sessão é somente leitura");
+    await expect.element(notice).toMatchTextContent("não tem permissão para enviar briefings");
+    await userEvent.click(screen.getByRole("button", { name: "Gerar prévia" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: /^Li esta prévia/u }));
+    await expect.element(screen.getByRole("button", { name: "Enviar briefing" })).toBeDisabled();
+    expect(hermes.inputs("contextSend")).toEqual([]);
   });
 });
