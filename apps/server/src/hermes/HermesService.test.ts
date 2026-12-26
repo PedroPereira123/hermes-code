@@ -1316,6 +1316,125 @@ describe("delivery approvals", () => {
       expect(rows()).toEqual(before);
     }),
   );
+
+  it.effect("B-01 rejects a pending group request after moving a child out and back", () =>
+    Effect.gen(function* () {
+      const { add, update, request, decide, latest, node } = yield* openProject();
+      const grand = yield* add("Macro");
+      const group = yield* add("Grupo", grand);
+      const a = yield* add("Filha A", group);
+      const b = yield* add("Filha B", group);
+      yield* update(a, { execution: "executed" });
+      yield* update(b, { execution: "executed" });
+      const groupReq = yield* request(group);
+      const grandReq = yield* request(grand);
+      expect(latest(group)?.sequence).toBe(1);
+      expect(latest(grand)?.sequence).toBe(1);
+
+      yield* update(a, { parent: "p1" });
+      expect((yield* decide(groupReq.id)).tag).toBe("HermesConflictError");
+      expect((yield* decide(grandReq.id)).tag).toBe("HermesConflictError");
+      expect(latest(group)?.sequence).toBe(2);
+      expect(latest(grand)?.sequence).toBe(2);
+
+      yield* update(a, { parent: group });
+      expect(latest(group)?.sequence).toBe(3);
+      expect(latest(grand)?.sequence).toBe(3);
+      expect((yield* decide(groupReq.id)).tag).toBe("HermesConflictError");
+      expect((yield* decide(grandReq.id)).tag).toBe("HermesConflictError");
+
+      const freshGroup = yield* request(group);
+      expect((yield* decide(freshGroup.id)).tag).toBe("ok");
+      const freshGrand = yield* request(grand);
+      expect((yield* decide(freshGrand.id)).tag).toBe("ok");
+      expect(node(group)?.approval).toBe("approved");
+      expect(node(grand)?.approval).toBe("approved");
+    }),
+  );
+
+  it.effect("B-06 invalidates leaf and group when criterion.required or description changes", () =>
+    Effect.gen(function* () {
+      const { client, database, add, update, request, decide, node, latest } = yield* openProject();
+      const group = yield* add("Grupo");
+      const leaf = yield* add("Folha", group, {
+        criteria: [{ id: "c1", text: "OK", met: true }],
+      });
+      yield* update(leaf, { execution: "executed" });
+      expect((yield* decide((yield* request(leaf)).id)).tag).toBe("ok");
+      expect((yield* decide((yield* request(group)).id)).tag).toBe("ok");
+      expect(latest(leaf)?.sequence).toBe(1);
+      expect(latest(group)?.sequence).toBe(1);
+
+      yield* update(leaf, {
+        criteria: [{ id: "c1", text: "OK", met: true, required: true }],
+      });
+      expect(latest(leaf)?.sequence).toBe(2);
+      expect(latest(group)?.sequence).toBe(2);
+      expect(node(leaf)).toMatchObject({ review: "not_requested", approval: "awaiting" });
+      expect(node(group)?.approval).toBe("awaiting");
+      expect((yield* client.read("nodesGet", { id: leaf })).value.progress.formalState).not.toBe(
+        "complete",
+      );
+      expect((yield* client.read("nodesGet", { id: group })).value.progress.formalState).not.toBe(
+        "complete",
+      );
+
+      database.db.exec(
+        `UPDATE hermes_nodes SET data_json = json_remove(data_json, '$.description') WHERE id = '${leaf}'`,
+      );
+      expect((yield* decide((yield* request(leaf)).id)).tag).toBe("ok");
+      expect((yield* decide((yield* request(group)).id)).tag).toBe("ok");
+      yield* update(leaf, { description: "" });
+      expect(node(leaf)).toMatchObject({ review: "not_requested", approval: "awaiting" });
+      expect(node(group)?.approval).toBe("awaiting");
+    }),
+  );
+
+  it.effect("NB-06 keeps group review with not_started execution and ignores no-op review", () =>
+    Effect.gen(function* () {
+      const { client, add, update, request, decide, node } = yield* openProject();
+      const group = yield* add("Grupo", "p1", { requiresReview: true });
+      const leaf = yield* add("Folha", group);
+      yield* update(leaf, { execution: "executed" });
+      expect((yield* decide((yield* request(leaf)).id)).tag).toBe("ok");
+
+      expect((yield* update(group, { review: "approved" })).tag).toBe("ok");
+      expect(node(group)?.review).toBe("approved");
+      expect((yield* decide((yield* request(group)).id)).tag).toBe("ok");
+      expect((yield* client.read("nodesGet", { id: group })).value.progress.formalState).toBe(
+        "complete",
+      );
+
+      const plain = yield* add("Grupo simples");
+      const child = yield* add("Filha", plain);
+      yield* update(child, { execution: "executed" });
+      expect((yield* decide((yield* request(child)).id)).tag).toBe("ok");
+      expect((yield* decide((yield* request(plain)).id)).tag).toBe("ok");
+      expect((yield* update(plain, { review: "not_requested" })).tag).toBe("ok");
+      expect(node(plain)?.approval).toBe("approved");
+      expect((yield* client.read("nodesGet", { id: plain })).value.progress.formalState).toBe(
+        "complete",
+      );
+    }),
+  );
+
+  it.effect("clears a parallel open delivery request after criterion.met invalidates", () =>
+    Effect.gen(function* () {
+      const { add, update, request, decide, node } = yield* openProject();
+      const id = yield* add("Entrega", "p1", { criteria: [{ id: "c1", text: "OK", met: true }] });
+      yield* update(id, { execution: "executed" });
+      const first = yield* request(id);
+      const second = yield* request(id);
+      expect((yield* decide(first.id)).tag).toBe("ok");
+      yield* update(id, { criteria: [{ id: "c1", text: "OK", met: false }] });
+      expect(node(id)?.approval).toBe("awaiting");
+      yield* update(id, { criteria: [{ id: "c1", text: "OK", met: true }] });
+      expect((yield* decide(second.id)).tag).toBe("HermesConflictError");
+      const fresh = yield* request(id);
+      expect((yield* decide(fresh.id)).tag).toBe("ok");
+      expect(node(id)?.approval).toBe("approved");
+    }),
+  );
 });
 
 describe("secrets", () => {

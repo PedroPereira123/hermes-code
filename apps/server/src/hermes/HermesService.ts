@@ -1024,6 +1024,12 @@ function persistRecords(context: WriteContext, baseline: Baseline): Set<string> 
       known.delete(item.id);
       if (before?.json === canonicalizeJson(item)) continue;
       touched.add("node" in item && item.node !== null ? item.node : item.id);
+      if (collection === "nodes" && before !== undefined) {
+        const previousParent = field(JSON.parse(before.json), "parent");
+        if (typeof previousParent === "string" && previousParent !== field(item, "parent")) {
+          touched.add(previousParent);
+        }
+      }
       const written = repository.put({
         projectId,
         record: item,

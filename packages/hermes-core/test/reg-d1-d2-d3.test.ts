@@ -522,6 +522,108 @@ describe("B-05: a verdict that is not an approval takes the signature back", () 
   });
 });
 
+describe("B-06: canonical criterion.required and description changes invalidate acceptance", () => {
+  const acceptedWithGroup = (leafExtra: Partial<HermesNode>) =>
+    testState(
+      [
+        testNode("group", "x", { approval: "approved" }),
+        testNode("leaf", "group", { ...ACCEPTED, ...leafExtra }),
+      ],
+      { projects: [PROJECT] },
+    );
+
+  it("invalidates leaf and ancestor group when required: true is added to a criterion", () => {
+    const s = acceptedWithGroup({ criteria: [{ id: "c1", text: "OK", met: true }] });
+    updateNode(
+      s,
+      "leaf",
+      { criteria: [{ id: "c1", text: "OK", met: true, required: true }] },
+      createTestDeps(),
+    );
+    NodeAssert.deepEqual(acceptance(s, "leaf"), WITHDRAWN);
+    NodeAssert.deepEqual(acceptance(s, "group"), {
+      ...WITHDRAWN,
+      recorded: ["not_requested", "approved"],
+    });
+    for (const id of ["leaf", "group"]) {
+      NodeAssert.equal(nodeById(s, id).reviewStale?.invalidated, true);
+    }
+  });
+
+  it("invalidates leaf and ancestor group when description moves between undefined and empty", () => {
+    const s = acceptedWithGroup({ description: undefined });
+    updateNode(s, "leaf", { description: "" }, createTestDeps());
+    NodeAssert.deepEqual(acceptance(s, "leaf"), WITHDRAWN);
+    NodeAssert.deepEqual(acceptance(s, "group"), {
+      ...WITHDRAWN,
+      recorded: ["not_requested", "approved"],
+    });
+    for (const id of ["leaf", "group"]) {
+      NodeAssert.equal(nodeById(s, id).reviewStale?.invalidated, true);
+    }
+  });
+});
+
+describe("NB-06: updateNode preserves group acceptance semantics and no-op patches", () => {
+  it("keeps review: approved on a group whose own execution is not_started", () => {
+    const s = testState(
+      [
+        testNode("group", "x", { requiresReview: true, approval: "awaiting" }),
+        testNode("leaf", "group", ACCEPTED),
+      ],
+      { projects: [PROJECT] },
+    );
+    updateNode(s, "group", { review: "approved" }, createTestDeps());
+    NodeAssert.equal(nodeById(s, "group").review, "approved");
+    NodeAssert.equal(canApproveDelivery(s, nodeById(s, "group")), true);
+  });
+
+  it("keeps approval: approved when a group receives a no-op review patch", () => {
+    const s = testState(
+      [testNode("group", "x", { approval: "approved" }), testNode("leaf", "group", ACCEPTED)],
+      { projects: [PROJECT] },
+    );
+    updateNode(s, "group", { review: "not_requested" }, createTestDeps());
+    NodeAssert.equal(nodeById(s, "group").approval, "approved");
+    NodeAssert.equal(progressOf(s, "group").formalState, "complete");
+  });
+});
+
+describe("parallel open delivery requests are cleared when acceptance is invalidated", () => {
+  it("refuses a second open request after criterion.met regresses and returns to true", () => {
+    const deps = createTestDeps();
+    const s = testState(
+      [
+        testNode("leaf", "x", {
+          ...EXECUTED,
+          approval: "awaiting",
+          criteria: [{ id: "c1", text: "OK", met: true }],
+        }),
+      ],
+      { projects: [PROJECT] },
+    );
+    const first = createApproval(s, DELIVERY, deps);
+    const second = createApproval(s, { ...DELIVERY, title: "Aceite paralelo" }, deps);
+    first.deliveryRevision = "rev-1";
+    second.deliveryRevision = "rev-1";
+    decideApproval(s, first.id, "Aprovar", "Ok", deps, {
+      requireEligible: true,
+      currentDeliveryRevision: "rev-1",
+    });
+    updateNode(s, "leaf", { criteria: [{ id: "c1", text: "OK", met: false }] }, deps);
+    NodeAssert.equal(second.deliveryRevision, null);
+    updateNode(s, "leaf", { criteria: [{ id: "c1", text: "OK", met: true }] }, deps);
+    NodeAssert.throws(
+      () =>
+        decideApproval(s, second.id, "Aprovar", "Ok", deps, {
+          requireEligible: true,
+          currentDeliveryRevision: "rev-1",
+        }),
+      /A entrega mudou/,
+    );
+  });
+});
+
 describe("undeclaredPaths checks each key where it sits", () => {
   it("refuses a literal key that only spells a nested path", () => {
     const external = { connectionId: "c1" };

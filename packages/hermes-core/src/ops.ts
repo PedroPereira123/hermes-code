@@ -75,7 +75,7 @@ const acceptanceOf = ({ review, approval, execution }: HermesNode): Acceptance =
 
 /** An acceptance stays in the history but no longer holds for work that changed. */
 export function invalidateAcceptance(
-  s: Pick<HermesState, "events">,
+  s: Pick<HermesState, "events"> & Partial<Pick<HermesState, "approvals">>,
   node: HermesNode,
   previous: Acceptance,
   reason: string,
@@ -101,6 +101,16 @@ export function invalidateAcceptance(
     },
     deps,
   );
+  for (const open of s.approvals ?? []) {
+    if (
+      open.p === node.p &&
+      open.node === node.id &&
+      open.kind === DELIVERY_APPROVAL &&
+      OPEN_APPROVAL.includes(open.status)
+    ) {
+      open.deliveryRevision = null;
+    }
+  }
 }
 
 /** The accepted content changed in `node`, and with it the scope of every group above it. */
@@ -800,7 +810,7 @@ const criteriaChanged = (
     return (
       old.id !== now?.id ||
       old.text !== now.text ||
-      (old.required !== false) !== (now.required !== false) ||
+      old.required !== now.required ||
       (old.met && !now.met)
     );
   });
@@ -809,7 +819,7 @@ const criteriaChanged = (
 function materialChange(before: HermesNode, after: HermesNode): string | null {
   const changed: Array<string> = [];
   if (before.title !== after.title) changed.push("título");
-  if ((before.description ?? "") !== (after.description ?? "")) changed.push("descrição");
+  if (before.description !== after.description) changed.push("descrição");
   if (criteriaChanged(before.criteria ?? [], after.criteria ?? [])) changed.push("critérios");
   return changed.length > 0 ? `Conteúdo alterado: ${changed.join(", ")}` : null;
 }
@@ -838,9 +848,17 @@ export function updateNode(
       progress === undefined ? draft.progress : progress,
     );
   }
-  const stateEdited =
-    execution !== undefined || patch.review !== undefined || patch.approval !== undefined;
-  if (stateEdited && draft.execution !== "executed" && draft.execution !== "cancelled") {
+  const hasChildren = s.nodes.some((n) => n.parent === node.id && n.p === node.p);
+  const stateChanged =
+    draft.execution !== node.execution ||
+    draft.review !== node.review ||
+    draft.approval !== node.approval;
+  if (
+    !hasChildren &&
+    stateChanged &&
+    draft.execution !== "executed" &&
+    draft.execution !== "cancelled"
+  ) {
     if (draft.review === "approved") draft.review = "not_requested";
     if (draft.approval === "approved") draft.approval = "awaiting";
   }
