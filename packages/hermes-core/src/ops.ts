@@ -306,6 +306,22 @@ export const VERIFICATION: Record<Verification, string> = {
 export type EvidenceInput = Pick<Evidence, "p" | "node" | "type" | "title" | "author"> &
   Partial<Omit<Evidence, "id" | "date">>;
 
+/**
+ * Whether evidence is part of what was submitted. Older records do not say so, and among them only
+ * what was registered here counts, never what an import brought.
+ */
+export const isSubmittedEvidence = (
+  evidence: Pick<Evidence, "submitted" | "verification" | "origin" | "ci">,
+): boolean => {
+  if (typeof evidence.submitted === "boolean") return evidence.submitted;
+  return (
+    evidence.verification !== "imported" &&
+    evidence.origin !== "GitHub" &&
+    evidence.origin !== "GitHub Actions" &&
+    evidence.ci !== true
+  );
+};
+
 /** Whoever registers evidence only declares it. Verification is a separate, explicit act. */
 export function addEvidence(s: HermesState, input: EvidenceInput, deps: DomainDeps): Evidence {
   if (!EVIDENCE_TYPES.includes(input.type)) throw new Error("Tipo de evidência inválido");
@@ -754,6 +770,7 @@ export function importCiResults(
       pullRequest,
       linked: true,
       ci: true,
+      submitted: false,
     });
     added += 1;
   }

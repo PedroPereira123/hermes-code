@@ -72,8 +72,29 @@
       "id": "t3-nba02-raw-sync-fingerprint",
       "target": "packages/hermes-core/src/sync.ts",
       "suite": "hermes-core",
-      "find": "  const cleanTitle = normalizeText(title);\n  const cleanBody = normalizeText(body);",
-      "replace": "  const cleanTitle = title;\n  const cleanBody = body;"
+      "find": "normalizeText(previousTitle) !== normalizeText(node.title)",
+      "replace": "previousTitle !== node.title"
+    },
+    {
+      "id": "t3-rb01-skip-direct-canonical-compare",
+      "target": "packages/hermes-core/src/sync.ts",
+      "suite": "hermes-core",
+      "find": "  const rewritten =\n    normalizeText(previousTitle) !== normalizeText(node.title) ||\n    canonicalText(previousDescription) !== canonicalText(node.description);",
+      "replace": "  const rewritten = !!old.fingerprint && old.fingerprint !== print;"
+    },
+    {
+      "id": "t3-rb03-imported-evidence-submitted",
+      "target": "packages/hermes-core/src/ops.ts",
+      "suite": "hermes-core",
+      "find": "  if (typeof evidence.submitted === \"boolean\") return evidence.submitted;\n  return (\n    evidence.verification !== \"imported\" &&\n    evidence.origin !== \"GitHub\" &&\n    evidence.origin !== \"GitHub Actions\" &&\n    evidence.ci !== true\n  );",
+      "replace": "  return evidence.submitted !== false;"
+    },
+    {
+      "id": "t3-rnb01-skip-review-remap",
+      "target": "packages/hermes-core/src/sync.ts",
+      "suite": "hermes-core",
+      "find": "(!keepState && old.status !== status) || reviewMappingChanged;",
+      "replace": "(!keepState && old.status !== status);"
     }
   ]
 }

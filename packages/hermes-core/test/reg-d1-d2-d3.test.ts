@@ -9,13 +9,21 @@ import {
   createApproval,
   createDecision,
   decideApproval,
+  importCiResults,
+  isSubmittedEvidence,
   updateNode,
   type NodePatch,
 } from "../src/ops.ts";
 import { progressOf } from "../src/progress.ts";
 import { undeclaredPaths } from "../src/schema.ts";
-import { applyImport, DEFAULT_MAPPING, type MappingInput, type SnapshotItem } from "../src/sync.ts";
-import type { Criterion, Dependency, HermesNode, HermesState } from "../src/types.ts";
+import {
+  applyImport,
+  BODY_LIMIT,
+  DEFAULT_MAPPING,
+  type MappingInput,
+  type SnapshotItem,
+} from "../src/sync.ts";
+import type { Criterion, Dependency, Evidence, HermesNode, HermesState } from "../src/types.ts";
 import { validate } from "../src/validate.ts";
 import { demoSnapshot } from "./support/githubDemo.ts";
 import { must } from "./support/must.ts";
@@ -1092,6 +1100,172 @@ describe("NB-A01: GitHub asks for a review when the status changes to it", () =>
     NodeAssert.equal(node(2).review, "not_requested");
     read({ statuses: { ...DEFAULT_MAPPING.statuses, triagem: "in_review" } });
     NodeAssert.equal(node(2).review, "awaiting");
+  });
+
+  it("R-NB01: once, when the mapping turns an execution status into a review", () => {
+    const { item, node, read } = imported("Done");
+    const mapping = { statuses: { ...DEFAULT_MAPPING.statuses, done: "in_review" } };
+    NodeAssert.equal(node(2).review, "not_requested");
+    read(mapping);
+    NodeAssert.deepEqual([node(2).execution, node(2).review], ["executed", "awaiting"]);
+    read(mapping);
+    NodeAssert.equal(node(2).review, "awaiting");
+    item(2).title = "Outro contrato";
+    read(mapping);
+    NodeAssert.equal(node(2).review, "not_requested");
+  });
+});
+
+/** 10 › 1 › 2, all accepted, each with another request still open. */
+function acceptedBranch(title: string, body: string) {
+  const origin = github();
+  const { s, item, node, request } = origin;
+  origin.add(10, null);
+  origin.place(1, 10);
+  Object.assign(item(2), { title, body });
+  origin.read();
+  const branch = [2, 1, 10].map((number) => {
+    const step = Object.assign(node(number), APPROVED);
+    return { step, open: request(step) };
+  });
+  const leaf = node(2);
+  const external = must(leaf.external, "external");
+  const outcome = () =>
+    branch.map(({ step, open }) => ({
+      ...acceptance(s, step.id),
+      revision: open.deliveryRevision,
+      withdrawals: origin.withdrawals(step),
+    }));
+  return { ...origin, leaf, external, outcome };
+}
+const ALL_KEPT = Array.from({ length: 3 }, () => ({
+  ...KEPT,
+  revision: "rev-1",
+  withdrawals: 0,
+}));
+const ALL_WITHDRAWN = Array.from({ length: 3 }, () => ({
+  ...WITHDRAWN,
+  revision: null,
+  withdrawals: 1,
+}));
+
+describe("R-B01: any other text from GitHub withdraws the acceptance", () => {
+  const up = "Resultado \u{1f44d}";
+  const down = "Resultado \u{1f44e}";
+  type Text = readonly [title: string, body: string];
+  const emoji: ReadonlyArray<[name: string, old: Text, now: Text]> = [
+    ["title", [up, "Texto"], [down, "Texto"]],
+    ["body", ["Contrato", up], ["Contrato", down]],
+  ];
+
+  it.each(emoji)("after an emoji with the same first code unit, in the %s", (_name, old, now) => {
+    const { item, leaf, external, read, outcome } = acceptedBranch(...old);
+    const [title, body] = now;
+    Object.assign(item(2), { title, body });
+    read();
+    NodeAssert.deepEqual(outcome(), ALL_WITHDRAWN);
+    NodeAssert.notEqual(leaf.external?.fingerprint, external.fingerprint);
+  });
+
+  it("also in a record that was stored without a fingerprint", () => {
+    const { item, external, read, outcome } = acceptedBranch("Contrato", "Texto");
+    external.fingerprint = undefined;
+    item(2).title = "Outro contrato";
+    read();
+    NodeAssert.deepEqual(outcome(), ALL_WITHDRAWN);
+  });
+});
+
+describe("R-B02: only the text that is stored counts, up to its limit", () => {
+  it("withdraws the acceptance when CRLF pushes the last character out", () => {
+    const body = `a\n${"x".repeat(BODY_LIMIT - 3)}Y`;
+    const { item, leaf, read, outcome } = acceptedBranch("Contrato", body);
+    NodeAssert.equal(leaf.description, body);
+    item(2).body = body.replace("\n", "\r\n");
+    read();
+    NodeAssert.equal(leaf.description?.endsWith("Y"), false);
+    NodeAssert.deepEqual(outcome(), ALL_WITHDRAWN);
+  });
+
+  it("keeps the acceptance after a change past the limit", () => {
+    const stored = "x".repeat(BODY_LIMIT);
+    const { item, leaf, read, outcome } = acceptedBranch("Contrato", `${stored}A`);
+    item(2).body = `${stored}B, e mais`;
+    read();
+    NodeAssert.equal(leaf.description, stored);
+    NodeAssert.deepEqual(outcome(), ALL_KEPT);
+  });
+});
+
+describe("R-NB02: the first read after an import from the Atlas", () => {
+  /** How the Atlas made it: over the raw text, with its line breaks and outer spaces. */
+  const atlasFingerprint = (title: string, body: string): string => {
+    const text = `${title}\u0000${body}`;
+    let hash = 0x811c9dc5;
+    for (const character of text) {
+      hash = Math.imul(hash ^ character.charCodeAt(0), 16777619) >>> 0;
+    }
+    const readable = text.toLowerCase().replace(/[^a-z0-9]+/g, "");
+    return `${readable.slice(-12)}${hash.toString(36)}:${title.length + body.length}`;
+  };
+
+  it.each([
+    ["the same text", "  Contrato ", "a\r\nb  \r\n"],
+    ["the same content without the spaces", "Contrato", "a\nb"],
+  ])("keeps the acceptance of %s", (_name, title, body) => {
+    const old = { title: "  Contrato ", body: "a\r\nb  \r\n" };
+    const { item, external, read, outcome } = acceptedBranch(old.title, old.body);
+    external.fingerprint = atlasFingerprint(old.title, old.body);
+    Object.assign(item(2), { title, body });
+    read();
+    NodeAssert.deepEqual(outcome(), ALL_KEPT);
+  });
+});
+
+describe("R-B03: evidence that was imported is never part of what was submitted", () => {
+  const evidence = (extra: Partial<Evidence>) => ({
+    verification: "declared" as const,
+    origin: "Local",
+    ...extra,
+  });
+
+  it("marks what comes with an item and from CI", () => {
+    const { s, deps, item, node, read } = github();
+    const url = "https://github.com/demo/web";
+    item(2).pullRequests = [{ number: 7, title: "PR", state: "OPEN", url: `${url}/pull/7` }];
+    item(2).commits = [
+      { oid: "abc1234", message: "Commit", relation: "closes", url: `${url}/commit/abc1234` },
+    ];
+    read();
+    const { id } = node(2);
+    const runs = [
+      { name: "test", conclusion: "success", app: "github-actions", url: `${url}/runs/1` },
+    ];
+    importCiResults(s, id, { repository: "demo/web", sha: "abc1234", runs }, deps);
+    const imported = s.evidence.filter((entry) => entry.node === id);
+    NodeAssert.deepEqual(
+      imported.map((entry) => [entry.type, entry.submitted, isSubmittedEvidence(entry)]),
+      [
+        ["Pull Request", false, false],
+        ["Commit", false, false],
+        ["Teste automatizado", false, false],
+      ],
+    );
+  });
+
+  const records: ReadonlyArray<[name: string, extra: Partial<Evidence>, submitted: boolean]> = [
+    ["an old import", { verification: "imported" }, false],
+    ["an old record from GitHub", { origin: "GitHub" }, false],
+    ["one from GitHub that was verified", { origin: "GitHub", verification: "verified" }, false],
+    ["an old record from GitHub Actions", { origin: "GitHub Actions" }, false],
+    ["an old CI result", { ci: true }, false],
+    ["incidental local evidence", { submitted: false }, false],
+    ["old local evidence", { submitted: undefined }, true],
+    ["submitted local evidence", { submitted: true }, true],
+  ];
+
+  it.each(records)("reads %s", (_name, extra, submitted) => {
+    NodeAssert.equal(isSubmittedEvidence(evidence(extra)), submitted);
   });
 });
 

@@ -1665,6 +1665,69 @@ describe("delivery approvals", () => {
         }
       }),
   );
+
+  /** Turns a stored record into one that an import made before it said what was submitted. */
+  const asOldImport = (
+    database: { readonly db: NodeSqlite.DatabaseSync },
+    id: string,
+    { origin, verification }: { readonly origin: string; readonly verification: string },
+  ) =>
+    database.db
+      .prepare(
+        `UPDATE hermes_evidence
+           SET data_json = json_set(json_remove(data_json, '$.submitted'),
+             '$.origin', ?, '$.verification', ?)
+           WHERE id = ?`,
+      )
+      .run(origin, verification, id);
+
+  it.effect("R-B03 keeps imported evidence out of the delivery and of its acceptance", () =>
+    Effect.gen(function* () {
+      const project = yield* openProject();
+      const { client, database, add, update, request, decide, node, approval, latest } = project;
+      const group = yield* add("Grupo");
+      const leaf = yield* add("Folha", group);
+      const prove = (extra: Json = {}) =>
+        client
+          .write("evidenceCreate", {
+            data: { node: leaf, type: "Commit", title: "Prova", author: "Equipe", ...extra },
+          })
+          .pipe(Effect.map(recordId));
+      const local = yield* prove();
+      yield* update(leaf, { execution: "executed" });
+      for (const id of [leaf, group]) {
+        expect((yield* decide((yield* request(id)).id)).tag).toBe("ok");
+      }
+      const deliveries = () => [latest(leaf), latest(group)];
+      const accepted = () => [node(leaf)?.approval, node(group)?.approval];
+      const before = deliveries();
+
+      const marked = yield* prove({ submitted: false });
+      const old = yield* prove({ submitted: false });
+      const oldFromGitHub = yield* prove({ submitted: false });
+      asOldImport(database, old, { origin: "Importação", verification: "imported" });
+      asOldImport(database, oldFromGitHub, { origin: "GitHub", verification: "declared" });
+      const open = yield* request(leaf);
+      expect(approval(open.id)?.evidenceIds).toEqual([local]);
+      for (const id of [leaf, group]) yield* update(id, { priority: 1 });
+      expect(deliveries()).toEqual(before);
+      expect(accepted()).toEqual(["approved", "approved"]);
+
+      for (const id of [marked, old]) {
+        expect((yield* client.write("evidenceDelete", { id })).tag).toBe("ok");
+        expect(deliveries()).toEqual(before);
+        expect(accepted()).toEqual(["approved", "approved"]);
+      }
+      expect((yield* decide(open.id)).tag).toBe("ok");
+
+      expect((yield* client.write("evidenceDelete", { id: local })).tag).toBe("ok");
+      expect(accepted()).toEqual(["awaiting", "awaiting"]);
+      expect([latest(leaf)?.sequence, latest(group)?.sequence]).toEqual([2, 2]);
+      const hashes = deliveries().map((delivery) => delivery?.deliveryContentHash);
+      expect(hashes).not.toContain(before[0]?.deliveryContentHash);
+      expect(hashes).not.toContain(before[1]?.deliveryContentHash);
+    }),
+  );
 });
 
 describe("secrets", () => {

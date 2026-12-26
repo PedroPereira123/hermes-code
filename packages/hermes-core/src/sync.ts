@@ -224,9 +224,19 @@ interface MappedState {
 const notDelivered = (stateReason: Maybe<string>): boolean =>
   ["NOT_PLANNED", "DUPLICATE"].includes(stateReason ?? "");
 
+const targetOf = (
+  status: Maybe<FieldValue>,
+  mapping: FieldMapping | undefined,
+): string | undefined => (status ? mapping?.statuses[String(status).toLowerCase()] : undefined);
+
+/** The review that a status asks for under a mapping, if any. */
+const mappedReviewFor = (
+  status: Maybe<FieldValue>,
+  mapping: FieldMapping | undefined,
+): Review | undefined => (targetOf(status, mapping) === "in_review" ? "awaiting" : undefined);
+
 function mapState(item: SnapshotItem, mapping: FieldMapping): MappedState {
-  const status = statusOf(item, mapping);
-  const target = status ? mapping.statuses[String(status).toLowerCase()] : undefined;
+  const target = targetOf(statusOf(item, mapping), mapping);
   // A merged pull request finishes the work; one closed without merging does not deliver it.
   if (item.type === "PULL_REQUEST" && item.state === "MERGED") {
     return { execution: "executed", blocked: false };
@@ -371,6 +381,7 @@ function reconcileEvidence(
       verification: "imported",
       doc: null,
       linked: true,
+      submitted: false,
       ...data,
     });
     created += 1;
@@ -390,12 +401,23 @@ function reconcileEvidence(
 const projectIdFor = (s: HermesState, snap: GitHubSnapshot): string =>
   s.connections.find((c) => c.externalProjectId === snap.project.nodeId)?.p ||
   `gh-${slug(snap.project.nodeId)}`;
-/** Reads the texts as the hash of the delivery does, so both agree on what a new content is. */
-const fingerprint = (title: string, body: string): string => {
-  const cleanTitle = normalizeText(title);
-  const cleanBody = normalizeText(body);
-  return `${slug(`${cleanTitle}\u0000${cleanBody}`)}:${cleanTitle.length + cleanBody.length}`;
-};
+/** An absent description is not an empty one, here as in the hash of the delivery. */
+const canonicalText = (value: string | null | undefined): string | null | undefined =>
+  typeof value === "string" ? normalizeText(value) : value;
+/**
+ * Summarizes the stored texts, read as the hash of the delivery reads them. Unlike `slug`, it takes
+ * every UTF-16 code unit, so two emoji that share the first one still differ.
+ */
+function fingerprint(title: string, description: string | null | undefined): string {
+  const text = `${normalizeText(title)}\u0000${canonicalText(description) ?? ""}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 16777619) >>> 0;
+  }
+  const readable = text.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  // The separator is not part of the length.
+  return `${readable.slice(-12)}${hash.toString(36)}:${text.length - 1}`;
+}
 const tracked = (node: HermesNode): string =>
   JSON.stringify([
     node.title,
@@ -471,6 +493,8 @@ interface ImportContext {
   readonly s: HermesState;
   readonly snap: GitHubSnapshot;
   readonly mapping: FieldMapping;
+  /** The mapping of the previous read. */
+  readonly knownMapping: FieldMapping | undefined;
   readonly p: string;
   readonly now: string;
   readonly deps: DomainDeps;
@@ -607,7 +631,7 @@ interface ItemOutcome {
 }
 
 function importItem(context: ImportContext, item: VisibleItem): ItemOutcome {
-  const { s, snap, mapping, p, now, deps, byExternal, transferred, ids } = context;
+  const { s, snap, mapping, knownMapping, p, now, deps, byExternal, transferred, ids } = context;
   const existing = byExternal.get(item.nodeId);
   const fresh = !existing;
   const node = existing ?? newNode(ids.get(item.nodeId) ?? "", p, item);
@@ -620,6 +644,8 @@ function importItem(context: ImportContext, item: VisibleItem): ItemOutcome {
   const before = tracked(node);
   const previous = { review: node.review, approval: node.approval, execution: node.execution };
   const old = node.external;
+  const previousTitle = node.title;
+  const previousDescription = node.description;
   node.title = item.title || "Sem título";
   node.kind = KINDS[item.type] ?? "issue";
   node.preliminary = node.kind === "draft";
@@ -640,7 +666,10 @@ function importItem(context: ImportContext, item: VisibleItem): ItemOutcome {
     : mapState(item, mapping);
   const executionChanged = fresh || old.mappedExecution !== state.execution;
   // Two statuses can mean the same execution, and only one of them asks for a review.
-  const statusChanged = executionChanged || (!keepState && old.status !== status);
+  const reviewMappingChanged =
+    !keepState && !!state.review && mappedReviewFor(old.status, knownMapping) !== state.review;
+  const statusChanged =
+    executionChanged || (!keepState && old.status !== status) || reviewMappingChanged;
   const requestedReview = (statusChanged && state.review) || null;
   if (state.execution && executionChanged) setExecution(node, state.execution, null);
   // Applied on every read: a Status can lose its mapping without changing the execution.
@@ -654,7 +683,7 @@ function importItem(context: ImportContext, item: VisibleItem): ItemOutcome {
   }
   placeInHierarchy(node, item, context, whole || fresh);
 
-  const print = fingerprint(node.title, body);
+  const print = fingerprint(node.title, node.description);
   const moved = transferred.get(item.nodeId);
   const identities = [...(old.previousIdentities ?? []), ...(moved ? [moved] : [])];
   node.external = {
@@ -713,8 +742,10 @@ function importItem(context: ImportContext, item: VisibleItem): ItemOutcome {
   if (fresh) return { outcome: "added", materialReason: null, requestedReview };
 
   const reopened = old.state === "CLOSED" && item.state === "OPEN";
-  // Without an earlier fingerprint there is no basis to say that the text changed.
-  const rewritten = !!old.fingerprint && old.fingerprint !== print;
+  // Compared as stored, as the hash of the delivery does: an old fingerprint may read them otherwise.
+  const rewritten =
+    normalizeText(previousTitle) !== normalizeText(node.title) ||
+    canonicalText(previousDescription) !== canonicalText(node.description);
   let materialReason: string | null = null;
   if (reopened || rewritten) {
     materialReason = reopened
@@ -856,6 +887,7 @@ export function applyImport(
     s,
     snap,
     mapping,
+    knownMapping: known?.mapping,
     p,
     now,
     deps,

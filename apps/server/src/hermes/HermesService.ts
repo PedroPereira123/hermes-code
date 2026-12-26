@@ -27,6 +27,7 @@ import {
   createDecision,
   decideApproval,
   invalidateAcceptance,
+  isSubmittedEvidence,
   logEvent,
   updateNode,
   verifyEvidence,
@@ -742,7 +743,7 @@ const HANDLERS: {
       );
       approval.alternatives = texts(alternatives);
       approval.evidenceIds = state.evidence
-        .filter((item) => item.node === approval.node && item.submitted !== false)
+        .filter((item) => item.node === approval.node && isSubmittedEvidence(item))
         .map((item) => item.id);
       if (approval.kind === DELIVERY_APPROVAL) {
         const delivery = submittedDelivery(context, approval.node);
@@ -864,7 +865,7 @@ const HANDLERS: {
       removeFrom(state.evidence, evidence);
       log(context, `Evidência excluída · ${evidence.title}`, { node: evidence.node, entity: id });
       const node = state.nodes.find((item) => item.id === evidence.node);
-      if (node && evidence.submitted !== false) {
+      if (node && isSubmittedEvidence(evidence)) {
         const { review, approval, execution } = node;
         const reason = "Evidência excluída";
         invalidateAcceptance(state, node, { review, approval, execution }, reason, deps);
@@ -907,7 +908,7 @@ function contentHash(state: HermesState, node: HermesNode): string {
       description: node.description,
       criteria: (node.criteria ?? []).map(({ id, text, required }) => ({ id, text, required })),
       evidenceIds: state.evidence
-        .filter((item) => item.node === node.id && item.submitted !== false)
+        .filter((item) => item.node === node.id && isSubmittedEvidence(item))
         .map((item) => item.id),
       ...(children.length === 0
         ? {}
