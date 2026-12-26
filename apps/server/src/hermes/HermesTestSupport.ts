@@ -19,7 +19,7 @@ import { openHermesDatabase } from "./HermesSqlite.ts";
 
 export const NOW = "2026-01-02T03:04:05.000Z";
 const NOW_MS = 1_767_323_045_000;
-export const clock: ClockPort = { nowIso: () => NOW, nowMs: () => NOW_MS };
+const clock: ClockPort = { nowIso: () => NOW, nowMs: () => NOW_MS };
 
 export const operator: HermesSession = {
   subject: "desktop-bootstrap",
