@@ -50,6 +50,18 @@ const modes = {
     return 1;
   },
   thrownError: () => (report("failed", [failed("Error: the store is closed")]), 1),
+  errorMentioningAssertion: () =>
+    (report("failed", [failed("Error: AssertionError is not defined")]), 1),
+  errorAfterAssertion: () => {
+    const failureMessages = [...noticed.failureMessages, "Error: the store is closed"];
+    report("failed", [{ ...noticed, failureMessages }]);
+    return 1;
+  },
+  nonAssertionDetail: () => {
+    const failureDetails = [{ name: "Error", message: "boom" }];
+    report("failed", [{ ...noticed, failureDetails }]);
+    return 1;
+  },
   nodeAssert: () => (report("failed", [failed("AssertionError [ERR_ASSERTION]: 1 == 2")]), 1),
   importInTest: () =>
     (report("failed", [failed("Error [ERR_MODULE_NOT_FOUND]: no such file './gone.ts'")]), 1),
@@ -177,6 +189,9 @@ describe("mutation-runner", () => {
     ["typeErrorBesideAssertion", "crash"],
     ["typeErrorAfterAssertion", "crash"],
     ["thrownError", "crash"],
+    ["errorMentioningAssertion", "crash"],
+    ["errorAfterAssertion", "crash"],
+    ["nonAssertionDetail", "crash"],
     ["importInTest", "compile_error"],
     ["importInFile", "compile_error"],
     ["importInLog", "compile_error"],
@@ -234,13 +249,14 @@ describe("mutation-runner", () => {
     let alive = true;
     try {
       process.kill(pid, 0);
-      if (!isWindows && NodeFS.existsSync(`/proc/${pid}/stat`)) {
+      if (!isWindows) {
         const stat = NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8");
         const state = stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3);
         if (state === "Z" || state === "X") alive = false;
       }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") alive = false;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ESRCH" || code === "ENOENT") alive = false;
       else throw error;
     }
     expect(alive).toBe(false);

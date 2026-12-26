@@ -12,9 +12,7 @@ const DEFAULT_TIMEOUT_MS = 180_000;
 const COMPILE_ERROR =
   /SyntaxError|Transform failed|PARSE_ERROR|Failed to parse|Failed to resolve import|ERR_MODULE_NOT_FOUND|Cannot find (?:module|package)|does not provide an export/i;
 const TEST_TIMEOUT = /(?:Test|Hook) timed out in/;
-const ASSERTION = /\bAssertionError\b|\bERR_ASSERTION\b|\bExpectError\b/;
-const RUNTIME_ERROR =
-  /(?:^|\n)\s*(?:TypeError|ReferenceError|RangeError|URIError|EvalError)(?: \[\w+\])?:/;
+const ASSERTION_HEADER = /^\s*(?:AssertionError(?:\s+\[ERR_ASSERTION\])?|ExpectError)(?::|\s*$)/;
 /** How long a killed suite may take to exit before the runner stops waiting for it. */
 const KILL_GRACE_MS = 5_000;
 const isWindows = NodePath.sep === "\\";
@@ -203,13 +201,31 @@ const failureText = (test) =>
     ),
   ].join("\n");
 
-/** Any other error that ends a test proves that the code broke, not that an assertion noticed. */
-const isAssertionFailure = (test) =>
-  (messagesOf(test).some((message) => ASSERTION.test(message)) ||
-    detailsOf(test).some(
-      (detail) => detail?.name === "AssertionError" || detail?.code === "ERR_ASSERTION",
-    )) &&
-  !messagesOf(test).some((message) => RUNTIME_ERROR.test(message));
+const isAssertionMessage = (message) => ASSERTION_HEADER.test(message);
+const isAssertionDetail = (detail) =>
+  detail?.name === "AssertionError" ||
+  detail?.name === "ExpectError" ||
+  detail?.code === "ERR_ASSERTION";
+
+/** Every failure on the test must itself be an assertion failure, not a runtime or mixed error. */
+const isAssertionFailure = (test) => {
+  const messages = messagesOf(test);
+  const details = detailsOf(test);
+  if (messages.length === 0 && details.length === 0) return false;
+  if (messages.length > 0 && !messages.every(isAssertionMessage)) return false;
+  if (details.length > 0) {
+    if (messages.length === 0) return details.every(isAssertionDetail);
+    if (
+      details.some(
+        (detail) =>
+          (detail?.name !== undefined || detail?.code !== undefined) && !isAssertionDetail(detail),
+      )
+    ) {
+      return false;
+    }
+  }
+  return true;
+};
 
 /** The order matters: a process that died early may still have left a convincing report. */
 function classify({ exitCode, signal, timedOut, reportState, results, log }) {
