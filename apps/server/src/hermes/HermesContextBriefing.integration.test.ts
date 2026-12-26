@@ -22,6 +22,7 @@ import {
   temporaryDirectory,
 } from "./HermesTestSupport.ts";
 import {
+  HermesThreadDispatchError,
   makeThreadDispatch,
   type DispatchToThread,
   type ThreadBriefing,
@@ -123,7 +124,12 @@ function recorder(failures = 0) {
     Effect.suspend(() => {
       if (left > 0) {
         left -= 1;
-        return Effect.fail(new Error(`falha com o texto ${briefing.text}`));
+        return Effect.fail(
+          new HermesThreadDispatchError({
+            tag: "TestDispatchError",
+            detail: `falha com o texto ${briefing.text}`,
+          }),
+        );
       }
       received.push(briefing);
       return Effect.void;

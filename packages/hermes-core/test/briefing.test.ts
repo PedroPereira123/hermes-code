@@ -158,7 +158,7 @@ describe("briefing size", () => {
 
   it("never splits a surrogate pair when it cuts the text", () => {
     // Each redacted value is longer than the secret, so the text outgrows the limit it was built for.
-    const s = withDocument(`${"password=abcd1234 😀😀😀 ".repeat(400)}`);
+    const s = withDocument("password=abcd1234 😀😀😀 ".repeat(400));
     const room = compile(s, { allowedCategories: ["requirements"] }).constructedChars + 900;
     let cut = 0;
     // One whole repetition, so some limit falls inside each emoji.

@@ -406,7 +406,7 @@ async function completeProject(client: Client, temporary: Client) {
   });
 
   const selection = {
-    profile: "briefing",
+    profile: "full",
     scope: { type: "project" },
     allowedCategories: ["overview", "progress"],
     maxChars: 20_000,

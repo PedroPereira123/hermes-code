@@ -87,7 +87,7 @@ import {
   type HermesDatabase,
   type ReconcileLinks,
 } from "./HermesSqlite.ts";
-import type { DispatchToThread } from "./hermesThreadDispatch.ts";
+import { HermesThreadDispatchError, type DispatchToThread } from "./hermesThreadDispatch.ts";
 import type { HermesCollection } from "./permissionTable.ts";
 
 type HermesMethod = keyof typeof HERMES_WS_METHODS;
@@ -234,6 +234,7 @@ export function describeHermesFailure(cause: unknown): string {
 /** Only the name of the error, because its message may repeat the text that was sent. */
 function failureTag(cause: Cause.Cause<unknown>): string {
   const error = Cause.squash(cause);
+  if (error instanceof HermesThreadDispatchError) return error.tag;
   const tag = field(error, "_tag");
   if (typeof tag === "string") return tag;
   return error instanceof Error ? error.name : "unknown";

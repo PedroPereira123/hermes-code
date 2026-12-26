@@ -1,5 +1,11 @@
 import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+
+export class HermesThreadDispatchError extends Data.TaggedError("HermesThreadDispatchError")<{
+  readonly tag: string;
+  readonly detail?: string | undefined;
+}> {}
 
 /** One briefing on its way to a thread. */
 export interface ThreadBriefing {
@@ -9,7 +15,9 @@ export interface ThreadBriefing {
   readonly text: string;
 }
 
-export type DispatchToThread = (briefing: ThreadBriefing) => Effect.Effect<void, unknown>;
+export type DispatchToThread = (
+  briefing: ThreadBriefing,
+) => Effect.Effect<void, HermesThreadDispatchError>;
 
 /**
  * The command T3 takes for one user message. Hermes names no orchestration module: the caller that
@@ -38,11 +46,20 @@ const PREVIOUSLY_REJECTED = "OrchestratorCommandPreviouslyRejectedError";
 export const makeThreadDispatch = <E extends { readonly _tag: string }>(
   dispatch: (command: ReturnType<typeof messageOf>) => Effect.Effect<unknown, E>,
 ): DispatchToThread => {
-  const send = (briefing: ThreadBriefing, attempt: number): Effect.Effect<void, E> =>
+  const send = (
+    briefing: ThreadBriefing,
+    attempt: number,
+  ): Effect.Effect<void, HermesThreadDispatchError> =>
     dispatch(messageOf(briefing, attempt)).pipe(
       Effect.asVoid,
-      Effect.catch((error) =>
-        error._tag === PREVIOUSLY_REJECTED ? send(briefing, attempt + 1) : Effect.fail(error),
+      Effect.catchIf(
+        (error) => error._tag === PREVIOUSLY_REJECTED,
+        () => send(briefing, attempt + 1),
+      ),
+      Effect.mapError((error) =>
+        error instanceof HermesThreadDispatchError
+          ? error
+          : new HermesThreadDispatchError({ tag: error._tag }),
       ),
     );
   return (briefing) => send(briefing, 1);
