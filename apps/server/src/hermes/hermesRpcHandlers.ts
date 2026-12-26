@@ -3,6 +3,7 @@ import { HERMES_WS_METHODS } from "@t3tools/contracts/hermesRpc";
 import type { HermesSession } from "./authorize.ts";
 import type { HermesService } from "./HermesService.ts";
 import type { ObserveT3 } from "./hermesT3Observer.ts";
+import type { ObserveT4 } from "./hermesT4Observer.ts";
 import type { DispatchToThread } from "./hermesThreadDispatch.ts";
 
 /**
@@ -15,6 +16,7 @@ export const makeHermesRpcHandlers = (
   session: HermesSession,
   dispatchToThread?: DispatchToThread,
   observeT3?: ObserveT3,
+  observeT4?: ObserveT4,
 ) => {
   type Input<Method extends keyof typeof hermes> = Parameters<(typeof hermes)[Method]>[1];
   return {
@@ -77,7 +79,7 @@ export const makeHermesRpcHandlers = (
     [HERMES_WS_METHODS.approvalsCreate]: (input: Input<"approvalsCreate">) =>
       hermes.approvalsCreate(session, input),
     [HERMES_WS_METHODS.approvalsDecide]: (input: Input<"approvalsDecide">) =>
-      hermes.approvalsDecide(session, input),
+      hermes.approvalsDecide(session, input, undefined, observeT4),
     [HERMES_WS_METHODS.decisionsCreate]: (input: Input<"decisionsCreate">) =>
       hermes.decisionsCreate(session, input),
     [HERMES_WS_METHODS.decisionsUpdate]: (input: Input<"decisionsUpdate">) =>
@@ -101,7 +103,7 @@ export const makeHermesRpcHandlers = (
     [HERMES_WS_METHODS.linksDelete]: (input: Input<"linksDelete">) =>
       hermes.linksDelete(session, input),
     [HERMES_WS_METHODS.linksReconcile]: (input: Input<"linksReconcile">) =>
-      hermes.linksReconcile(session, input, observeT3),
+      hermes.linksReconcile(session, input, observeT3, observeT4),
     [HERMES_WS_METHODS.linksCaptureEvidence]: (input: Input<"linksCaptureEvidence">) =>
       hermes.linksCaptureEvidence(session, input),
     [HERMES_WS_METHODS.handoffsCreate]: (input: Input<"handoffsCreate">) =>

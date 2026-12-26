@@ -284,6 +284,11 @@ import { invalidateSettingsSecrets } from "./sourceControl/sourceControlHostSecr
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
+import * as VcsProcess from "./vcs/VcsProcess.ts";
+import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
+import { hermesGitRunFromVcs } from "./hermes/hermesGitObserver.ts";
+import { makeObserveT4 } from "./hermes/hermesT4Observer.ts";
+import type { RuntimeMode } from "./hermes/hermesGovernance.ts";
 import { makePrepareTerminalLaunch } from "./workspace/restoreMissingWorktree.ts";
 import { terminalOutputStream, withOutputWindow } from "./terminal/OutputProtocol.ts";
 import { withSocketHeartbeat } from "./socketHeartbeat.ts";
@@ -3522,6 +3527,10 @@ const layerHermesWsRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
       const environment = yield* ServerEnvironment.ServerEnvironment;
       const fileSystem = yield* FileSystem.FileSystem;
       const platform = (yield* HostProcess.Platform) === "win32" ? "win32" : "posix";
+      const vcs = yield* VcsProcess.VcsProcess;
+      const terminals = yield* TerminalManager.TerminalManager;
+      const policy = yield* ManagedPolicy.ManagedPolicy;
+      const managedCeiling = policy.document?.limits?.maxRuntimeMode as RuntimeMode | undefined;
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
         | ThreadLaunchService.ThreadLaunchService
@@ -3582,7 +3591,62 @@ const layerHermesWsRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
             unread,
           ),
       });
-      return makeHermesRpcHandlers(hermes, session, dispatchToThread, observeT3);
+      const observeT4 = makeObserveT4({
+        now: () => new Date().toISOString(),
+        gitRun: hermesGitRunFromVcs(({ operation, command, args, cwd, env, allowNonZeroExit }) =>
+          Effect.runPromise(
+            vcs
+              .run({ operation, command, args, cwd, env, allowNonZeroExit })
+              .pipe(
+                Effect.map((output) => ({
+                  exitCode: Number(output.exitCode),
+                  stdout: output.stdout,
+                  stderr: output.stderr,
+                  stdoutTruncated: output.stdoutTruncated,
+                })),
+                Effect.catchAll(() =>
+                  Effect.succeed({
+                    exitCode: 1,
+                    stdout: "",
+                    stderr: "vcs_unavailable",
+                    stdoutTruncated: false,
+                  }),
+                ),
+              ),
+          ),
+        ),
+        terminals: terminals.listMetadata.pipe(
+          Effect.map((listed) =>
+            listed.map((item) => ({
+              terminalId: item.terminalId,
+              cwd: item.cwd,
+              worktreePath: item.worktreePath,
+              status: item.status,
+              exitCode: item.exitCode,
+              hasRunningSubprocess: item.hasRunningSubprocess,
+            })),
+          ),
+        ),
+        thread: (threadId) =>
+          threads.getThreadShell(ThreadId.make(threadId)).pipe(
+            Effect.map((shell) =>
+              shell === null
+                ? null
+                : {
+                    threadId,
+                    runtimeMode: shell.runtimeMode,
+                    branch: shell.branch,
+                    worktreePath: shell.worktreePath,
+                    provider: shell.providerInstanceId,
+                    available: shell.deletedAt === null,
+                  },
+            ),
+            Effect.catchAll(() => Effect.succeed(null)),
+          ),
+        managedCeiling,
+        sha256: (bytes) => NodeCrypto.createHash("sha256").update(bytes).digest("hex"),
+      });
+      return makeHermesRpcHandlers(hermes, session, dispatchToThread, observeT3, observeT4);
     }),
   );
 

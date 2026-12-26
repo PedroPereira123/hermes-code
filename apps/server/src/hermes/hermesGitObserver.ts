@@ -24,7 +24,16 @@ export type HermesGitRun = (input: {
   readonly cwd: string;
   readonly args: ReadonlyArray<string>;
   readonly env: NodeJS.ProcessEnv;
-}) => HermesGitRunResult;
+}) => HermesGitRunResult | Promise<HermesGitRunResult>;
+
+const invoke = async (
+  run: HermesGitRun,
+  input: {
+    readonly cwd: string;
+    readonly args: ReadonlyArray<string>;
+    readonly env: NodeJS.ProcessEnv;
+  },
+): Promise<HermesGitRunResult> => await run(input);
 
 const HARDENED_ENV: NodeJS.ProcessEnv = {
   GIT_OPTIONAL_LOCKS: "0",
@@ -104,7 +113,7 @@ const refuseLfsAttributes = (worktreePath: string): void => {
   }
 };
 
-export function hermesGitArgs(
+function hermesGitArgs(
   args: ReadonlyArray<string>,
   lazyFetchFlag: boolean,
 ): Array<string> {
@@ -118,10 +127,14 @@ export function hermesGitArgs(
   ];
 }
 
-export function supportsNoLazyFetch(run: HermesGitRun, cwd: string, env: NodeJS.ProcessEnv): boolean {
-  const result = run({
+async function supportsNoLazyFetch(
+  run: HermesGitRun,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  const result = await invoke(run, {
     cwd,
-    args: ["--no-pager", "--no-lazy-fetch", "--version"],
+    args: hermesGitArgs(["--version"], true),
     env,
   });
   if (result.exitCode === 0) return true;
@@ -132,19 +145,19 @@ export function supportsNoLazyFetch(run: HermesGitRun, cwd: string, env: NodeJS.
 /**
  * Inspect the repository without reading the index. Any inconclusive answer refuses the observation.
  */
-export function preinspectHermesGit(
+export async function preinspectHermesGit(
   worktreePath: string,
   run: HermesGitRun,
   inherited: NodeJS.ProcessEnv = process.env,
-): { readonly gitDir: string; readonly env: NodeJS.ProcessEnv; readonly lazyFetchFlag: boolean } {
+): Promise<{ readonly gitDir: string; readonly env: NodeJS.ProcessEnv; readonly lazyFetchFlag: boolean }> {
   const env = sanitizeHermesGitEnv(inherited);
   const gitDir = gitDirOf(worktreePath);
   refuseIfSplitIndex(gitDir);
   refuseLfsAttributes(worktreePath);
-  const lazyFetchFlag = supportsNoLazyFetch(run, worktreePath, env);
+  const lazyFetchFlag = await supportsNoLazyFetch(run, worktreePath, env);
   if (!lazyFetchFlag) throw new HermesGitRefusedError("incompatible_git");
 
-  const listed = run({
+  const listed = await invoke(run, {
     cwd: worktreePath,
     args: hermesGitArgs(["config", "--includes", "--list", "--null"], lazyFetchFlag),
     env,
@@ -154,7 +167,7 @@ export function preinspectHermesGit(
   }
   refuseUnsafeConfig(parseNullConfig(listed.stdout));
 
-  const split = run({
+  const split = await invoke(run, {
     cwd: worktreePath,
     args: hermesGitArgs(["config", "--includes", "--null", "--get-regexp", "^core\\.splitindex$"], lazyFetchFlag),
     env,
@@ -164,7 +177,7 @@ export function preinspectHermesGit(
   }
   if (split.exitCode === 0) refuseUnsafeConfig(parseNullConfig(split.stdout));
 
-  const filters = run({
+  const filters = await invoke(run, {
     cwd: worktreePath,
     args: hermesGitArgs(
       ["config", "--includes", "--null", "--get-regexp", "^(filter\\.|diff\\..*\\.textconv)"],
@@ -187,13 +200,13 @@ export interface HermesGitObservation {
 }
 
 /** Read HEAD and status without writing the index, locks, traces, or objects. */
-export function observeHermesGit(
+export async function observeHermesGit(
   worktreePath: string,
   run: HermesGitRun,
   inherited: NodeJS.ProcessEnv = process.env,
-): HermesGitObservation {
-  const { env, lazyFetchFlag } = preinspectHermesGit(worktreePath, run, inherited);
-  const head = run({
+): Promise<HermesGitObservation> {
+  const { env, lazyFetchFlag } = await preinspectHermesGit(worktreePath, run, inherited);
+  const head = await invoke(run, {
     cwd: worktreePath,
     args: hermesGitArgs(["rev-parse", "--verify", "HEAD"], lazyFetchFlag),
     env,
@@ -202,7 +215,7 @@ export function observeHermesGit(
   if (head.exitCode !== 0 && head.exitCode !== 128) {
     throw new HermesGitRefusedError("head_unreadable");
   }
-  const status = run({
+  const status = await invoke(run, {
     cwd: worktreePath,
     args: hermesGitArgs(
       ["status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--ignore-submodules=all"],
@@ -219,4 +232,24 @@ export function observeHermesGit(
     branch: branchLine === undefined ? null : branchLine.slice("# branch.head ".length),
     porcelain: status.stdout,
   };
+}
+
+/** Production Git calls go through VcsProcess, never through a raw child process. */
+export function hermesGitRunFromVcs(run: (input: {
+  readonly operation: string;
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+  readonly cwd: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly allowNonZeroExit: boolean;
+}) => Promise<HermesGitRunResult>): HermesGitRun {
+  return ({ cwd, args, env }) =>
+    run({
+      operation: "HermesGitObserver.observe",
+      command: "git",
+      args,
+      cwd,
+      env,
+      allowNonZeroExit: true,
+    });
 }

@@ -1,4 +1,5 @@
-import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
+export const RuntimeMode = ["approval-required", "auto-accept-edits", "auto", "full-access"] as const;
+export type RuntimeMode = (typeof RuntimeMode)[number];
 
 export const HERMES_RESTRICTED_CEILING: RuntimeMode = "auto-accept-edits";
 
@@ -8,6 +9,9 @@ const RANK: Record<RuntimeMode, number> = {
   auto: 2,
   "full-access": 3,
 };
+
+const isRuntimeModeAbove = (mode: RuntimeMode, ceiling: RuntimeMode | undefined): boolean =>
+  ceiling !== undefined && RANK[mode] > RANK[ceiling];
 
 const isRuntimeMode = (value: string | undefined): value is RuntimeMode =>
   value !== undefined && Object.hasOwn(RANK, value);

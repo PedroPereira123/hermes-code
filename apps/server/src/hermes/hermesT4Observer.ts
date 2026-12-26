@@ -1,0 +1,248 @@
+import type {
+  CiEvidence,
+  GitEvidence,
+  ProviderCapability,
+  RuntimePolicy,
+  T3Link,
+  TerminalEvidence,
+} from "@t3tools/hermes-core/types";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+
+import {
+  hermesCapabilityAllowed,
+  hermesRuntimeAllowed,
+  hermesRuntimeCeiling,
+  type RuntimeMode,
+} from "./hermesGovernance.ts";
+import {
+  observeHermesGit,
+  type HermesGitObservation,
+  type HermesGitRun,
+} from "./hermesGitObserver.ts";
+import { projectTerminalSummary } from "./hermesTerminalObserver.ts";
+
+export interface T4ThreadFacts {
+  readonly threadId: string;
+  readonly runtimeMode: string | undefined;
+  readonly branch: string | null;
+  readonly worktreePath: string | null;
+  readonly provider: string | undefined;
+  readonly available: boolean;
+}
+
+export interface T4Capture {
+  readonly git: ReadonlyArray<Omit<GitEvidence, "id" | "p" | "by" | "account">>;
+  readonly ci: ReadonlyArray<Omit<CiEvidence, "id" | "p" | "by" | "account">>;
+  readonly terminals: ReadonlyArray<Omit<TerminalEvidence, "id" | "p" | "by" | "account">>;
+  readonly policies: ReadonlyArray<Omit<RuntimePolicy, "id" | "p" | "by" | "account">>;
+  readonly capabilities: ReadonlyArray<Omit<ProviderCapability, "id" | "p" | "by" | "account">>;
+  readonly graph: ReadonlyArray<T4GraphNode>;
+}
+
+export interface T4GraphNode {
+  readonly environment: string;
+  readonly id: string;
+  readonly provenance: string;
+  readonly kind: "run" | "child_run" | "worktree" | "branch" | "sha" | "terminal";
+  readonly state: "active" | "orphan" | "unavailable";
+  readonly parentId?: string | undefined;
+}
+
+export interface ObserveT4 {
+  readonly capture: (links: ReadonlyArray<T3Link>) => Effect.Effect<T4Capture>;
+  readonly thread: (threadId: string) => Effect.Effect<T4ThreadFacts | null>;
+  readonly managedCeiling: RuntimeMode | undefined;
+}
+
+export const EMPTY_T4_CAPTURE: T4Capture = {
+  git: [],
+  ci: [],
+  terminals: [],
+  policies: [],
+  capabilities: [],
+  graph: [],
+};
+
+interface T4Reader {
+  readonly now: () => string;
+  readonly gitRun: HermesGitRun;
+  readonly terminals: Effect.Effect<
+    ReadonlyArray<{
+      readonly terminalId: string;
+      readonly cwd: string;
+      readonly worktreePath: string | null;
+      readonly status: string;
+      readonly exitCode: number | null;
+      readonly hasRunningSubprocess: boolean;
+    }>
+  >;
+  readonly thread: (threadId: string) => Effect.Effect<T4ThreadFacts | null>;
+  readonly managedCeiling: RuntimeMode | undefined;
+  readonly ciArtifacts?: ReadonlyArray<{
+    readonly node: string;
+    readonly runId: string;
+    readonly bytes: Uint8Array;
+    readonly sourceRef: string;
+  }>;
+  readonly sha256: (bytes: Uint8Array) => string;
+}
+
+const nodeOf = (links: ReadonlyArray<T3Link>, worktreePath: string | null): string | undefined =>
+  links.find((link) => link.worktreePath === worktreePath)?.node ?? links[0]?.node;
+
+/** Builds the observational graph. An unavailable source never concludes the activity. */
+export function correlateT4Graph(
+  links: ReadonlyArray<T3Link>,
+  git: T4Capture["git"],
+  terminals: T4Capture["terminals"],
+): Array<T4GraphNode> {
+  const graph: Array<T4GraphNode> = [];
+  for (const link of links) {
+    graph.push({
+      environment: link.environment,
+      id: link.externalId,
+      provenance: link.provenance,
+      kind:
+        link.targetKind === "run" || link.targetKind === "child_run" || link.targetKind === "worktree"
+          ? link.targetKind
+          : "run",
+      state: link.state,
+      parentId: link.parentRunId ?? link.parentThreadId,
+    });
+  }
+  for (const item of git) {
+    graph.push({
+      environment: item.environment,
+      id: item.worktreePath,
+      provenance: item.sourceRef,
+      kind: "worktree",
+      state: item.readable ? "active" : "unavailable",
+    });
+    if (item.headSha !== undefined) {
+      graph.push({
+        environment: item.environment,
+        id: item.headSha,
+        provenance: item.sourceRef,
+        kind: "sha",
+        state: item.readable ? "active" : "unavailable",
+        parentId: item.worktreePath,
+      });
+    }
+  }
+  for (const item of terminals) {
+    graph.push({
+      environment: "local",
+      id: item.terminalId,
+      provenance: "TerminalSummary",
+      kind: "terminal",
+      state: item.readable ? "active" : "unavailable",
+      parentId: item.worktreePath,
+    });
+  }
+  return graph;
+}
+
+export function makeObserveT4(reader: T4Reader): ObserveT4 {
+  return {
+    managedCeiling: reader.managedCeiling,
+    thread: reader.thread,
+    capture: (links) =>
+      Effect.gen(function* () {
+        const now = reader.now();
+        const git: Array<T4Capture["git"][number]> = [];
+        const worktrees = [
+          ...new Set(links.flatMap((link) => (link.worktreePath === undefined ? [] : [link.worktreePath]))),
+        ];
+        for (const worktreePath of worktrees) {
+          const link = links.find((item) => item.worktreePath === worktreePath);
+          if (link === undefined) continue;
+          let observed: HermesGitObservation | undefined;
+          const attempt = yield* Effect.tryPromise({
+            try: () => observeHermesGit(worktreePath, reader.gitRun),
+            catch: (cause) => cause,
+          }).pipe(Effect.option);
+          if (Option.isSome(attempt)) observed = attempt.value;
+          git.push({
+            node: link.node,
+            environment: link.environment,
+            worktreePath,
+            ...(observed?.headSha ? { headSha: observed.headSha } : {}),
+            sourceRef: observed === undefined ? "git-observation-refused" : "git-read-only",
+            observedAt: now,
+            readable: observed !== undefined,
+            verification: observed === undefined ? "declared" : "verified",
+          });
+        }
+        const listed = yield* reader.terminals;
+        const terminals = listed.map((summary) => {
+          const projected = projectTerminalSummary(summary);
+          return {
+            node: nodeOf(links, projected.worktreePath) ?? links[0]?.node ?? "unlinked",
+            terminalId: projected.terminalId,
+            cwd: projected.cwd,
+            worktreePath: projected.worktreePath ?? "",
+            status: projected.status,
+            exitCode: projected.exitCode,
+            hasRunningSubprocess: projected.hasRunningSubprocess,
+            observedAt: now,
+            readable: true,
+            verification: links.length === 0 ? ("declared" as const) : ("verified" as const),
+          };
+        });
+        const policies: Array<T4Capture["policies"][number]> = [];
+        const capabilities: Array<T4Capture["capabilities"][number]> = [];
+        const ceiling = hermesRuntimeCeiling(reader.managedCeiling);
+        for (const link of links.filter((item) => item.targetKind === "thread")) {
+          const facts = yield* reader.thread(link.externalId);
+          const mode = facts?.runtimeMode;
+          policies.push({
+            threadId: link.externalId,
+            observedMode: mode ?? "unavailable",
+            ceiling,
+            alertFullAccess: mode === "full-access",
+            at: now,
+          });
+          const provider = facts?.provider ?? "unknown";
+          capabilities.push({
+            provider,
+            capability: "thread_dispatch",
+            status: facts === null || !facts.available ? "absent" : "unknown",
+            observedAt: now,
+          });
+        }
+        const ci = (reader.ciArtifacts ?? []).map((artifact) => ({
+          node: artifact.node,
+          runId: artifact.runId,
+          artifactSha256: reader.sha256(artifact.bytes),
+          sourceRef: artifact.sourceRef,
+          observedAt: now,
+          readable: true,
+          verification: "verified" as const,
+        }));
+        return {
+          git,
+          ci,
+          terminals,
+          policies,
+          capabilities,
+          graph: correlateT4Graph(links, git, terminals),
+        };
+      }),
+  };
+}
+
+export function sensitiveOperationAllowed(
+  capabilities: ReadonlyArray<{ readonly capability: string; readonly status: string }>,
+  required: string,
+): boolean {
+  const match = capabilities.find((item) => item.capability === required);
+  return hermesCapabilityAllowed(match?.status);
+}
+
+export function decisionRuntimeAllowed(
+  mode: string | undefined,
+  managed: RuntimeMode | undefined,
+): boolean {
+  return hermesRuntimeAllowed(mode, managed);
+}

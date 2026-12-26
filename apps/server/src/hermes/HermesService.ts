@@ -75,6 +75,11 @@ import type {
   Milestone,
   Project,
   T3Link,
+  GitEvidence,
+  CiEvidence,
+  TerminalEvidence,
+  RuntimePolicy,
+  ProviderCapability,
 } from "@t3tools/hermes-core/types";
 import { validate } from "@t3tools/hermes-core/validate";
 import * as Cause from "effect/Cause";
@@ -104,6 +109,13 @@ import {
   type ReconcileLinks,
 } from "./HermesSqlite.ts";
 import { NOTHING_SEEN, type BriefingReceipt, type ObserveT3 } from "./hermesT3Observer.ts";
+import {
+  EMPTY_T4_CAPTURE,
+  decisionRuntimeAllowed,
+  sensitiveOperationAllowed,
+  type ObserveT4,
+  type T4Capture,
+} from "./hermesT4Observer.ts";
 import { HermesThreadDispatchError, type DispatchToThread } from "./hermesThreadDispatch.ts";
 import type { HermesCollection } from "./permissionTable.ts";
 
@@ -129,6 +141,7 @@ export class HermesService extends Context.Service<
       input: Rpc.Payload<HermesRpc<Method>>,
       /** A send without it can only export, and a reconciliation without it sees nothing. */
       port?: T3Port<Method>,
+      observeT4?: ObserveT4,
     ) => Effect.Effect<Rpc.Success<HermesRpc<Method>>, Rpc.Error<HermesRpc<Method>>>;
   }
 >()("t3/hermes/HermesService") {}
@@ -1573,6 +1586,25 @@ export function makeLiveHermesService(
           currentLineageId: created.lineageId,
         });
       }
+      const capability = {
+        id: ids.nextId("cap"),
+        p: projectId,
+        provider: "local",
+        capability: "thread_dispatch",
+        status: "homologated" as const,
+        observedAt: now,
+        by: authorization.authorship,
+        account: session.subject,
+      };
+      expectWritten(
+        "providerCapabilities",
+        capability.id,
+        tx.providerCapabilities.put({
+          projectId,
+          record: capability,
+          expectedRevision: null,
+        }),
+      );
       log(context, `Projeto criado · ${record.name}`, { date: now });
       appendEvents(context);
       const { revision, lineageId } = created;
@@ -2016,6 +2048,17 @@ export function makeLiveHermesService(
     if (dispatchToThread === undefined) {
       return yield* new HermesUnavailableError({ operation, reason: "thread_dispatch_missing" });
     }
+    const allowed = yield* attempt("contextSend", isWriteFailure, () =>
+      repository.read({ projectId: input.projectId }, (tx) =>
+        sensitiveOperationAllowed(
+          tx.providerCapabilities.list({ projectId: input.projectId }).map(({ record }) => record),
+          "thread_dispatch",
+        ),
+      ),
+    );
+    if (!allowed) {
+      return yield* new HermesUnavailableError({ operation, reason: "capability_not_homologated" });
+    }
     // A client that leaves halfway must not hide a message that was already sent.
     return yield* Effect.uninterruptible(
       sendToThread(session, input, target.threadId, dispatchToThread),
@@ -2136,6 +2179,103 @@ export function makeLiveHermesService(
     }
   };
 
+  const stampObserved = <T extends { by: string; account: string }>(
+    record: T,
+    context: WriteContext,
+  ): T => ({
+    ...record,
+    by: context.authorization.authorship,
+    account: context.session.subject,
+  });
+
+  const mergeObserved = <T extends { id: string }>(
+    current: Array<T> | undefined,
+    incoming: ReadonlyArray<Omit<T, "id" | "p" | "by" | "account">>,
+    match: (left: T, right: Omit<T, "id" | "p" | "by" | "account">) => boolean,
+    prefix: string,
+    context: WriteContext,
+  ): Array<T> => {
+    const next = [...(current ?? [])];
+    for (const item of incoming) {
+      const index = next.findIndex((known) => match(known, item));
+      const record = stampObserved(
+        {
+          ...(index >= 0 ? next[index] : {}),
+          ...item,
+          id: index >= 0 ? next[index]!.id : ids.nextId(prefix),
+          p: context.projectId,
+          by: "",
+          account: "",
+        } as T,
+        context,
+      );
+      if (index >= 0) next[index] = record;
+      else next.push(record);
+    }
+    return next;
+  };
+
+  const applyT4Capture = (context: WriteContext, capture: T4Capture): boolean => {
+    const before = canonicalizeJson({
+      git: context.state.gitEvidence ?? [],
+      ci: context.state.ciEvidence ?? [],
+      terminals: context.state.terminalEvidence ?? [],
+      policies: context.state.runtimePolicies ?? [],
+      capabilities: context.state.providerCapabilities ?? [],
+    });
+    context.state.gitEvidence = mergeObserved<GitEvidence>(
+      context.state.gitEvidence,
+      capture.git,
+      (left, right) => left.worktreePath === right.worktreePath && left.node === right.node,
+      "gev",
+      context,
+    );
+    context.state.ciEvidence = mergeObserved<CiEvidence>(
+      context.state.ciEvidence,
+      capture.ci,
+      (left, right) => left.runId === right.runId && left.node === right.node,
+      "cev",
+      context,
+    );
+    context.state.terminalEvidence = mergeObserved<TerminalEvidence>(
+      context.state.terminalEvidence,
+      capture.terminals,
+      (left, right) => left.terminalId === right.terminalId,
+      "tev",
+      context,
+    );
+    context.state.runtimePolicies = mergeObserved<RuntimePolicy>(
+      context.state.runtimePolicies,
+      capture.policies,
+      (left, right) => left.threadId === right.threadId,
+      "rtp",
+      context,
+    );
+    const kept = (context.state.providerCapabilities ?? []).filter(
+      (item) => item.provider === "local" && item.capability === "thread_dispatch",
+    );
+    context.state.providerCapabilities = [
+      ...kept,
+      ...mergeObserved<ProviderCapability>(
+        (context.state.providerCapabilities ?? []).filter(
+          (item) => !(item.provider === "local" && item.capability === "thread_dispatch"),
+        ),
+        capture.capabilities,
+        (left, right) => left.provider === right.provider && left.capability === right.capability,
+        "cap",
+        context,
+      ),
+    ];
+    const after = canonicalizeJson({
+      git: context.state.gitEvidence ?? [],
+      ci: context.state.ciEvidence ?? [],
+      terminals: context.state.terminalEvidence ?? [],
+      policies: context.state.runtimePolicies ?? [],
+      capabilities: context.state.providerCapabilities ?? [],
+    });
+    return before !== after;
+  };
+
   /**
    * Writes only links, events, settled reservations, and which handoff each checkpoint governs.
    * Nothing moves when nothing changed.
@@ -2145,6 +2285,7 @@ export function makeLiveHermesService(
     input: ReconcileInput,
     observations: T3Observations,
     asked: ReadonlyArray<AskedDispatch>,
+    capture: T4Capture,
   ): unknown => {
     const { projectId, now } = call;
     return repository.withTransaction({ projectId }, (tx) => {
@@ -2166,9 +2307,10 @@ export function makeLiveHermesService(
       context.state.t3Links = [...found.links];
       context.state.handoffCheckpoints = [...found.checkpoints];
       recordFindings(context, found);
+      const captured = applyT4Capture(context, capture);
       const dispatches = settleDispatches(context, asked);
       const settled = dispatches.some(({ outcome }) => outcome !== "unavailable");
-      const hasChanges = found.hasChanges || settled;
+      const hasChanges = found.hasChanges || settled || captured;
       if (hasChanges) {
         const clean: WriteContext = { ...context, state: withoutSecrets(context.state) };
         checkState(clean);
@@ -2202,7 +2344,7 @@ export function makeLiveHermesService(
 
   const linksReconcile: HermesService["Service"]["linksReconcile"] = Effect.fn(
     "HermesService.linksReconcile",
-  )(function* (session, input, observeT3) {
+  )(function* (session, input, observeT3, observeT4) {
     yield* authorizeCall("linksReconcile", session, input);
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => {
@@ -2217,6 +2359,8 @@ export function makeLiveHermesService(
           const { call, links, dispatches } = begun;
           const observations =
             observeT3 === undefined ? NOTHING_SEEN : yield* observeT3.observe(links);
+          const capture =
+            observeT4 === undefined ? EMPTY_T4_CAPTURE : yield* observeT4.capture(links);
           const asked = yield* Effect.forEach(dispatches, ({ pending, generation }) =>
             (
               observeT3?.briefingReceipt(pending.dispatchKey) ??
@@ -2224,7 +2368,7 @@ export function makeLiveHermesService(
             ).pipe(Effect.map((outcome): AskedDispatch => ({ pending, generation, outcome }))),
           );
           return yield* attempt("linksReconcile", isWriteFailure, () =>
-            output("linksReconcile", finishReconciliation(call, input, observations, asked)),
+            output("linksReconcile", finishReconciliation(call, input, observations, asked, capture)),
           );
         }),
       () =>
@@ -2360,7 +2504,33 @@ export function makeLiveHermesService(
     milestonesUpdate: existing("milestonesUpdate"),
     milestonesDelete: existing("milestonesDelete"),
     approvalsCreate: existing("approvalsCreate"),
-    approvalsDecide: existing("approvalsDecide"),
+    approvalsDecide: (session, input, _port, observeT4) =>
+      authorizeCall("approvalsDecide", session, input).pipe(
+        Effect.andThen(
+          Effect.gen(function* () {
+            if (observeT4 !== undefined) {
+              const links = repository.read({ projectId: input.projectId }, (tx) =>
+                tx.t3Links.list({ projectId: input.projectId }).map(({ record }) => record),
+              );
+              const capture = yield* observeT4.capture(links);
+              for (const policy of capture.policies) {
+                if (!decisionRuntimeAllowed(policy.observedMode, observeT4.managedCeiling)) {
+                  return yield* new HermesUnavailableError({
+                    operation: HERMES_WS_METHODS.approvalsDecide,
+                    reason: "runtime_mode_refused",
+                  });
+                }
+              }
+            }
+            return yield* attempt("approvalsDecide", isWriteFailure, () =>
+              output(
+                "approvalsDecide",
+                writeExisting("approvalsDecide", session, input as Input<"approvalsDecide"> & ExistingInput),
+              ),
+            );
+          }),
+        ),
+      ),
     decisionsCreate: existing("decisionsCreate"),
     decisionsUpdate: existing("decisionsUpdate"),
     evidenceCreate: existing("evidenceCreate"),

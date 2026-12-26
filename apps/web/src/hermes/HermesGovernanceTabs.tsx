@@ -376,8 +376,69 @@ export function HermesEvidenceTab({ workspace }: TabProps) {
   const gt = useGT();
   const m = useMessages();
   const { roadmap, busy } = workspace;
+  const git = useProjectRead(workspace.rpc, roadmap.projectId, readGitEvidence);
+  const terminals = useProjectRead(workspace.rpc, roadmap.projectId, readTerminalEvidence);
+  const policies = useProjectRead(workspace.rpc, roadmap.projectId, readRuntimePolicies);
   return (
     <div className="flex min-w-0 flex-col gap-4">
+      <HermesSection heading={<T>Git observation</T>}>
+        {git.loaded.status !== "ready" ? (
+          <ReadPending loaded={git.loaded} onRetry={git.retry} />
+        ) : git.loaded.value.evidence.length === 0 ? (
+          <Muted>
+            <T>No Git observation.</T>
+          </Muted>
+        ) : (
+          <ul aria-label={gt`Git observation`} className="flex flex-col gap-3">
+            {git.loaded.value.evidence.map(({ record }) => (
+              <li key={record.id} className="rounded-lg border border-border p-3">
+                <HermesFact label={<T>Worktree</T>}>{record.worktreePath}</HermesFact>
+                <HermesFact label={<T>HEAD</T>}>{record.headSha ?? ""}</HermesFact>
+                <HermesFact label={<T>Origin</T>}>{record.sourceRef}</HermesFact>
+                <HermesFact label={<T>Readable</T>}>{record.readable ? "yes" : "no"}</HermesFact>
+              </li>
+            ))}
+          </ul>
+        )}
+      </HermesSection>
+      <HermesSection heading={<T>Terminal observation</T>}>
+        {terminals.loaded.status !== "ready" ? (
+          <ReadPending loaded={terminals.loaded} onRetry={terminals.retry} />
+        ) : terminals.loaded.value.evidence.length === 0 ? (
+          <Muted>
+            <T>No terminal observation.</T>
+          </Muted>
+        ) : (
+          <ul aria-label={gt`Terminal observation`} className="flex flex-col gap-3">
+            {terminals.loaded.value.evidence.map(({ record }) => (
+              <li key={record.id} className="rounded-lg border border-border p-3">
+                <HermesFact label={<T>Terminal</T>}>{record.terminalId}</HermesFact>
+                <HermesFact label={<T>Status</T>}>{record.status}</HermesFact>
+                <HermesFact label={<T>Worktree</T>}>{record.worktreePath}</HermesFact>
+              </li>
+            ))}
+          </ul>
+        )}
+      </HermesSection>
+      <HermesSection heading={<T>Runtime ceiling</T>}>
+        {policies.loaded.status !== "ready" ? (
+          <ReadPending loaded={policies.loaded} onRetry={policies.retry} />
+        ) : policies.loaded.value.policies.length === 0 ? (
+          <Muted>
+            <T>No runtime observation.</T>
+          </Muted>
+        ) : (
+          <ul aria-label={gt`Runtime ceiling`} className="flex flex-col gap-3">
+            {policies.loaded.value.policies.map(({ record }) => (
+              <li key={record.id} className="rounded-lg border border-border p-3">
+                <HermesFact label={<T>Thread</T>}>{record.threadId}</HermesFact>
+                <HermesFact label={<T>Mode</T>}>{record.observedMode}</HermesFact>
+                <HermesFact label={<T>Ceiling</T>}>{record.ceiling}</HermesFact>
+              </li>
+            ))}
+          </ul>
+        )}
+      </HermesSection>
       <HermesSection heading={<T>Evidence</T>}>
         {roadmap.evidence.length === 0 ? (
           <Muted>
@@ -968,6 +1029,12 @@ const readEvents: ProjectRead<HermesOutput<"eventsList">> = (rpc, projectId) =>
   rpc.eventsList({ projectId, limit: EVENTS_PER_PAGE });
 const readSnapshots: ProjectRead<HermesOutput<"snapshotsList">> = (rpc, projectId) =>
   rpc.snapshotsList({ projectId });
+const readGitEvidence: ProjectRead<HermesOutput<"gitEvidenceList">> = (rpc, projectId) =>
+  rpc.gitEvidenceList({ projectId });
+const readTerminalEvidence: ProjectRead<HermesOutput<"terminalEvidenceList">> = (rpc, projectId) =>
+  rpc.terminalEvidenceList({ projectId });
+const readRuntimePolicies: ProjectRead<HermesOutput<"runtimePolicyGet">> = (rpc, projectId) =>
+  rpc.runtimePolicyGet({ projectId });
 
 function EventHistory({ workspace }: TabProps) {
   const gt = useGT();

@@ -16,6 +16,16 @@
       "cwd": "apps/server",
       "copy": ["apps/server/src/hermes", "packages/contracts"],
       "tests": ["src/hermes/hermesRpcAuth.test.ts"]
+    },
+    "hermes-governance": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes"],
+      "tests": ["src/hermes/hermesGovernance.test.ts", "src/hermes/hermesT4Governance.test.ts"]
+    },
+    "hermes-git-observer": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes", "apps/server/src/vcs"],
+      "tests": ["src/hermes/hermesGitObserver.test.ts"]
     }
   },
   "mutations": [
@@ -74,6 +84,27 @@
       "suite": "hermes-persistence",
       "find": "  { version: 5, name: \"t4_evidence_and_governance\", sql: V5 },",
       "replace": "  { version: 5, name: \"t4_evidence\", sql: V5 },"
+    },
+    {
+      "id": "t4-a4-allow-full-access-ceiling",
+      "target": "apps/server/src/hermes/hermesGovernance.ts",
+      "suite": "hermes-governance",
+      "find": "export const HERMES_RESTRICTED_CEILING: RuntimeMode = \"auto-accept-edits\";",
+      "replace": "export const HERMES_RESTRICTED_CEILING: RuntimeMode = \"full-access\";"
+    },
+    {
+      "id": "t4-a4-allow-unknown-capability",
+      "target": "apps/server/src/hermes/hermesGovernance.ts",
+      "suite": "hermes-governance",
+      "find": "  return status === \"homologated\";",
+      "replace": "  return status !== \"absent\";"
+    },
+    {
+      "id": "t4-a2-drop-no-optional-locks",
+      "target": "apps/server/src/hermes/hermesGitObserver.ts",
+      "suite": "hermes-git-observer",
+      "find": "const READ_PREFIX = [\"--no-pager\", \"--no-optional-locks\"] as const;",
+      "replace": "const READ_PREFIX = [\"--no-pager\"] as const;"
     }
   ]
 }

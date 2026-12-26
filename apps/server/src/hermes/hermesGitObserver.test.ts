@@ -82,52 +82,65 @@ describe("sanitizeHermesGitEnv", () => {
 });
 
 describe("BY-02 read-only Git observation", () => {
-  it("reads HEAD without changing a stat-stale index", () => {
+  it("asks Git with no optional locks on every observation command", async () => {
+    const root = makeRepo();
+    const seen: Array<ReadonlyArray<string>> = [];
+    const tracking: HermesGitRun = (input) => {
+      seen.push(input.args);
+      return run(input);
+    };
+    await observeHermesGit(root, tracking);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((args) => args.includes("--no-optional-locks"))).toBe(true);
+    expect(seen.every((args) => args.includes("--no-pager"))).toBe(true);
+  });
+
+  it("reads HEAD without changing a stat-stale index", async () => {
     const root = makeRepo();
     const index = NodePath.join(root, ".git", "index");
     const beforeStat = NodeFS.statSync(index);
     NodeFS.writeFileSync(NodePath.join(root, "README"), "mudou\n");
     const before = fingerprintGit(NodePath.join(root, ".git"));
-    const observed = observeHermesGit(root, run);
+    const observed = await observeHermesGit(root, run);
     expect(observed.headSha).toMatch(/^[0-9a-f]{40,64}$/);
     expect(fingerprintGit(NodePath.join(root, ".git"))).toEqual(before);
     expect(NodeFS.statSync(index).mtimeMs).toBe(beforeStat.mtimeMs);
     expect(NodeFS.existsSync(NodePath.join(root, ".git", "index.lock"))).toBe(false);
   });
 
-  it("refuses a split index before reading it and leaves sharedindex intact", () => {
+  it("refuses a split index before reading it and leaves sharedindex intact", async () => {
     const root = makeRepo();
     git(root, ["update-index", "--split-index"]);
     const gitDir = NodePath.join(root, ".git");
     const shared = NodeFS.readdirSync(gitDir).find((name) => name.startsWith("sharedindex."));
     expect(shared).toBeDefined();
     const before = fingerprintGit(gitDir);
-    expect(() => observeHermesGit(root, run)).toThrow(HermesGitRefusedError);
+    await expect(observeHermesGit(root, run)).rejects.toThrow(HermesGitRefusedError);
     expect(fingerprintGit(gitDir)).toEqual(before);
   });
 
-  it("refuses external clean/process filters and LFS without running them", () => {
+  it("refuses external clean/process filters and LFS without running them", async () => {
     const root = makeRepo();
     const marker = NodePath.join(root, "filter-ran");
     git(root, ["config", "filter.evil.clean", `echo ran > "${marker}"`]);
     NodeFS.writeFileSync(NodePath.join(root, ".gitattributes"), "* filter=evil\n");
     const before = fingerprintGit(NodePath.join(root, ".git"));
-    expect(() => observeHermesGit(root, run)).toThrow(HermesGitRefusedError);
+    await expect(observeHermesGit(root, run)).rejects.toThrow(HermesGitRefusedError);
     expect(NodeFS.existsSync(marker)).toBe(false);
     expect(fingerprintGit(NodePath.join(root, ".git"))).toEqual(before);
   });
 
-  it("does not fetch when a partial clone is missing an object", () => {
+  it("does not fetch when a partial clone is missing an object", async () => {
     const root = makeRepo();
     git(root, ["config", "remote.origin.url", "https://example.invalid/hermes.git"]);
     git(root, ["config", "remote.origin.promisor", "true"]);
     git(root, ["config", "remote.origin.partialclonefilter", "blob:none"]);
     const before = fingerprintGit(NodePath.join(root, ".git"));
-    observeHermesGit(root, run);
+    await observeHermesGit(root, run);
     expect(fingerprintGit(NodePath.join(root, ".git"))).toEqual(before);
   });
 
-  it("neutralizes GIT_CONFIG and refuses an inconclusive preinspection", () => {
+  it("neutralizes GIT_CONFIG and refuses an inconclusive preinspection", async () => {
     const root = makeRepo();
     git(root, ["config", "filter.evil.clean", "cat"]);
     const inherited = {
@@ -135,16 +148,16 @@ describe("BY-02 read-only Git observation", () => {
       GIT_CONFIG: process.platform === "win32" ? "NUL" : "/dev/null",
       git_config: process.platform === "win32" ? "NUL" : "/dev/null",
     };
-    expect(() => observeHermesGit(root, run, inherited)).toThrow(HermesGitRefusedError);
+    await expect(observeHermesGit(root, run, inherited)).rejects.toThrow(HermesGitRefusedError);
 
     const failing: HermesGitRun = (input) =>
       input.args.includes("--list")
         ? { exitCode: 6, stdout: "", stderr: "truncated" }
         : run(input);
-    expect(() => preinspectHermesGit(root, failing)).toThrow(HermesGitRefusedError);
+    await expect(preinspectHermesGit(root, failing)).rejects.toThrow(HermesGitRefusedError);
   });
 
-  it("does not consult a gitlink submodule, even without .gitmodules", () => {
+  it("does not consult a gitlink submodule, even without .gitmodules", async () => {
     const root = makeRepo();
     const sub = makeRepo();
     git(sub, ["update-index", "--split-index"]);
@@ -156,19 +169,21 @@ describe("BY-02 read-only Git observation", () => {
     }
     const beforeRoot = fingerprintGit(NodePath.join(root, ".git"));
     const beforeSub = fingerprintGit(NodePath.join(sub, ".git"));
-    observeHermesGit(root, run);
+    await observeHermesGit(root, run);
     expect(fingerprintGit(NodePath.join(root, ".git"))).toEqual(beforeRoot);
     expect(fingerprintGit(NodePath.join(sub, ".git"))).toEqual(beforeSub);
   });
 
-  it("emits no Trace2 events even when inherited tracing and global targets exist", () => {
+  it("emits no Trace2 events even when inherited tracing and global targets exist", async () => {
     const root = makeRepo();
     const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hermes-home-"));
     const trace = NodePath.join(root, ".git", "trace2-event");
-    NodeFS.writeFileSync(
-      NodePath.join(home, ".gitconfig"),
-      `[trace2]\n\teventTarget = ${trace.replaceAll("\\", "/")}\n`,
-    );
+    const gitconfig = [
+      "[trace2]",
+      `eventTarget = ${trace.split(NodePath.sep).join("/")}`,
+      "",
+    ].join("\n");
+    NodeFS.writeFileSync(NodePath.join(home, ".gitconfig"), gitconfig);
     const inherited = {
       ...process.env,
       HOME: home,
@@ -177,7 +192,7 @@ describe("BY-02 read-only Git observation", () => {
       GIT_TRACE2_EVENT: trace,
       git_trace2_event: trace,
     };
-    observeHermesGit(root, run, inherited);
+    await observeHermesGit(root, run, inherited);
     expect(NodeFS.existsSync(trace)).toBe(false);
     expect(NodeFS.existsSync(NodePath.join(root, ".git", "trace"))).toBe(false);
   });

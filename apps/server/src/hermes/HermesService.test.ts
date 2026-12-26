@@ -252,7 +252,9 @@ describe("every method", () => {
       expect(yield* read("ciEvidenceList")).toEqual({ evidence: [] });
       expect(yield* read("terminalEvidenceList")).toEqual({ evidence: [] });
       expect(yield* read("runtimePolicyGet")).toEqual({ policies: [] });
-      expect(yield* read("capabilitiesList")).toEqual({ capabilities: [] });
+      expect(yield* read("capabilitiesList")).toMatchObject({
+        capabilities: [{ record: { provider: "local", capability: "thread_dispatch", status: "homologated" } }],
+      });
       expect(yield* read("interruptedApprovalsList")).toEqual({ approvals: [] });
 
       const backup = yield* write("backupCreate");
