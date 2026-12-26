@@ -11,6 +11,7 @@ import {
   type NodePatch,
 } from "../src/ops.ts";
 import { progressOf } from "../src/progress.ts";
+import { undeclaredPaths } from "../src/schema.ts";
 import { applyImport, DEFAULT_MAPPING } from "../src/sync.ts";
 import type { Criterion, Dependency, HermesNode, HermesState } from "../src/types.ts";
 import { validate } from "../src/validate.ts";
@@ -249,7 +250,7 @@ describe("cross-project isolation and mixed patches", () => {
     NodeAssert.deepEqual(acceptance(s, "leaf"), KEPT);
   });
 
-  it("refuses decideApproval when the target node or decision belongs to another project", () => {
+  it("refuses decideApproval when the target node belongs to another project", () => {
     const s = testState(
       [
         testNode("leaf", "x", { ...EXECUTED, approval: "awaiting" }),
@@ -302,12 +303,20 @@ describe("cross-project isolation and mixed patches", () => {
     decideApproval(sameIdState, second.id, "Rejeitar", "Em Y", createTestDeps());
     NodeAssert.equal(sameIdState.nodes[0]?.approval, "awaiting");
     NodeAssert.equal(sameIdState.nodes[1]?.approval, "rejected");
+  });
 
-    const foreignDec = createDecision(
-      s,
-      { p: "y", node: "other-leaf", title: "Decisão Y" },
-      createTestDeps(),
+  it("refuses decideApproval when the linked decision belongs to another project", () => {
+    const s = testState(
+      [
+        testNode("leaf", "x", { ...EXECUTED, approval: "awaiting" }),
+        testNode("other-leaf", "y", { ...EXECUTED, p: "y", approval: "awaiting" }),
+      ],
+      {
+        projects: [PROJECT, { ...PROJECT, id: "y", name: "Y", code: "Y" }],
+      },
     );
+    const deps = createTestDeps();
+    const foreignDec = createDecision(s, { p: "y", node: "other-leaf", title: "Decisão Y" }, deps);
     const crossDec = createApproval(
       s,
       {
@@ -317,11 +326,11 @@ describe("cross-project isolation and mixed patches", () => {
         title: "Decisão cruzada",
         justification: "Teste",
       },
-      createTestDeps(),
+      deps,
     );
     crossDec.decision = foreignDec.id;
     NodeAssert.throws(
-      () => decideApproval(s, crossDec.id, "Aprovar", "Cruzado", createTestDeps()),
+      () => decideApproval(s, crossDec.id, "Aprovar", "Cruzado", deps),
       /Decisão fora deste projeto/,
     );
     NodeAssert.equal(foreignDec.status, "Proposta");
@@ -360,5 +369,43 @@ describe("cross-project isolation and mixed patches", () => {
     const result = applyImport(s, snap, createTestDeps(), mapping);
     const importedNode = s.nodes.find((n) => n.p === result.projectId && n.title === first.title);
     NodeAssert.equal(importedNode?.due ?? null, null);
+  });
+});
+
+describe("undeclaredPaths checks each key where it sits", () => {
+  it("refuses a literal key that only spells a nested path", () => {
+    const external = { connectionId: "c1" };
+    NodeAssert.deepEqual(undeclaredPaths("nodes", { "blocked.reason": "A" }), ["blocked.reason"]);
+    NodeAssert.deepEqual(undeclaredPaths("nodes", { "criteria[].text": "A" }), ["criteria[].text"]);
+    NodeAssert.deepEqual(
+      undeclaredPaths("nodes", { external, "blocked.reason": "A", "criteria[].text": "B" }),
+      ["blocked.reason", "criteria[].text"],
+    );
+    NodeAssert.deepEqual(undeclaredPaths("snapshots", { nodes: [{ "blocked.reason": "A" }] }), [
+      "nodes[].blocked.reason",
+    ]);
+  });
+
+  it("accepts the same fields where the schema declares them", () => {
+    const record = {
+      blocked: { reason: "A" },
+      criteria: [{ id: "c1", text: "B", met: false }],
+      external: { connectionId: "c1", previousIdentities: [{ any: { key: 1 } }] },
+      fields: { "Free key": { nested: true } },
+      agent: null,
+      reviewStale: null,
+    };
+    NodeAssert.deepEqual(undeclaredPaths("nodes", record), []);
+    NodeAssert.deepEqual(undeclaredPaths("projects", { team: [1, null] }), []);
+  });
+
+  it("names what is undeclared once, at any depth", () => {
+    const criteria = [{ evil: 1 }, { evil: 2 }];
+    NodeAssert.deepEqual(undeclaredPaths("nodes", { criteria }), ["criteria[].evil"]);
+    NodeAssert.deepEqual(undeclaredPaths("nodes", { title: [{ a: 1 }] }), ["title[]"]);
+    NodeAssert.deepEqual(undeclaredPaths("nodes", { execution: { a: 1 } }), ["execution.a"]);
+    NodeAssert.deepEqual(undeclaredPaths("projects", { team: [{ a: 1 }] }), ["team[]"]);
+    NodeAssert.deepEqual(undeclaredPaths("nodes", { toString: "A" }), ["toString"]);
+    NodeAssert.deepEqual(undeclaredPaths("secrets", { a: 1, b: { c: 2 } }), ["a", "b"]);
   });
 });

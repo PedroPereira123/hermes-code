@@ -3,13 +3,16 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 const RUNNER = NodePath.join(import.meta.dirname, "mutation-runner.mjs");
 const TARGET = "pkg/src/target.txt";
+const isWindows = NodePath.sep === "\\";
 
 /** Stands in for Vitest: the word in the target file decides how the suite ends. */
 const FAKE_VITEST = `
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 const mode = NodeFS.readFileSync("src/target.txt", "utf8").trim();
 const file = process.argv.find((arg) => arg.startsWith("--outputFile.json=")).split("=")[1];
@@ -20,6 +23,13 @@ const report = (status, tests, message = "") =>
   }));
 const passed = { status: "passed", fullName: "passes", failureMessages: [] };
 const failed = (message) => ({ status: "failed", fullName: "notices", failureMessages: [message] });
+const noticed = failed("AssertionError: expected 1 to be 2");
+const typeError = failed("TypeError: x is not a function\\n    at pkg/src/target.ts:1:1");
+const slow = failed("Error: Test timed out in 5000ms.");
+const withReport = (extra) => {
+  const results = JSON.parse(NodeFS.readFileSync(file, "utf8"));
+  NodeFS.writeFileSync(file, JSON.stringify({ ...results, ...extra }));
+};
 const modes = {
   green: () => report("passed", [passed]),
   red: () => (report("failed", [passed, failed("AssertionError: expected 1 to be 2")]), 1),
@@ -33,6 +43,43 @@ const modes = {
   silent: () => 0,
   garbled: () => void NodeFS.writeFileSync(file, "{"),
   empty: () => report("passed", []),
+  typeError: () => (report("failed", [passed, typeError]), 1),
+  typeErrorBesideAssertion: () => (report("failed", [noticed, typeError]), 1),
+  typeErrorAfterAssertion: () => {
+    const failureMessages = [...noticed.failureMessages, ...typeError.failureMessages];
+    report("failed", [{ ...noticed, failureMessages }]);
+    return 1;
+  },
+  thrownError: () => (report("failed", [failed("Error: the store is closed")]), 1),
+  nodeAssert: () => (report("failed", [failed("AssertionError [ERR_ASSERTION]: 1 == 2")]), 1),
+  importInTest: () =>
+    (report("failed", [failed("Error [ERR_MODULE_NOT_FOUND]: no such file './gone.ts'")]), 1),
+  importInFile: () => (report("failed", [], "Error: ERR_MODULE_NOT_FOUND './gone.ts'"), 1),
+  importInLog: () => (console.error("code: 'ERR_MODULE_NOT_FOUND'"), 1),
+  importInLogOnly: () => {
+    console.error("Error: Failed to resolve import './gone'");
+    report("failed", [], "");
+    return 1;
+  },
+  redThen137: () => (report("failed", [noticed]), 137),
+  redThenSigkill: () => (report("failed", [noticed]), process.kill(process.pid, "SIGKILL"), 1),
+  redThenSigterm: () => (report("failed", [noticed]), process.kill(process.pid, "SIGTERM"), 1),
+  redButExit0: () => (report("failed", [noticed]), 0),
+  slowAmongOthers: () => (report("failed", [noticed, typeError, slow]), 1),
+  interrupted: () => (report("failed", [noticed]), withReport({ wasInterrupted: true }), 1),
+  brokenSuite: () => (report("failed", [noticed]), withReport({ numRuntimeErrorTestSuites: 1 }), 1),
+  leavesFile: () => {
+    if (NodeFS.existsSync("src/leftover.txt")) return void report("passed", [passed]);
+    NodeFS.writeFileSync("src/leftover.txt", "left behind");
+    report("failed", [noticed]);
+    return 1;
+  },
+  hangWithDescendant: () => {
+    const beat = 'setInterval(() => require("node:fs").appendFileSync(process.argv[1], "."), 50)';
+    const args = ["-e", beat, process.env.HEARTBEAT];
+    NodeChildProcess.spawn(process.execPath, args, { stdio: "ignore" });
+    setInterval(() => {}, 1000);
+  },
 };
 process.exitCode = modes[mode]() ?? 0;
 `;
@@ -82,6 +129,7 @@ function run(mutations: ReadonlyArray<object>, ...args: ReadonlyArray<string>) {
       TMPDIR: NodePath.join(workspace, "tmp"),
       TEMP: NodePath.join(workspace, "tmp"),
       TMP: NodePath.join(workspace, "tmp"),
+      HEARTBEAT: NodePath.join(workspace, "heartbeat"),
     },
   });
   return { status, summary: JSON.parse(read("out/summary.json")) };
@@ -125,6 +173,19 @@ describe("mutation-runner", () => {
     ["badImport", "compile_error"],
     ["silent", "missing_report"],
     ["garbled", "missing_report"],
+    ["typeError", "crash"],
+    ["typeErrorBesideAssertion", "crash"],
+    ["typeErrorAfterAssertion", "crash"],
+    ["thrownError", "crash"],
+    ["importInTest", "compile_error"],
+    ["importInFile", "compile_error"],
+    ["importInLog", "compile_error"],
+    ["importInLogOnly", "compile_error"],
+    ["redThen137", "crash"],
+    ["redButExit0", "crash"],
+    ["slowAmongOthers", "timeout"],
+    ["interrupted", "crash"],
+    ["brokenSuite", "crash"],
   ])("a mutant that ends as %s fails the run as %s", (mode, outcome) => {
     // The survivor changes the file in a way that the suite does not notice.
     const extra = mode === "other" ? { replace: "green " } : {};
@@ -133,6 +194,44 @@ describe("mutation-runner", () => {
     expect(status).toBe(1);
     expect(summary).toMatchObject({ status: "FAIL", total: 2, killed: 1, [outcome]: 1 });
     expect(summary.mutants[0].outcome).toBe(outcome);
+  });
+
+  // Windows has no signals: a process that ends itself this way only reports exit code 1.
+  it.skipIf(isWindows).each(["redThenSigkill", "redThenSigterm"])(
+    "a mutant that ends as %s crashed, whatever its report says",
+    (mode) => {
+      const { status, summary } = run([mutation(mode)]);
+      expect(status).toBe(1);
+      expect(summary).toMatchObject({ status: "FAIL", total: 1, killed: 0, crash: 1 });
+    },
+  );
+
+  it("counts a failure of node:assert as an assertion", () => {
+    const { status, summary } = run([mutation("nodeAssert")]);
+    expect(status).toBe(0);
+    expect(summary).toMatchObject({ status: "PASS", total: 1, killed: 1 });
+  });
+
+  it("hides from each mutant the files that the one before it left behind", () => {
+    const { status, summary } = run([
+      mutation("leavesFile"),
+      mutation("leavesFile", { id: "again" }),
+    ]);
+    expect(status).toBe(0);
+    expect(summary).toMatchObject({ status: "PASS", total: 2, killed: 2, survived: 0 });
+    expect(NodeFS.existsSync(NodePath.join(workspace, "root/pkg/src/leftover.txt"))).toBe(false);
+  });
+
+  it("stops the descendants of a suite that times out, without waiting for them", async () => {
+    const timeoutMs = 5_000;
+    const { status, summary } = run([mutation("hangWithDescendant", { timeoutMs })]);
+    expect(status).toBe(1);
+    expect(summary).toMatchObject({ status: "FAIL", total: 1, timeout: 1 });
+    expect(summary.mutants[0].durationMs).toBeLessThan(timeoutMs + 15_000);
+    const beats = read("heartbeat").length;
+    expect(beats).toBeGreaterThan(0);
+    await NodeTimersPromises.setTimeout(500);
+    expect(read("heartbeat")).toHaveLength(beats);
   });
 
   it.each(["red", "empty", "silent", "die"])(
@@ -186,6 +285,19 @@ describe("mutation-runner", () => {
 
   it("fails when an original source changes during the run", () => {
     const meddler = `NodeFS.appendFileSync(${JSON.stringify(NodePath.join(workspace, "root", TARGET))}, "x");`;
+    write("root/fake-vitest.mjs", `${FAKE_VITEST}\n${meddler}\n`);
+    const { status, summary } = run([mutation("red")]);
+    expect(status).toBe(1);
+    expect(summary).toMatchObject({ status: "FAIL", killed: 1, targetsUnchanged: false });
+  });
+
+  it.each([
+    ["edits", "root/pkg/src/other.txt"],
+    ["adds", "root/pkg/src/deep/added.txt"],
+  ])("fails when a run %s a source file that is not a target", (_change, file) => {
+    NodeFS.mkdirSync(NodePath.join(workspace, "root/pkg/src/deep"));
+    write("root/pkg/src/other.txt", "kept");
+    const meddler = `NodeFS.appendFileSync(${JSON.stringify(NodePath.join(workspace, file))}, "x");`;
     write("root/fake-vitest.mjs", `${FAKE_VITEST}\n${meddler}\n`);
     const { status, summary } = run([mutation("red")]);
     expect(status).toBe(1);

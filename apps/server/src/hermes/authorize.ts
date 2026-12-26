@@ -33,16 +33,33 @@ export interface HermesOperation {
   readonly current?: Values | undefined;
 }
 
+/** The call may go on to load the stored record. It does not authorize a write. */
+export interface HermesRequestAuthorization {
+  readonly allowed: true;
+  readonly stage: "request";
+  /** Names the session and its method. It never claims that a person was present. */
+  readonly authorship: string;
+  readonly stamps: Readonly<Record<string, never>>;
+}
+
+/** Decided against the record itself. A writer must obtain this one. */
+export interface HermesRecordAuthorization {
+  readonly allowed: true;
+  readonly stage: "record";
+  /** Names the session and its method. It never claims that a person was present. */
+  readonly authorship: string;
+  readonly stamps: Readonly<Record<string, HermesStamp>>;
+}
+
 export type HermesAuthorization =
-  | {
-      readonly allowed: true;
-      /** A writer must obtain `record`. `request` only says the call may go on to load it. */
-      readonly stage: "request" | "record";
-      /** Names the session and its method. It never claims that a person was present. */
-      readonly authorship: string;
-      readonly stamps: Readonly<Record<string, HermesStamp>>;
-    }
+  | HermesRequestAuthorization
+  | HermesRecordAuthorization
   | { readonly allowed: false; readonly reason: HermesDenialReason; readonly path?: string };
+
+export const isRecordAuthorization = (
+  authorization: HermesAuthorization,
+): authorization is HermesRecordAuthorization =>
+  authorization.allowed && authorization.stage === "record";
 
 const MCP_CLIENT_SUBJECT = "mcp-client";
 const PROTOTYPE_KEYS: ReadonlyArray<PropertyKey> = ["__proto__", "constructor", "prototype"];
@@ -173,14 +190,24 @@ export function authorizeHermesOperation(operation: HermesOperation): HermesAuth
     if (lock.fields === undefined || field !== undefined) return deny("locked_by_origin", field);
   }
 
+  const authorship = `decidido pela sessão ${session.subject}, método ${session.method}`;
+  if (stored === undefined && !act?.allProjects) {
+    return { allowed: true, stage: "request", authorship, stamps: {} };
+  }
+  // Repeating the stored value is not a transition, so it must not sign the record again.
+  const effectiveMoves = moves.filter(
+    ({ field, to }) => stored !== undefined && (property(stored, field) ?? null) !== to,
+  );
   return {
     allowed: true,
-    stage: action === "create" || act?.allProjects || current !== undefined ? "record" : "request",
-    authorship: `decidido pela sessão ${session.subject}, método ${session.method}`,
+    stage: "record",
+    authorship,
     stamps: Object.fromEntries(
       policy.stamps
         .filter((rule) => rule.action === action)
-        .filter((rule) => rule.to === undefined || moves.some((move) => move.to === rule.to))
+        .filter(
+          (rule) => rule.to === undefined || effectiveMoves.some((move) => move.to === rule.to),
+        )
         .flatMap((rule) => Object.entries(rule.set)),
     ),
   };

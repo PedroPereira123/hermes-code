@@ -262,9 +262,34 @@ export function valuePaths(collection: string, record: object): Set<string> {
   return out;
 }
 
+/**
+ * Checks each key against the shape it sits in. Joined paths cannot tell `{ blocked: { reason } }`
+ * from a literal key `"blocked.reason"`, which nothing declares.
+ */
 export function undeclaredPaths(collection: string, record: object): Array<string> {
-  const declared = declaredPaths(collection);
-  return [...valuePaths(collection, record)].filter((path) => !declared.has(path));
+  if (!isCollection(collection)) return Object.keys(record);
+  const out = new Set<string>();
+  const walk = (spec: FieldSpec | null, value: unknown, path: string) => {
+    if (!spec) {
+      out.add(path);
+      return;
+    }
+    if (value === null || typeof value !== "object" || spec.type === "map") return;
+    if (Array.isArray(value)) {
+      const items = spec.type === "array" && spec.items.type !== "value" ? spec.items : null;
+      for (const item of value)
+        if (item && typeof item === "object") walk(items, item, `${path}[]`);
+      return;
+    }
+    for (const [key, inner] of Object.entries(value)) {
+      const known = spec.type === "object" && own(spec.shape, key);
+      walk(known ? (spec.shape[key] ?? null) : null, inner, `${path}.${key}`);
+    }
+  };
+  for (const [field, value] of Object.entries(record)) {
+    walk(fieldSpec(collection, field), value, field);
+  }
+  return [...out];
 }
 
 const plain = (value: unknown): value is Record<string, unknown> =>

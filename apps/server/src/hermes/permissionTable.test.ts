@@ -13,7 +13,11 @@ import {
 import { declaredPaths, SCHEMA, stateFields } from "@t3tools/hermes-core/schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { authorizeHermesOperation, type HermesOperation } from "./authorize.ts";
+import {
+  authorizeHermesOperation,
+  isRecordAuthorization,
+  type HermesOperation,
+} from "./authorize.ts";
 import { HERMES_PERMISSIONS, type HermesFieldRule } from "./permissionTable.ts";
 
 const HUMAN = [
@@ -196,6 +200,22 @@ describe("authorizeHermesOperation", () => {
     );
   });
 
+  it.each([
+    ["blocked.reason", undefined],
+    ["criteria[].text", undefined],
+    ["blocked.reason", { connectionId: "c1" }],
+    ["criteria[].text", { connectionId: "c1" }],
+  ])("refuses the literal key %s, on an item with origin %j", (key, external) => {
+    const current = { id: "n1", p: "p1", ...(external && { external }) };
+    const fields = { [key]: "A" };
+    expect(authorize({ collection: "nodes", action: "update", fields, current })).toEqual(
+      refused("undeclared_field", key),
+    );
+    expect(authorize({ collection: "nodes", action: "create", fields })).toEqual(
+      refused("undeclared_field", key),
+    );
+  });
+
   it("names the undeclared field even where the collection is denied", () => {
     expect(authorize({ collection: "links", action: "create", fields: { evil: true } })).toEqual(
       refused("undeclared_field", "evil"),
@@ -356,10 +376,24 @@ describe("authorizeHermesOperation", () => {
 
   it("asks for the stored record before a change may be written", () => {
     const change = { collection: "nodes", action: "update", fields: { title: "A" } };
-    expect(authorize(change)).toMatchObject({ allowed: true, stage: "request" });
-    expect(authorize({ ...change, current: { id: "n1", p: "p1" } })).toMatchObject({
+    const requested = authorize(change);
+    expect(requested).toMatchObject({ allowed: true, stage: "request" });
+    expect(isRecordAuthorization(requested)).toBe(false);
+    const decided = authorize({ ...change, current: { id: "n1", p: "p1" } });
+    expect(decided).toMatchObject({ allowed: true, stage: "record" });
+    expect(isRecordAuthorization(decided)).toBe(true);
+    expect(isRecordAuthorization(authorize({ collection: "links", action: "read" }))).toBe(false);
+  });
+
+  it.each([
+    ["decisions", "update", { status: "Aprovada" }],
+    ["approvals", "decide", { status: "Aprovada" }],
+    ["evidence", "verify", { verification: "verified" }],
+  ])("signs nothing, on %s, before %s has the stored record", (collection, action, fields) => {
+    expect(authorize({ collection, action, fields })).toMatchObject({
       allowed: true,
-      stage: "record",
+      stage: "request",
+      stamps: {},
     });
   });
 
@@ -375,6 +409,23 @@ describe("authorizeHermesOperation", () => {
       stage: "record",
       authorship: "decidido pela sessão desktop, método browser-session-cookie",
       stamps: { approver: "authorship", approverAccount: "subject" },
+    });
+  });
+
+  it("does not sign again a decision that was already approved", () => {
+    const fields = { status: "Aprovada", why: "Mais detalhes" };
+    const current = { id: "d1", p: "p1", status: "Aprovada", approver: "outra sessão" };
+    const repeated = authorize({ collection: "decisions", action: "update", fields, current });
+    expect(repeated).toMatchObject({ allowed: true, stage: "record" });
+    expect(repeated).toHaveProperty("stamps", {});
+  });
+
+  it("still signs an act, whose verdict is always a transition", () => {
+    const current = { id: "e1", p: "p1", verification: "declared" };
+    const fields = { verification: "verified" };
+    expect(authorize({ collection: "evidence", action: "verify", fields, current })).toMatchObject({
+      stage: "record",
+      stamps: { verifiedBy: "authorship", verifiedAt: "now", verifiedAccount: "subject" },
     });
   });
 

@@ -76,14 +76,20 @@ const Texts = Schema.optionalKey(Schema.Array(Schema.String));
 const Weight = Schema.Number.check(Schema.isGreaterThan(0));
 
 const project = { projectId: HermesId };
-const creation = {
+/** Only a project that does not exist yet has no revision or lineage to name. */
+const initialProjectCreate = {
   ...project,
   idempotencyKey: HermesId,
-  expectedRevision: Schema.optionalKey(NonNegativeInt),
   lineageId: Schema.optionalKey(HermesId),
 };
-const change = { ...creation, expectedRevision: NonNegativeInt };
-const existing = { ...change, id: HermesId };
+/** Every write to an existing project names the revision and the lineage it was based on. */
+const projectWrite = {
+  ...project,
+  idempotencyKey: HermesId,
+  expectedRevision: NonNegativeInt,
+  lineageId: HermesId,
+};
+const existing = { ...projectWrite, id: HermesId };
 
 const projectFields = {
   type: Text,
@@ -140,16 +146,16 @@ const HermesRpcInputs = {
   backupVerify: Schema.Struct({ ...project, backupId: HermesId }),
 
   projectsCreate: Schema.Struct({
-    ...creation,
+    ...initialProjectCreate,
     data: Schema.Struct({ ...projectFields, name: TrimmedNonEmptyString }),
   }),
   projectsUpdate: Schema.Struct({
-    ...change,
+    ...projectWrite,
     patch: Schema.Struct({ ...projectFields, name: Schema.optionalKey(TrimmedNonEmptyString) }),
   }),
-  projectsDelete: Schema.Struct(change),
+  projectsDelete: Schema.Struct(projectWrite),
   nodesCreate: Schema.Struct({
-    ...creation,
+    ...projectWrite,
     data: Schema.Struct({ ...nodeFields, title: TrimmedNonEmptyString, parent: HermesId }),
   }),
   nodesUpdate: Schema.Struct({
@@ -168,10 +174,10 @@ const HermesRpcInputs = {
     }),
   }),
   nodesDelete: Schema.Struct(existing),
-  dependenciesCreate: Schema.Struct({ ...creation, from: HermesId, to: HermesId }),
-  dependenciesDelete: Schema.Struct({ ...change, from: HermesId, to: HermesId }),
+  dependenciesCreate: Schema.Struct({ ...projectWrite, from: HermesId, to: HermesId }),
+  dependenciesDelete: Schema.Struct({ ...projectWrite, from: HermesId, to: HermesId }),
   milestonesCreate: Schema.Struct({
-    ...creation,
+    ...projectWrite,
     data: Schema.Struct({ ...milestoneFields, title: TrimmedNonEmptyString }),
   }),
   milestonesUpdate: Schema.Struct({
@@ -180,7 +186,7 @@ const HermesRpcInputs = {
   }),
   milestonesDelete: Schema.Struct(existing),
   approvalsCreate: Schema.Struct({
-    ...creation,
+    ...projectWrite,
     data: Schema.Struct({
       node: HermesId,
       kind: TrimmedNonEmptyString,
@@ -202,7 +208,7 @@ const HermesRpcInputs = {
     reason: TrimmedNonEmptyString,
   }),
   decisionsCreate: Schema.Struct({
-    ...creation,
+    ...projectWrite,
     data: Schema.Struct({ ...decisionFields, node: HermesId, title: TrimmedNonEmptyString }),
   }),
   decisionsUpdate: Schema.Struct({
@@ -216,7 +222,7 @@ const HermesRpcInputs = {
     }),
   }),
   evidenceCreate: Schema.Struct({
-    ...creation,
+    ...projectWrite,
     data: Schema.Struct({
       node: HermesId,
       type: TrimmedNonEmptyString,
@@ -231,11 +237,11 @@ const HermesRpcInputs = {
   evidenceVerify: Schema.Struct(existing),
   evidenceDelete: Schema.Struct(existing),
   snapshotsCreate: Schema.Struct({
-    ...creation,
+    ...projectWrite,
     data: Schema.Struct({ label: TrimmedNonEmptyString }),
   }),
-  backupCreate: Schema.Struct(creation),
-  backupRestore: Schema.Struct({ ...change, backupId: HermesId }),
+  backupCreate: Schema.Struct(projectWrite),
+  backupRestore: Schema.Struct({ ...projectWrite, backupId: HermesId }),
 };
 
 const readErrors = [

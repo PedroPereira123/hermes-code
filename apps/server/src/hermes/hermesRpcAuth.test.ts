@@ -24,12 +24,16 @@ import { makeHermesRpcHandlers } from "./hermesRpcHandlers.ts";
 
 type HermesRpc = (typeof HermesWsRpcDefinitions)[number];
 type Tag = HermesRpc["_tag"];
-type UntypedCall = (input: unknown) => Effect.Effect<unknown, Rpc.Error<HermesRpc>>;
+type UntypedCall = (input: unknown) => Effect.Effect<Rpc.Success<HermesRpc>, Rpc.Error<HermesRpc>>;
 
 const project = { projectId: "p1" };
-const create = { ...project, idempotencyKey: "k1", lineageId: "l1" };
-const change = { ...create, expectedRevision: 3 };
-const existing = { ...change, id: "r1" };
+const projectWrite = {
+  ...project,
+  idempotencyKey: "k1",
+  expectedRevision: 3,
+  lineageId: "l1",
+};
+const existing = { ...projectWrite, id: "r1" };
 const criteria = [{ id: "c1", text: "Conferido", met: false, required: true }];
 const nodeData = {
   title: "Etapa",
@@ -88,10 +92,13 @@ const reads: Array<[Tag, unknown]> = [
 ];
 // Each input fills in every field of its contract, so a field the table refuses would show.
 const writes: Array<[Tag, unknown]> = [
-  [HERMES_WS_METHODS.projectsCreate, { ...create, data: projectData }],
-  [HERMES_WS_METHODS.projectsUpdate, { ...change, patch: projectData }],
-  [HERMES_WS_METHODS.projectsDelete, change],
-  [HERMES_WS_METHODS.nodesCreate, { ...create, data: nodeData }],
+  [
+    HERMES_WS_METHODS.projectsCreate,
+    { ...project, idempotencyKey: "k1", lineageId: "l1", data: projectData },
+  ],
+  [HERMES_WS_METHODS.projectsUpdate, { ...projectWrite, patch: projectData }],
+  [HERMES_WS_METHODS.projectsDelete, projectWrite],
+  [HERMES_WS_METHODS.nodesCreate, { ...projectWrite, data: nodeData }],
   [
     HERMES_WS_METHODS.nodesUpdate,
     {
@@ -108,15 +115,15 @@ const writes: Array<[Tag, unknown]> = [
     },
   ],
   [HERMES_WS_METHODS.nodesDelete, existing],
-  [HERMES_WS_METHODS.dependenciesCreate, { ...create, from: "n1", to: "n2" }],
-  [HERMES_WS_METHODS.dependenciesDelete, { ...change, from: "n1", to: "n2" }],
-  [HERMES_WS_METHODS.milestonesCreate, { ...create, data: milestoneData }],
+  [HERMES_WS_METHODS.dependenciesCreate, { ...projectWrite, from: "n1", to: "n2" }],
+  [HERMES_WS_METHODS.dependenciesDelete, { ...projectWrite, from: "n1", to: "n2" }],
+  [HERMES_WS_METHODS.milestonesCreate, { ...projectWrite, data: milestoneData }],
   [HERMES_WS_METHODS.milestonesUpdate, { ...existing, patch: milestoneData }],
   [HERMES_WS_METHODS.milestonesDelete, existing],
   [
     HERMES_WS_METHODS.approvalsCreate,
     {
-      ...create,
+      ...projectWrite,
       data: {
         node: "n1",
         kind: "Entrega",
@@ -136,7 +143,7 @@ const writes: Array<[Tag, unknown]> = [
     },
   ],
   [HERMES_WS_METHODS.approvalsDecide, { ...existing, verdict: "Aprovar", reason: "Conferida" }],
-  [HERMES_WS_METHODS.decisionsCreate, { ...create, data: decisionData }],
+  [HERMES_WS_METHODS.decisionsCreate, { ...projectWrite, data: decisionData }],
   [
     HERMES_WS_METHODS.decisionsUpdate,
     { ...existing, patch: { ...decisionData, status: "Em análise", reason: "" } },
@@ -144,7 +151,7 @@ const writes: Array<[Tag, unknown]> = [
   [
     HERMES_WS_METHODS.evidenceCreate,
     {
-      ...create,
+      ...projectWrite,
       data: {
         node: "n1",
         type: "Teste",
@@ -160,10 +167,15 @@ const writes: Array<[Tag, unknown]> = [
   ],
   [HERMES_WS_METHODS.evidenceVerify, existing],
   [HERMES_WS_METHODS.evidenceDelete, existing],
-  [HERMES_WS_METHODS.snapshotsCreate, { ...create, data: { label: "Marco 1" } }],
-  [HERMES_WS_METHODS.backupCreate, create],
-  [HERMES_WS_METHODS.backupRestore, { ...change, backupId: "b1" }],
+  [HERMES_WS_METHODS.snapshotsCreate, { ...projectWrite, data: { label: "Marco 1" } }],
+  [HERMES_WS_METHODS.backupCreate, projectWrite],
+  [HERMES_WS_METHODS.backupRestore, { ...projectWrite, backupId: "b1" }],
 ];
+
+const existingProjectWrites = writes.filter(([tag]) => tag !== HERMES_WS_METHODS.projectsCreate);
+
+const without = (input: unknown, omitted: string) =>
+  Object.fromEntries(Object.entries(input as object).filter(([key]) => key !== omitted));
 
 const bothScopes = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
 const group = RpcGroup.make(...HermesWsRpcDefinitions).middleware(RpcScopeAuthorization);
@@ -173,6 +185,15 @@ const decoders = new Map(
     (rpc) => [rpc._tag, Schema.decodeUnknownExit(Schema.toCodecJson(rpc.payloadSchema))] as const,
   ),
 );
+
+/** The error of a call that must fail. An unexpected success fails the test instead. */
+const failureOf = (tag: Tag, result: ReturnType<UntypedCall>) =>
+  result.pipe(
+    Effect.match({
+      onFailure: (error) => error,
+      onSuccess: () => expect.unreachable(`Expected ${tag} to fail`),
+    }),
+  );
 
 /** Calls a method as a client would, past the types that keep a real client to its contract. */
 const call = Effect.fn("callHermes")(function* (
@@ -194,7 +215,7 @@ const call = Effect.fn("callHermes")(function* (
     ),
   );
   const methods = client as unknown as Record<Tag, UntypedCall>;
-  return yield* methods[tag](input).pipe(Effect.flip);
+  return yield* failureOf(tag, methods[tag](input));
 }, Effect.scoped);
 
 /** Skips the client, which would drop an unknown key before it reached the service. */
@@ -202,7 +223,7 @@ const callService = Effect.fn("callHermesService")(function* (tag: Tag, input: u
   const session = { subject: "desktop", scopes: bothScopes, method: "bearer-access-token" };
   const handlers = makeHermesRpcHandlers(yield* HermesService.HermesService, session);
   const methods = handlers as unknown as Record<Tag, UntypedCall>;
-  return yield* methods[tag](input).pipe(Effect.flip);
+  return yield* failureOf(tag, methods[tag](input));
 }, Effect.provide(HermesService.layerUnavailable));
 
 const decodes = (tag: Tag, input: unknown) => {
@@ -281,14 +302,44 @@ describe("Hermes RPC inputs are strict", () => {
 
   it("refuses an unknown key nested in a list", () => {
     const data = { ...nodeData, criteria: [{ ...criteria[0], unexpected: true }] };
-    expect(decodes(HERMES_WS_METHODS.nodesCreate, { ...create, data })).toBe("Failure");
+    expect(decodes(HERMES_WS_METHODS.nodesCreate, { ...projectWrite, data })).toBe("Failure");
   });
 
-  it("requires the revision that a change was based on", () => {
-    const { expectedRevision: _, ...unversioned } = existing;
-    expect(decodes(HERMES_WS_METHODS.nodesDelete, unversioned)).toBe("Failure");
-    expect(decodes(HERMES_WS_METHODS.evidenceVerify, unversioned)).toBe("Failure");
+  it("creates a project without a revision or a lineage, which it does not have yet", () => {
+    const input = { ...project, idempotencyKey: "k1", data: projectData };
+    expect(decodes(HERMES_WS_METHODS.projectsCreate, input)).toBe("Success");
+    expect(decodes(HERMES_WS_METHODS.projectsCreate, { ...input, expectedRevision: 0 })).toBe(
+      "Failure",
+    );
   });
+
+  it("covers all 20 writes to an existing project", () => {
+    expect(existingProjectWrites).toHaveLength(20);
+  });
+
+  it.effect.each(existingProjectWrites)(
+    "%s requires the revision and the lineage that it was based on",
+    ([tag, input]) =>
+      Effect.gen(function* () {
+        for (const omitted of ["expectedRevision", "lineageId"]) {
+          const incomplete = without(input, omitted);
+          expect(decodes(tag, incomplete)).toBe("Failure");
+          expect(yield* callService(tag, incomplete)).toMatchObject({
+            _tag: "HermesValidationError",
+            operation: tag,
+          });
+        }
+      }),
+  );
+
+  it.effect("the service creates a project without a revision or a lineage", () =>
+    Effect.gen(function* () {
+      const input = { ...project, idempotencyKey: "k1", data: projectData };
+      expect(yield* callService(HERMES_WS_METHODS.projectsCreate, input)).toMatchObject({
+        _tag: "HermesUnavailableError",
+      });
+    }),
+  );
 
   it.effect.each([...reads, ...writes])(
     "the service itself refuses an unknown key in %s",
@@ -304,7 +355,9 @@ describe("Hermes RPC inputs are strict", () => {
   it.effect("the service refuses an undeclared field of a record", () =>
     Effect.gen(function* () {
       const data = { ...nodeData, unexpected: true };
-      expect(yield* callService(HERMES_WS_METHODS.nodesCreate, { ...create, data })).toMatchObject({
+      expect(
+        yield* callService(HERMES_WS_METHODS.nodesCreate, { ...projectWrite, data }),
+      ).toMatchObject({
         _tag: "HermesAuthorizationError",
         reason: "undeclared_field",
         path: "unexpected",
