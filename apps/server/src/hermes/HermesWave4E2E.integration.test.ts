@@ -201,10 +201,14 @@ const signIn = Effect.fn("signIn")(function* (server: Server) {
 });
 
 /** The identity of this server, which a link has to name to be observed at all. */
-const environmentOf = async ({ origin }: Server): Promise<string> => {
-  const response = await fetch(`${origin}/.well-known/t3/environment`);
-  return ((await response.json()) as Json).environmentId;
-};
+const environmentOf = Effect.fn("environmentOf")(function* ({ origin }: Server) {
+  const answer = yield* Effect.promise(async () => {
+    const response = await fetch(`${origin}/.well-known/t3/environment`);
+    return { status: response.status, body: (await response.json()) as Json };
+  });
+  expect(answer.status).toBe(200);
+  return String(answer.body.environmentId);
+});
 
 const start = Effect.fn("start")(function* (base: string) {
   const server = yield* spawnServer(base);
@@ -660,8 +664,9 @@ describe.skipIf(!NodeFS.existsSync(BIN))("built server, two runs", () => {
           const rpc = yield* connect(server);
           const client = makeClient(rpc, journal, PROJECT, "a8");
           const temporary = makeClient(rpc, journal, TEMPORARY, "a8");
-          const result = yield* Effect.promise(async () =>
-            completeProject(client, temporary, { base, environment: await environmentOf(server) }),
+          const environment = yield* environmentOf(server);
+          const result = yield* Effect.promise(() =>
+            completeProject(client, temporary, { base, environment }),
           );
           yield* stop(server);
           return result;

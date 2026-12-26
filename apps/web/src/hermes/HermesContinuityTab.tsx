@@ -530,7 +530,9 @@ function FatigueSection({ workspace }: TabProps) {
           {totals.map(([key, label, value]) => (
             <TableRow key={key} data-testid={`hermes-fatigue-${key}`}>
               <TableCell className="whitespace-normal">{label}</TableCell>
-              <TableCell className="tabular-nums">{value}</TableCell>
+              <TableCell>
+                <span className="tabular-nums">{value}</span>
+              </TableCell>
             </TableRow>
           ))}
         </TableBody>
@@ -566,9 +568,15 @@ function FatigueSection({ workspace }: TabProps) {
                 <TableCell dir="auto" className="min-w-32 wrap-anywhere whitespace-normal">
                   {entry.title}
                 </TableCell>
-                <TableCell className="tabular-nums">{entry.invalidations}</TableCell>
-                <TableCell className="tabular-nums">{entry.reapprovals}</TableCell>
-                <TableCell className="tabular-nums">{entry.deliveries}</TableCell>
+                <TableCell>
+                  <span className="tabular-nums">{entry.invalidations}</span>
+                </TableCell>
+                <TableCell>
+                  <span className="tabular-nums">{entry.reapprovals}</span>
+                </TableCell>
+                <TableCell>
+                  <span className="tabular-nums">{entry.deliveries}</span>
+                </TableCell>
                 <TableCell>
                   {entry.reviewStale ? <T>May be out of date</T> : <T>Up to date</T>}
                 </TableCell>
