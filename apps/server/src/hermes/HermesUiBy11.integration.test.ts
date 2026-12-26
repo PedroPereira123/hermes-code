@@ -638,6 +638,9 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
             opener.waitForEvent("popup"),
             opener.evaluate(`void window.open(${JSON.stringify(`${origin}/hermes`)})`),
           ]);
+          // Playwright emits "popup" as soon as the target exists, which on slow Windows runners
+          // can happen while direct.url() is still "about:blank" before the navigation commits.
+          await direct.waitForURL(`${origin}/hermes`, { waitUntil: "commit" });
           expect(await adoptPopup(direct, port)).toBe("closed");
           expect(direct.isClosed()).toBe(true);
           const [later] = await Promise.all([

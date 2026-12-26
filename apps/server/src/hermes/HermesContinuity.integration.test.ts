@@ -577,32 +577,48 @@ describe("reconciliation", () => {
 });
 
 describe("governed handoff", () => {
-  it.effect("BY-07 warns of a handoff that T3 made, until a checkpoint governs it", () =>
-    Effect.gen(function* () {
-      const { link, reconcile, titles, work, manifest, write, handoff } = yield* seeded();
-      const t3 = fakeT3({
-        "thread-1": {
+  it.effect(
+    "BY-07 warns of ungoverned handoffs, refuses retroactive binding, and governs a new handoff with a checkpoint",
+    () =>
+      Effect.gen(function* () {
+        const { client, link, reconcile, titles, work, manifest, write, handoff } = yield* seeded();
+        const thread: FakeThread = {
           status: "idle",
           departedTo: { handoffId: "h-1", threadId: "thread-2" },
           runs: [{ id: "run-2", status: "completed", handoffId: "h-2" }],
-        },
-      });
-      yield* link({});
-      const before = yield* work();
-      const found = yield* reconcile(t3.observer);
-      expect(found.ungovernedHandoffs).toMatchObject([
-        { handoffId: "h-1", toThreadId: "thread-2", governance: "ungoverned" },
-        { handoffId: "h-2", toThreadId: "thread-1", governance: "ungoverned" },
-      ]);
-      const warning = "Handoff não governado detectado · thread-1";
-      expect((yield* titles()).filter((title: string) => title === warning)).toHaveLength(2);
+        };
+        const t3 = fakeT3({ "thread-1": thread });
+        yield* link({});
+        const before = yield* work();
+        const found = yield* reconcile(t3.observer);
+        expect(found.ungovernedHandoffs).toMatchObject([
+          { handoffId: "h-1", toThreadId: "thread-2", governance: "ungoverned" },
+          { handoffId: "h-2", toThreadId: "thread-1", governance: "ungoverned" },
+        ]);
+        const warning = "Handoff não governado detectado · thread-1";
+        expect((yield* titles()).filter((title: string) => title === warning)).toHaveLength(2);
 
-      const sent = yield* manifest();
-      yield* write("handoffsCreate", handoff(sent.id));
-      const { ungovernedHandoffs } = yield* reconcile(t3.observer);
-      expect(ungovernedHandoffs).toMatchObject([{ handoffId: "h-2" }]);
-      expect(yield* work()).toEqual(before);
-    }),
+        // A checkpoint created after h-1 was already flagged as ungoverned must not retroactively launder h-1.
+        const sent = yield* manifest();
+        yield* write("handoffsCreate", handoff(sent.id));
+        const afterLateCheckpoint = yield* reconcile(t3.observer);
+        expect(afterLateCheckpoint.ungovernedHandoffs).toMatchObject([
+          { handoffId: "h-1", toThreadId: "thread-2", governance: "ungoverned" },
+          { handoffId: "h-2", toThreadId: "thread-1", governance: "ungoverned" },
+        ]);
+        expect((yield* titles()).filter((title: string) => title === warning)).toHaveLength(2);
+
+        // When a new handoff h-3 occurs on thread-1 -> thread-2 with that checkpoint in place, it is governed.
+        thread.departedTo = { handoffId: "h-3", threadId: "thread-2" };
+        const afterNewHandoff = yield* reconcile(t3.observer);
+        expect(afterNewHandoff.ungovernedHandoffs).toMatchObject([{ handoffId: "h-2" }]);
+        const recorded = yield* client.read("handoffsList");
+        expect(recorded.value.handoffs.map(({ record }: Json) => record.observedHandoffId)).toEqual(
+          ["h-3"],
+        );
+        expect((yield* titles()).filter((title: string) => title === warning)).toHaveLength(2);
+        expect(yield* work()).toEqual(before);
+      }),
   );
 
   it.effect("B-04 keeps a checkpoint with its handoff after T3 forgets that one", () =>
