@@ -231,10 +231,12 @@ export function describeHermesFailure(cause: unknown): string {
     : code;
 }
 
+const isThreadDispatchError = Schema.is(HermesThreadDispatchError);
+
 /** Only the name of the error, because its message may repeat the text that was sent. */
 function failureTag(cause: Cause.Cause<unknown>): string {
   const error = Cause.squash(cause);
-  if (error instanceof HermesThreadDispatchError) return error.tag;
+  if (isThreadDispatchError(error)) return error.tag;
   const tag = field(error, "_tag");
   if (typeof tag === "string") return tag;
   return error instanceof Error ? error.name : "unknown";

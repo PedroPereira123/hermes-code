@@ -1,11 +1,16 @@
 import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
-export class HermesThreadDispatchError extends Data.TaggedError("HermesThreadDispatchError")<{
-  readonly tag: string;
-  readonly detail?: string | undefined;
-}> {}
+export class HermesThreadDispatchError extends Schema.TaggedError<HermesThreadDispatchError>()(
+  "HermesThreadDispatchError",
+  {
+    tag: Schema.String,
+    detail: Schema.optionalKey(Schema.String),
+  },
+) {}
+
+const isThreadDispatchError = Schema.is(HermesThreadDispatchError);
 
 /** One briefing on its way to a thread. */
 export interface ThreadBriefing {
@@ -57,9 +62,7 @@ export const makeThreadDispatch = <E extends { readonly _tag: string }>(
         () => send(briefing, attempt + 1),
       ),
       Effect.mapError((error) =>
-        error instanceof HermesThreadDispatchError
-          ? error
-          : new HermesThreadDispatchError({ tag: error._tag }),
+        isThreadDispatchError(error) ? error : new HermesThreadDispatchError({ tag: error._tag }),
       ),
     );
   return (briefing) => send(briefing, 1);
