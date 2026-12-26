@@ -184,6 +184,7 @@ describe("migrations", () => {
         { version: 1, name: "initial", checksum },
         { version: 2, name: "briefing_manifests", checksum },
         { version: 3, name: "briefing_dispatches", checksum },
+        { version: 4, name: "t3_links_and_handoffs", checksum },
       ]);
       expect(readSqliteUserVersion(databasePath(stateDir))).toBe(CURRENT_SCHEMA_VERSION);
       expect(sha256(t3)).toBe(before);
@@ -219,7 +220,9 @@ describe("migrations", () => {
       expect(left).toEqual([0, 0]);
 
       const retried = openDatabase(stateDir);
-      expect(retried.db.prepare("SELECT version FROM hermes_migrations").all()).toHaveLength(3);
+      expect(retried.db.prepare("SELECT version FROM hermes_migrations").all()).toHaveLength(
+        CURRENT_SCHEMA_VERSION,
+      );
       expect(retried.close()).toBe(true);
     }),
   );
@@ -242,14 +245,17 @@ describe("migrations", () => {
         ...(before.hermes_migrations ?? []),
         { version: 2 },
         { version: 3 },
+        { version: 4 },
       ]);
       const { hermes_migrations: _first, ...data } = before;
       expect(after).toEqual({
         ...data,
         hermes_briefing_manifests: [],
         hermes_briefing_dispatches: [],
+        hermes_t3_links: [],
+        hermes_handoff_checkpoints: [],
       });
-      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(3);
+      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(4);
     }),
   );
 
@@ -278,9 +284,54 @@ describe("migrations", () => {
       expect(migrations).toMatchObject([
         ...(applied ?? []),
         { version: 3, name: "briefing_dispatches" },
+        { version: 4 },
       ]);
-      expect(after).toEqual({ ...data, hermes_briefing_dispatches: [] });
+      expect(after).toEqual({
+        ...data,
+        hermes_briefing_dispatches: [],
+        hermes_t3_links: [],
+        hermes_handoff_checkpoints: [],
+      });
+      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(4);
+    }),
+  );
+
+  it.effect("adds the fourth schema to a database of the third one and keeps its data", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* firstSchema;
+      expect(tagOf(() => openDatabase(stateDir, { failAtMigration: 4 }))).toBe(
+        "HermesMigrationError",
+      );
+      const read = () => withSqlite(databasePath(stateDir), dumpRows);
+      withSqlite(databasePath(stateDir), (db) => {
+        db.exec("INSERT INTO hermes_briefing_manifests VALUES ('p1', 'brf-1', 5, '{}')");
+        db.exec(
+          "INSERT INTO hermes_briefing_dispatches VALUES ('p1', 's', 'op', 'k', 'h', 'd', 'lin-1', 'agora')",
+        );
+      });
+      const before = read();
       expect(readSqliteUserVersion(databasePath(stateDir))).toBe(3);
+      expect(before.hermes_t3_links).toBeUndefined();
+      const published = [
+        { checksum: "0e92adde1a159187c65f866fd20923ce2e69ff21ab026ab9b37beeb736d9e9d6" },
+        { checksum: "da41dcb652f4c1a20f3e53d4bfbd5147cabe564ced150c9f33f422f571030dfe" },
+        { checksum: "d2701ca0359a372fb692949870435a53b3fa91530f0405bf1e944d31f5994321" },
+      ];
+      expect(before.hermes_migrations).toMatchObject(published);
+
+      expect(openDatabase(stateDir).close()).toBe(true);
+      const { hermes_migrations: migrations, ...after } = read();
+      const { hermes_migrations: applied, ...data } = before;
+      expect(migrations).toMatchObject([
+        ...(applied ?? []),
+        {
+          version: 4,
+          name: "t3_links_and_handoffs",
+          checksum: "0f895d05f0d5115e9dd283c98fa9ab9da557ea84b45adc76111d2e7f394ecddc",
+        },
+      ]);
+      expect(after).toEqual({ ...data, hermes_t3_links: [], hermes_handoff_checkpoints: [] });
+      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(4);
     }),
   );
 
@@ -1038,7 +1089,7 @@ describe("backup and restore", () => {
     }),
   );
 
-  it.effect("accepts a backup of the first schema, which has no manifests table", () =>
+  it.effect("accepts a backup of the first schema, which lacks the tables that came later", () =>
     Effect.gen(function* () {
       const old = yield* firstSchema;
       const backupId = "bkp-antigo";
@@ -1072,12 +1123,13 @@ describe("backup and restore", () => {
       const database = openDatabase(stateDir);
       expect(database.verifyBackup("p1", backupId)).toMatchObject({ valid: true, problems: [] });
       const report = database.restoreBackupInPlace("p1", backupId, LATER);
-      expect(report.records).toEqual({ ...records, briefingManifests: 0 });
+      const absent = { briefingManifests: 0, t3Links: 0, handoffCheckpoints: 0 };
+      expect(report.records).toEqual({ ...records, ...absent });
       expect(database.close()).toBe(true);
 
       // The offline restore swaps the old file in whole and then migrates it.
       const offline = restoreBackupOffline(stateDir, backupId, LATER);
-      expect(offline.records).toEqual({ ...records, briefingManifests: 0 });
+      expect(offline.records).toEqual({ ...records, ...absent });
       expect(readSqliteUserVersion(databasePath(stateDir))).toBe(CURRENT_SCHEMA_VERSION);
     }),
   );

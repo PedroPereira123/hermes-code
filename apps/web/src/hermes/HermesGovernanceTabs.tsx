@@ -17,6 +17,7 @@ import {
   formEdited,
   formText,
   linesValue,
+  shownCompletion,
   shownPercent,
 } from "./hermesForm";
 import {
@@ -1066,7 +1067,7 @@ function SnapshotList({ workspace }: TabProps) {
               {`${shownPercent(record.metrics.execution)}%`}
             </HermesFact>
             <HermesFact label={<T>Weighted completion</T>}>
-              {`${shownPercent(record.metrics.completion)}%`}
+              {`${shownCompletion(record.metrics)}%`}
             </HermesFact>
             <HermesFact label={<T>Formally complete activities</T>}>
               {record.metrics.done}/{record.metrics.count}
@@ -1086,7 +1087,11 @@ function BackupsSection({ workspace }: TabProps) {
   const { projectId, lineageId, revision } = roadmap;
   const [backupId, setBackupId] = useState("");
   const [created, setCreated] = useState<HermesOutput<"backupCreate"> | null>(null);
-  const [checked, setChecked] = useState<HermesOutput<"backupVerify"> | null>(null);
+  const [checked, setChecked] = useState<{
+    /** The backup that was asked about. The manifest that was found may name another one. */
+    readonly target: string;
+    readonly result: HermesOutput<"backupVerify">;
+  } | null>(null);
   const [restored, setRestored] = useState<HermesOutput<"backupRestore"> | null>(null);
   const target = backupId.trim();
   // Only the newest check of the backup named in the field may answer for it.
@@ -1108,17 +1113,14 @@ function BackupsSection({ workspace }: TabProps) {
     verifySeqRef.current = seq;
     const verifiedTarget = target;
     setChecked(null);
-    const result = await workspace.read(() =>
-      rpc.backupVerify({ projectId, backupId: verifiedTarget }),
+    const result = await workspace.read(
+      () => rpc.backupVerify({ projectId, backupId: verifiedTarget }),
+      () => verifySeqRef.current === seq,
     );
-    if (
-      result !== null &&
-      verifySeqRef.current === seq &&
-      result.manifest.backupId === verifiedTarget
-    ) {
-      setChecked(result);
-    }
+    if (result !== null) setChecked({ target: verifiedTarget, result });
   };
+  const verification = checked?.target === target ? checked.result : null;
+  const refused = verification !== null && !verification.valid;
   // What the restore question names is exactly what its button restores.
   const restoreTarget = target;
   const restore = async () => {
@@ -1173,21 +1175,28 @@ function BackupsSection({ workspace }: TabProps) {
           </Button>
         </div>
       </form>
-      {checked === null || checked.manifest.backupId !== target ? null : (
+      {verification === null ? null : (
         <div data-testid="hermes-backup-verification" className="flex flex-col gap-2">
           <div>
-            <Badge variant={checked.valid ? "success" : "error"}>
-              {checked.valid ? <T>Backup is valid</T> : <T>Backup is not valid</T>}
+            <Badge variant={verification.valid ? "success" : "error"}>
+              {verification.valid ? <T>Backup is valid</T> : <T>Backup is not valid</T>}
             </Badge>
           </div>
           <dl className="flex flex-col gap-1">
-            <HermesFact label={<T>Backup ID</T>}>{checked.manifest.backupId}</HermesFact>
+            <HermesFact label={<T>Backup ID</T>}>{verification.manifest.backupId}</HermesFact>
             <HermesFact label={<T>Date</T>}>
-              <HermesDate value={checked.manifest.createdAt} />
+              <HermesDate value={verification.manifest.createdAt} />
             </HermesFact>
-            <HermesFact label={<T>SHA-256 hash</T>}>{checked.manifest.sha256}</HermesFact>
-            <HermesFact label={<T>Problems found</T>}>{linesValue(checked.problems)}</HermesFact>
+            <HermesFact label={<T>SHA-256 hash</T>}>{verification.manifest.sha256}</HermesFact>
+            <HermesFact label={<T>Problems found</T>}>
+              {linesValue(verification.problems)}
+            </HermesFact>
           </dl>
+          {refused ? (
+            <Muted>
+              <T>A backup that failed its check cannot be restored.</T>
+            </Muted>
+          ) : null}
         </div>
       )}
       <HermesConfirm
@@ -1202,7 +1211,7 @@ function BackupsSection({ workspace }: TabProps) {
           </T>
         }
         confirm={<T>Restore and reload</T>}
-        busy={busy || target === ""}
+        busy={busy || target === "" || refused}
         onConfirm={() => void restore()}
       />
       {restored === null ? null : (

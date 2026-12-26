@@ -20,6 +20,8 @@ export const COLLECTIONS = [
   "supervision",
   "learningLog",
   "briefingManifests",
+  "t3Links",
+  "handoffCheckpoints",
 ] as const;
 export type Collection = (typeof COLLECTIONS)[number];
 

@@ -11,7 +11,7 @@ import {
 import { HERMES_WS_METHODS } from "@t3tools/contracts/hermesRpc";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { shownPercent } from "./hermesForm";
+import { shownCompletion, shownPercent } from "./hermesForm";
 import { classifyHermesError, createIdempotencyKey, HERMES_RPC_METHOD_LIST } from "./hermesRpc";
 
 const READS = [
@@ -24,14 +24,17 @@ const READS = [
   "hermes.backup.verify",
   "hermes.context.preview",
   "hermes.context.manifests",
+  "hermes.links.list",
+  "hermes.handoffs.list",
+  "hermes.metrics.fatigue",
 ];
 
 describe("Hermes RPC bindings", () => {
-  it("binds every contract method exactly once: 9 reads and 22 writes", () => {
+  it("binds every contract method exactly once: 12 reads and 27 writes", () => {
     expect(HERMES_RPC_METHOD_LIST.toSorted()).toEqual(Object.values(HERMES_WS_METHODS).toSorted());
-    expect(HERMES_RPC_METHOD_LIST).toHaveLength(31);
+    expect(HERMES_RPC_METHOD_LIST).toHaveLength(39);
     const writes = HERMES_RPC_METHOD_LIST.filter((tag) => !READS.includes(tag));
-    expect(writes).toHaveLength(22);
+    expect(writes).toHaveLength(27);
   });
 });
 
@@ -175,5 +178,30 @@ describe("shownPercent", () => {
     [100, 100],
   ])("shows %d as %d", (value, shown) => {
     expect(shownPercent(value)).toBe(shown);
+  });
+
+  it.each([100, 99.99999999999999, 99.96])("never shows %d as 100 while work is left", (value) => {
+    expect(shownPercent(value, false)).toBe(99.9);
+  });
+});
+
+describe("shownCompletion", () => {
+  /** What the server averages for two activities, of which only the first one is complete. */
+  const half = (done: number, left: number) => ({
+    completion: (100 * done) / (done + left),
+    done: 1,
+    count: 2,
+  });
+
+  it.each([
+    // The weight left is lighter than a float can tell from nothing, and it is still left.
+    [half(200_000_000_000, 0.001), 99.9],
+    [half(1e17, 1), 99.9],
+    [half(3, 1), 75],
+    [{ completion: 99.99999999999999, done: 3, count: 3 }, 100],
+    [{ completion: 100, done: 2, count: 2 }, 100],
+    [{ completion: 0, done: 0, count: 0 }, 0],
+  ])("shows %j as %d", (progress, shown) => {
+    expect(shownCompletion(progress)).toBe(shown);
   });
 });

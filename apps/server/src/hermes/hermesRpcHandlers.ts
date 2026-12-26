@@ -2,16 +2,19 @@ import { HERMES_WS_METHODS } from "@t3tools/contracts/hermesRpc";
 
 import type { HermesSession } from "./authorize.ts";
 import type { HermesService } from "./HermesService.ts";
+import type { ObserveT3 } from "./hermesT3Observer.ts";
 import type { DispatchToThread } from "./hermesThreadDispatch.ts";
 
 /**
  * Hands each call to the service with the session that made it, which no input can name. Without
- * `dispatchToThread`, a briefing can only be exported.
+ * `dispatchToThread`, a briefing can only be exported. Without `observeT3`, every link is
+ * unavailable, and an unfinished send stays reserved.
  */
 export const makeHermesRpcHandlers = (
   hermes: HermesService["Service"],
   session: HermesSession,
   dispatchToThread?: DispatchToThread,
+  observeT3?: ObserveT3,
 ) => {
   type Input<Method extends keyof typeof hermes> = Parameters<(typeof hermes)[Method]>[1];
   return {
@@ -32,6 +35,11 @@ export const makeHermesRpcHandlers = (
       hermes.contextPreview(session, input),
     [HERMES_WS_METHODS.contextManifests]: (input: Input<"contextManifests">) =>
       hermes.contextManifests(session, input),
+    [HERMES_WS_METHODS.linksList]: (input: Input<"linksList">) => hermes.linksList(session, input),
+    [HERMES_WS_METHODS.handoffsList]: (input: Input<"handoffsList">) =>
+      hermes.handoffsList(session, input),
+    [HERMES_WS_METHODS.fatigueGet]: (input: Input<"fatigueGet">) =>
+      hermes.fatigueGet(session, input),
     [HERMES_WS_METHODS.projectsCreate]: (input: Input<"projectsCreate">) =>
       hermes.projectsCreate(session, input),
     [HERMES_WS_METHODS.projectsUpdate]: (input: Input<"projectsUpdate">) =>
@@ -76,5 +84,15 @@ export const makeHermesRpcHandlers = (
       hermes.backupRestore(session, input),
     [HERMES_WS_METHODS.contextSend]: (input: Input<"contextSend">) =>
       hermes.contextSend(session, input, dispatchToThread),
+    [HERMES_WS_METHODS.linksCreate]: (input: Input<"linksCreate">) =>
+      hermes.linksCreate(session, input),
+    [HERMES_WS_METHODS.linksDelete]: (input: Input<"linksDelete">) =>
+      hermes.linksDelete(session, input),
+    [HERMES_WS_METHODS.linksReconcile]: (input: Input<"linksReconcile">) =>
+      hermes.linksReconcile(session, input, observeT3),
+    [HERMES_WS_METHODS.linksCaptureEvidence]: (input: Input<"linksCaptureEvidence">) =>
+      hermes.linksCaptureEvidence(session, input),
+    [HERMES_WS_METHODS.handoffsCreate]: (input: Input<"handoffsCreate">) =>
+      hermes.handoffsCreate(session, input),
   };
 };

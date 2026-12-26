@@ -8,10 +8,12 @@ import {
   HermesDependency,
   HermesEvent,
   HermesEvidence,
+  HermesHandoffCheckpoint,
   HermesMilestone,
   HermesNode,
   HermesProject,
   HermesSnapshot,
+  HermesT3Link,
 } from "@t3tools/contracts/hermesDomain";
 import { BRIEFING_CATEGORIES } from "@t3tools/hermes-core/briefing";
 import { PROFILES } from "@t3tools/hermes-core/context";
@@ -34,6 +36,8 @@ const HUMAN = [
   "decisions",
   "evidence",
   "snapshots",
+  "t3Links",
+  "handoffCheckpoints",
 ];
 /** The server writes these, and a session may only read them. */
 const READ_ONLY = ["events", "briefingManifests"];
@@ -75,9 +79,9 @@ const refused = (reason: string, path?: string) =>
     : { allowed: false, reason, path };
 
 describe("HERMES_PERMISSIONS covers the whole Hermes schema", () => {
-  it("classifies 19 collections: 8 human, 2 read-only, 9 denied", () => {
+  it("classifies 21 collections: 10 human, 2 read-only, 9 denied", () => {
     expect(Object.keys(HERMES_PERMISSIONS).sort()).toEqual(Object.keys(SCHEMA).sort());
-    expect(collections).toHaveLength(19);
+    expect(collections).toHaveLength(21);
     expect(withAccess("human").sort()).toEqual([...HUMAN].sort());
     expect(withAccess("read_only")).toEqual(READ_ONLY);
     expect(withAccess("denied").sort()).toEqual([...DENIED].sort());
@@ -106,11 +110,11 @@ describe("HERMES_PERMISSIONS covers the whole Hermes schema", () => {
     },
   );
 
-  it("lists 244 transitions in all", () => {
+  it("lists 274 transitions in all", () => {
     const rules = collections.flatMap(([, policy]) => Object.values(policy.fields));
     expect(
       rules.flatMap((rule) => (typeof rule === "object" ? rule.transitions : [])),
-    ).toHaveLength(244);
+    ).toHaveLength(274);
   });
 
   it.each(collections)("stamps each authorship field of %s", (_collection, policy) => {
@@ -130,6 +134,8 @@ describe("HERMES_PERMISSIONS covers the whole Hermes schema", () => {
     ["snapshots", HermesSnapshot],
     ["events", HermesEvent],
     ["briefingManifests", HermesBriefingManifest],
+    ["t3Links", HermesT3Link],
+    ["handoffCheckpoints", HermesHandoffCheckpoint],
   ] as const)("publishes the fields of %s as the schema declares them", (collection, contract) => {
     expect(Object.keys(contract.fields).sort()).toEqual(Object.keys(SCHEMA[collection]).sort());
   });
@@ -157,9 +163,9 @@ describe("authorizeHermesOperation", () => {
     expect(authorize({ collection, action: "read" }).allowed).toBe(true);
   });
 
-  it("refuses every field in the act that sends a briefing", () => {
+  it.each(["brief", "reconcile"])("refuses every field in the act %s of a project", (action) => {
     const current = { id: "p1" };
-    const act = { collection: "projects", action: "brief", current };
+    const act = { collection: "projects", action, current };
     expect(authorize(act).allowed).toBe(true);
     expect(authorize({ ...act, fields: { name: "Outro" } })).toEqual(
       refused("field_outside_act", "name"),
@@ -174,11 +180,14 @@ describe("authorizeHermesOperation", () => {
     ["decisions", "delete"],
     ["evidence", "update"],
     ["dependencies", "update"],
+    ["t3Links", "update"],
+    ["handoffCheckpoints", "update"],
+    ["handoffCheckpoints", "delete"],
   ])("refuses, on %s, to %s", (collection, action) => {
     expect(authorize({ collection, action })).toEqual(refused("action_not_allowed"));
   });
 
-  it.each(["read", "create", "update", "delete", "restore", "brief"])(
+  it.each(["read", "create", "update", "delete", "restore", "brief", "reconcile"])(
     "refuses an MCP client that holds both scopes: %s",
     (action) => {
       const session = { ...operator, subject: "mcp-client" };
@@ -194,6 +203,7 @@ describe("authorizeHermesOperation", () => {
     { action: "backup", scopes: [AuthOrchestrationReadScope] },
     { action: "restore", scopes: [AuthOrchestrationReadScope] },
     { action: "brief", scopes: [AuthOrchestrationReadScope] },
+    { action: "reconcile", scopes: [AuthOrchestrationReadScope] },
   ])("refuses to $action without its scope", ({ action, scopes }) => {
     const session = { ...operator, scopes };
     expect(authorize({ session, collection: "projects", action })).toEqual(
@@ -276,6 +286,40 @@ describe("authorizeHermesOperation", () => {
     ).toEqual(targets.map(({ path }) => refused(reason, path)));
   });
 
+  it("creates a link and a checkpoint from what a session may declare, and nothing else", () => {
+    const linkFields = {
+      node: "n1",
+      environment: "local",
+      targetKind: "run",
+      externalId: "run-1",
+      role: "primary",
+      parentThreadId: "thread-1",
+    };
+    const handoffFields = {
+      node: "n1",
+      environment: "local",
+      fromThreadId: "thread-1",
+      toThreadId: "thread-2",
+      manifestId: "brf-1",
+      summary: "Resumo",
+    };
+    const create = (collection: string, fields: Readonly<Record<string, unknown>>) =>
+      authorize({ collection, action: "create", fields });
+    expect(create("t3Links", linkFields).allowed).toBe(true);
+    expect(create("handoffCheckpoints", handoffFields).allowed).toBe(true);
+    for (const name of ["transcript", "messages", "prompt"]) {
+      expect(create("t3Links", { ...linkFields, [name]: "texto" })).toEqual(
+        refused("undeclared_field", name),
+      );
+    }
+    expect(create("t3Links", { ...linkFields, lastObservedStatus: "completed" })).toEqual(
+      refused("server_field", "lastObservedStatus"),
+    );
+    expect(create("handoffCheckpoints", { ...handoffFields, deliveryRevision: 9 })).toEqual(
+      refused("server_field", "deliveryRevision"),
+    );
+  });
+
   it("refuses a server value nested in a field that the client may write", () => {
     const fields = { blocked: { reason: "A", source: "github" } };
     expect(authorize({ collection: "nodes", action: "create", fields })).toEqual(
@@ -325,6 +369,9 @@ describe("authorizeHermesOperation", () => {
     ["evidence", "verify", "verification", "verified", "declared"],
     ["evidence", "verify", "verification", "verified", "verified"],
     ["evidence", "verify", "verification", "declared", "imported"],
+    ["t3Links", "create", "state", undefined, "active"],
+    ["t3Links", "create", "state", undefined, "orphan"],
+    ["handoffCheckpoints", "create", "governance", undefined, "governed"],
   ])("refuses, on %s, to %s with %s from %s to %s", (collection, action, field, from, to) => {
     const current = from === undefined ? undefined : { id: "r1", p: "p1", [field]: from };
     expect(authorize({ collection, action, fields: { [field]: to }, current })).toEqual(

@@ -36,6 +36,16 @@
       "cwd": "packages/contracts",
       "copy": ["packages/contracts"],
       "tests": ["src/hermesRpc.test.ts"]
+    },
+    "hermes-reconciliation": {
+      "cwd": "packages/hermes-core",
+      "copy": ["packages/hermes-core"],
+      "tests": ["test/reconciliation.test.ts"]
+    },
+    "hermes-continuity": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes"],
+      "tests": ["src/hermes/HermesContinuity.integration.test.ts"]
     }
   },
   "mutations": [
@@ -269,6 +279,62 @@
       "suite": "hermes-briefing",
       "find": "        if (!addItem(key, node.id, label, issueBlock(node))) continue;",
       "replace": "        if (!addItem(key, node.id, node.title, issueBlock(node))) continue;"
+    },
+    {
+      "id": "t3-by03-hide-external-child-runs",
+      "target": "packages/hermes-core/src/reconciliation.ts",
+      "suite": "hermes-reconciliation",
+      "find": "      .filter((run) => !isLinked(links, run))\n",
+      "replace": "      .filter(() => false)\n"
+    },
+    {
+      "id": "t3-by04-unreachable-becomes-orphan",
+      "target": "packages/hermes-core/src/reconciliation.ts",
+      "suite": "hermes-reconciliation",
+      "find": "if (observation === undefined || observation.presence === \"unreachable\") return \"unavailable\";",
+      "replace": "if (observation === undefined || observation.presence === \"unreachable\") return \"orphan\";"
+    },
+    {
+      "id": "t3-by07-hide-ungoverned-handoffs",
+      "target": "packages/hermes-core/src/reconciliation.ts",
+      "suite": "hermes-reconciliation",
+      "find": "ungoverned(observations.handoffs, checkpoints).map(",
+      "replace": "ungoverned([], checkpoints).map("
+    },
+    {
+      "id": "t3-by07-allow-missing-manifest",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "hermes-continuity",
+      "find": "      if (manifest === null) throw notFound(\"briefingManifests\", values.manifestId);\n",
+      "replace": ""
+    },
+    {
+      "id": "t3-by12-reconciliation-advances-state",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "hermes-continuity",
+      "find": "      context.state.t3Links = [...found.links];\n",
+      "replace": "      context.state.t3Links = [...found.links];\n      for (const node of context.state.nodes) node.execution = \"executed\";\n"
+    },
+    {
+      "id": "t3-r01-release-unavailable-dispatch",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "hermes-continuity",
+      "find": "      if (outcome === \"unavailable\") continue;\n",
+      "replace": ""
+    },
+    {
+      "id": "t3-fatigue-count-one-invalidation-per-node",
+      "target": "packages/hermes-core/src/reconciliation.ts",
+      "suite": "hermes-reconciliation",
+      "find": "        invalidations: history.length,\n",
+      "replace": "        invalidations: Math.min(1, history.length),\n"
+    },
+    {
+      "id": "t3-nb02-uncapped-completion",
+      "target": "apps/web/src/hermes/hermesForm.ts",
+      "suite": "hermes-web",
+      "find": "  allowHundred && value",
+      "replace": "  value"
     }
   ]
 }

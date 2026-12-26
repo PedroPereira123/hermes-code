@@ -94,6 +94,25 @@ const briefingSend = {
   consentSha256: "a".repeat(64),
 };
 
+const linkData = {
+  node: "n1",
+  environment: "local",
+  targetKind: "child_run",
+  externalId: "run-1",
+  role: "primary",
+  parentRunId: "run-0",
+  parentThreadId: "thread-1",
+  worktreePath: "C:/projetos/etapa",
+};
+const handoffData = {
+  node: "n1",
+  environment: "local",
+  fromThreadId: "thread-1",
+  toThreadId: "thread-2",
+  manifestId: "brf-1",
+  summary: "O que falta fazer",
+};
+
 const reads: Array<[Tag, unknown]> = [
   [HERMES_WS_METHODS.projectsList, {}],
   [HERMES_WS_METHODS.projectsGet, project],
@@ -104,6 +123,9 @@ const reads: Array<[Tag, unknown]> = [
   [HERMES_WS_METHODS.backupVerify, { ...project, backupId: "b1" }],
   [HERMES_WS_METHODS.contextPreview, { ...project, ...briefing }],
   [HERMES_WS_METHODS.contextManifests, project],
+  [HERMES_WS_METHODS.linksList, project],
+  [HERMES_WS_METHODS.handoffsList, project],
+  [HERMES_WS_METHODS.fatigueGet, project],
 ];
 // Each input fills in every field of its contract, so a field the table refuses would show.
 const writes: Array<[Tag, unknown]> = [
@@ -186,6 +208,14 @@ const writes: Array<[Tag, unknown]> = [
   [HERMES_WS_METHODS.backupCreate, projectWrite],
   [HERMES_WS_METHODS.backupRestore, { ...projectWrite, backupId: "b1" }],
   [HERMES_WS_METHODS.contextSend, { ...projectWrite, ...briefingSend }],
+  [HERMES_WS_METHODS.linksCreate, { ...projectWrite, data: linkData }],
+  [HERMES_WS_METHODS.linksDelete, existing],
+  [HERMES_WS_METHODS.linksReconcile, projectWrite],
+  [
+    HERMES_WS_METHODS.linksCaptureEvidence,
+    { ...projectWrite, node: "n1", source: { kind: "link", id: "lnk-1" } },
+  ],
+  [HERMES_WS_METHODS.handoffsCreate, { ...projectWrite, data: handoffData }],
 ];
 
 const existingProjectWrites = writes.filter(([tag]) => tag !== HERMES_WS_METHODS.projectsCreate);
@@ -251,9 +281,9 @@ const decodes = (tag: Tag, input: unknown) => {
 };
 
 describe("Hermes RPC authorization", () => {
-  it("covers all 31 methods: 9 reads and 22 writes", () => {
-    expect(reads).toHaveLength(9);
-    expect(writes).toHaveLength(22);
+  it("covers all 39 methods: 12 reads and 27 writes", () => {
+    expect(reads).toHaveLength(12);
+    expect(writes).toHaveLength(27);
     expect([...reads, ...writes].map(([tag]) => tag).sort()).toEqual(
       Object.values(HERMES_WS_METHODS).sort(),
     );
@@ -359,6 +389,30 @@ describe("Hermes RPC inputs are strict", () => {
     }),
   );
 
+  it.each([
+    { transcript: "conversa" },
+    { messages: [] },
+    { state: "active" },
+    { provenance: "cliente" },
+    { targetKind: "message" },
+    { role: "outro" },
+    { externalId: "" },
+  ])("refuses a link with %j", (change) => {
+    const input = { ...projectWrite, data: { ...linkData, ...change } };
+    expect(decodes(HERMES_WS_METHODS.linksCreate, input)).toBe("Failure");
+  });
+
+  it.each([
+    { governance: "ungoverned" },
+    { manifestSha256: "a".repeat(64) },
+    { deliveryRevision: 2 },
+    { manifestId: undefined },
+    { transcript: "conversa" },
+  ])("refuses a handoff with %j", (change) => {
+    const input = { ...projectWrite, data: { ...handoffData, ...change } };
+    expect(decodes(HERMES_WS_METHODS.handoffsCreate, input)).toBe("Failure");
+  });
+
   it("creates a project without a revision or a lineage, which it does not have yet", () => {
     const input = { ...project, idempotencyKey: "k1", data: projectData };
     expect(decodes(HERMES_WS_METHODS.projectsCreate, input)).toBe("Success");
@@ -367,8 +421,8 @@ describe("Hermes RPC inputs are strict", () => {
     );
   });
 
-  it("covers all 21 writes to an existing project", () => {
-    expect(existingProjectWrites).toHaveLength(21);
+  it("covers all 26 writes to an existing project", () => {
+    expect(existingProjectWrites).toHaveLength(26);
   });
 
   it.effect.each(existingProjectWrites)(

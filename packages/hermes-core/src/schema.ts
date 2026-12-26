@@ -39,6 +39,10 @@ export const STATE_VALUES = {
   runState: Object.keys(RUN_STATES),
   supervisionKind: ["guidance", "intervention", "curation", "technical_validation"],
   curation: ["candidate"],
+  t3TargetKind: ["thread", "run", "child_run", "worktree"],
+  t3LinkRole: ["primary", "additional"],
+  t3LinkState: ["active", "orphan", "unavailable"],
+  governance: ["governed"],
   flag: [true, false],
 };
 
@@ -225,6 +229,20 @@ export const SCHEMA: Readonly<Record<Collection, Fields>> = {
         ...values("relation", "origin"),
       }),
     ),
+  },
+  t3Links: {
+    ...values("id", "p", "node", "environment", "externalId", "provenance", "parentRunId"),
+    ...values("parentThreadId", "worktreePath", "lastObservedAt", "lastObservedStatus"),
+    ...values("createdAt", "by", "account"),
+    targetKind: en(STATE_VALUES.t3TargetKind),
+    role: en(STATE_VALUES.t3LinkRole),
+    state: en(STATE_VALUES.t3LinkState),
+  },
+  handoffCheckpoints: {
+    ...values("id", "p", "node", "environment", "fromThreadId", "toThreadId", "manifestId"),
+    ...values("manifestSha256", "deliveryRevision", "summary", "provenance"),
+    ...values("at", "by", "account"),
+    governance: en(STATE_VALUES.governance),
   },
 };
 

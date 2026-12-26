@@ -62,7 +62,19 @@ export const formChoices = (form: FormData, name: string) =>
 /**
  * A percentage with one decimal, never rounded up: 99.96 must not read as 100. The server averages
  * by weight in floating point, so a finished group can arrive as 99.99999999999999, which is 100.
- * The tolerance covers that error alone, so any work left, however light, stays under 100.
+ * The tolerance covers that error alone. Work left that is lighter than it rounds to 100 already on
+ * the server, so a caller that knows that some is left says so with `allowHundred`.
  */
-export const shownPercent = (value: number) =>
-  value >= 100 - 1e-12 ? 100 : Math.min(99.9, Math.floor(value * 10 + 1e-11) / 10);
+export const shownPercent = (value: number, allowHundred = true) =>
+  allowHundred && value >= 100 - 1e-12 ? 100 : Math.min(99.9, Math.floor(value * 10 + 1e-11) / 10);
+
+/** Weighted completion, which reads as 100 only once every counted activity is complete. */
+export const shownCompletion = ({
+  completion,
+  done,
+  count,
+}: {
+  readonly completion: number;
+  readonly done: number;
+  readonly count: number;
+}) => shownPercent(completion, !(count > 0 && done < count));

@@ -3,7 +3,7 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
 import { Badge } from "~/components/ui/badge";
 
-import { shownPercent } from "./hermesForm";
+import { shownCompletion, shownPercent } from "./hermesForm";
 import { FORMAL_STATE_LABELS } from "./hermesLabels";
 import type { HermesOutput } from "./hermesRpc";
 
@@ -24,7 +24,7 @@ export function HermesProgressBadges({
   const m = useMessages();
   const formallyComplete = progress.complete && progress.formalState === "complete";
   const execution = shownPercent(progress.execution);
-  const completion = shownPercent(progress.completion);
+  const completion = shownCompletion(progress);
   const looksComplete = (execution === 100 || completion === 100) && !progress.complete;
 
   return (

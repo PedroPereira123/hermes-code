@@ -461,6 +461,119 @@ export const HermesBriefingManifest = Schema.Struct({
   receivedStatus: Schema.Literal("unverified"),
 });
 
+export const HermesT3TargetKind = Schema.Literals(["thread", "run", "child_run", "worktree"]);
+export const HermesT3LinkRole = Schema.Literals(["primary", "additional"]);
+/** A path is longer than an identifier. */
+export const HermesWorktreePath = TrimmedNonEmptyString.check(Schema.isMaxLength(1000));
+
+/** A reference to a session or a worktree of T3. It has no field for anything that was said. */
+export const HermesT3Link = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  node: HermesId,
+  environment: HermesId,
+  targetKind: HermesT3TargetKind,
+  externalId: HermesId,
+  provenance: Schema.String,
+  role: HermesT3LinkRole,
+  /** `unavailable` means that nobody could look, which never makes the target an orphan. */
+  state: HermesLinkState,
+  parentRunId: Schema.optional(HermesId),
+  parentThreadId: Schema.optional(HermesId),
+  worktreePath: Schema.optional(HermesWorktreePath),
+  lastObservedAt: Schema.optional(IsoDateTime),
+  lastObservedStatus: Text,
+  createdAt: IsoDateTime,
+  by: Schema.String,
+  account: Schema.String,
+});
+
+/** A handoff that Hermes governs, bound to the briefing that was sent for it. */
+export const HermesHandoffCheckpoint = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  node: HermesId,
+  environment: HermesId,
+  fromThreadId: HermesId,
+  toThreadId: HermesId,
+  manifestId: HermesId,
+  manifestSha256: HermesSha256,
+  deliveryRevision: HermesSha256,
+  summary: Schema.String,
+  governance: Schema.Literal("governed"),
+  provenance: Schema.String,
+  at: IsoDateTime,
+  by: Schema.String,
+  account: Schema.String,
+});
+
+/** What a reconciliation found. None of it says that any work was done or accepted. */
+export const HermesReconciliationReport = Schema.Struct({
+  projectId: HermesId,
+  lineageId: HermesId,
+  revision: NonNegativeInt,
+  linkState: HermesLinkState,
+  hasChanges: Schema.Boolean,
+  changedLinks: Schema.Array(
+    Schema.Struct({ record: HermesT3Link, previousState: HermesLinkState }),
+  ),
+  /** Runs that T3 started under a linked thread, and that no link refers to. */
+  externalChildRuns: Schema.Array(
+    Schema.Struct({
+      environment: Schema.String,
+      threadId: Schema.String,
+      runId: Schema.String,
+      parentThreadId: Schema.String,
+      status: Text,
+    }),
+  ),
+  /** Handoffs that T3 made on a linked thread without a checkpoint of Hermes. */
+  ungovernedHandoffs: Schema.Array(
+    Schema.Struct({
+      environment: Schema.String,
+      handoffId: Schema.String,
+      fromThreadId: Schema.String,
+      toThreadId: Schema.String,
+      at: Text,
+      governance: Schema.Literal("ungoverned"),
+    }),
+  ),
+  /** Briefings that a crash left unfinished. An `unavailable` one stays reserved. */
+  dispatches: Schema.Array(
+    Schema.Struct({
+      dispatchKey: Schema.String,
+      outcome: Schema.Literals(["accepted", "not_found", "unavailable"]),
+    }),
+  ),
+});
+
+/** How often people had to accept the same work again. */
+export const HermesReapprovalFatigue = Schema.Struct({
+  invalidationsTotal: NonNegativeInt,
+  invalidationsByCause: Schema.Struct({
+    material_edit: NonNegativeInt,
+    criterion_regression: NonNegativeInt,
+    group_scope_change: NonNegativeInt,
+    sync_change: NonNegativeInt,
+    other: NonNegativeInt,
+  }),
+  reapprovalCycles: NonNegativeInt,
+  nodesWithReapproval: NonNegativeInt,
+  staleReviewWarnings: NonNegativeInt,
+  maxDeliveriesOnNode: NonNegativeInt,
+  avgDeliveriesPerAcceptedNode: Schema.Number,
+  perNode: Schema.Array(
+    Schema.Struct({
+      node: HermesId,
+      title: Schema.String,
+      invalidations: NonNegativeInt,
+      reapprovals: NonNegativeInt,
+      deliveries: NonNegativeInt,
+      reviewStale: Schema.Boolean,
+    }),
+  ),
+});
+
 const HermesDenialReason = Schema.Literals([
   "mcp_client",
   "undeclared_collection",

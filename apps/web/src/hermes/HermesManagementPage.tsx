@@ -27,6 +27,7 @@ import { useEnvironmentCatalogReady, usePrimaryEnvironment } from "../state/envi
 import { useAtomCommand } from "../state/use-atom-command";
 import { HermesSection, type HermesWorkspace, type HermesWriteBase } from "./HermesFormControls";
 import { HermesContextTab } from "./HermesContextTab";
+import { HermesContinuityTab } from "./HermesContinuityTab";
 import {
   HermesApprovalsTab,
   HermesDecisionsTab,
@@ -183,6 +184,20 @@ function ErrorFacts({ error }: { readonly error: HermesUiError }) {
       </p>
     );
   }
+  if (error.collection === "t3Links") {
+    return (
+      <p>
+        <T>This activity already has a link to this session.</T>
+      </p>
+    );
+  }
+  if (error.collection === "evidence") {
+    return (
+      <p>
+        <T>This activity already has this evidence.</T>
+      </p>
+    );
+  }
   if (error.expectedRevision !== null && error.currentRevision !== null) {
     return (
       <p>
@@ -241,6 +256,7 @@ const TABS = [
   "decisions",
   "milestones",
   "context",
+  "continuity",
   "history",
 ] as const;
 type Tab = (typeof TABS)[number];
@@ -252,6 +268,7 @@ const TAB_PANELS: Record<Tab, (props: { readonly workspace: HermesWorkspace }) =
   decisions: HermesDecisionsTab,
   milestones: HermesMilestonesTab,
   context: HermesContextTab,
+  continuity: HermesContinuityTab,
   history: HermesHistoryTab,
 };
 
@@ -274,6 +291,7 @@ function HermesTabs({ workspace }: { readonly workspace: HermesWorkspace }) {
     decisions: gt`Decisions`,
     milestones: gt`Milestones`,
     context: gt({ context: "tab that prepares a briefing" })`Context`,
+    continuity: gt`Sessions and continuity`,
     history: gt`History and backups`,
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -327,9 +345,11 @@ function HermesTabs({ workspace }: { readonly workspace: HermesWorkspace }) {
 function HermesSession({
   rpc,
   canSendBriefing,
+  environmentId,
 }: {
   readonly rpc: HermesClient;
   readonly canSendBriefing: boolean;
+  readonly environmentId?: string;
 }) {
   const [view, setView] = useState<View>({ status: "loading" });
   const [failure, setFailure] = useState<HermesUiError | null>(null);
@@ -429,6 +449,7 @@ function HermesSession({
     roadmap,
     busy,
     canSendBriefing,
+    environmentId,
     write: async <A,>(operation: string, run: (base: HermesWriteBase) => Promise<A>) => {
       setBusy(true);
       const written = await settle(() =>
@@ -447,8 +468,9 @@ function HermesSession({
       await reload(roadmap.projectId);
       return written.value;
     },
-    read: async <A,>(run: () => Promise<A>) => {
+    read: async <A,>(run: () => Promise<A>, isCurrent = () => true) => {
       const answer = await settle(run);
+      if (!isCurrent()) return null;
       if (answer.ok) return answer.value;
       setFailure(answer.error);
       return null;
@@ -505,7 +527,9 @@ function HermesSession({
 function LiveHermesSession({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const [rpc] = useState(() => createLiveHermesClient(appAtomRegistry, environmentId));
   const canSendBriefing = useAtomValue(hermesContextSendPermissionAtom(environmentId));
-  return <HermesSession rpc={rpc} canSendBriefing={canSendBriefing} />;
+  return (
+    <HermesSession rpc={rpc} canSendBriefing={canSendBriefing} environmentId={environmentId} />
+  );
 }
 
 /** Hermes of the primary environment, or the reason it cannot be shown. */

@@ -75,7 +75,7 @@ const twoProjects = Effect.fn("twoProjects")(function* () {
 type Seeded = Effect.Success<ReturnType<typeof twoProjects>>;
 
 describe("every method", () => {
-  it.effect("creates, reads, changes, and deletes through all 31 methods", () =>
+  it.effect("creates, reads, changes, and deletes through all 39 methods", () =>
     Effect.gen(function* () {
       const { service } = yield* openHermes();
       const client = makeClient(service, "p1");
@@ -217,6 +217,37 @@ describe("every method", () => {
       expect(yield* read("contextManifests")).toMatchObject({
         manifests: [{ record: { id: recordId(sent), sentSha256: preview.presentedSha256 } }],
       });
+
+      const session = { node: second, environment: "local" };
+      const thread = recordId(
+        yield* write("linksCreate", {
+          data: { ...session, targetKind: "thread", externalId: "thread-1", role: "primary" },
+        }),
+      );
+      // Nothing answers for T3 in this test, so the link is unavailable and not an orphan.
+      expect(yield* write("linksReconcile")).toMatchObject({
+        value: { hasChanges: true, changedLinks: [{ record: { id: thread } }] },
+      });
+      expect(yield* read("linksList")).toMatchObject({
+        links: [{ record: { id: thread, state: "unavailable", by: AUTHORSHIP } }],
+      });
+      const captured = recordId(
+        yield* write("linksCaptureEvidence", {
+          node: second,
+          source: { kind: "link", id: thread },
+        }),
+      );
+      yield* write("evidenceDelete", { id: captured });
+      const handoff = { fromThreadId: "thread-1", toThreadId: "thread-2", summary: "Falta testar" };
+      yield* write("handoffsCreate", {
+        data: { ...session, ...handoff, manifestId: recordId(sent) },
+      });
+      expect(yield* read("handoffsList")).toMatchObject({
+        handoffs: [{ record: { manifestSha256: preview.presentedSha256, by: AUTHORSHIP } }],
+      });
+      yield* write("linksDelete", { id: thread });
+      expect(yield* read("linksList")).toEqual({ links: [] });
+      expect(yield* read("fatigueGet")).toMatchObject({ invalidationsTotal: 0 });
 
       const backup = yield* write("backupCreate");
       yield* client.refresh();

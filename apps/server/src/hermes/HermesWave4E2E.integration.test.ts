@@ -200,6 +200,12 @@ const signIn = Effect.fn("signIn")(function* (server: Server) {
   };
 });
 
+/** The identity of this server, which a link has to name to be observed at all. */
+const environmentOf = async ({ origin }: Server): Promise<string> => {
+  const response = await fetch(`${origin}/.well-known/t3/environment`);
+  return ((await response.json()) as Json).environmentId;
+};
+
 const start = Effect.fn("start")(function* (base: string) {
   const server = yield* spawnServer(base);
   expect(yield* Effect.promise(() => server.listening), server.output()).toBe(true);
@@ -315,8 +321,71 @@ type Client = ReturnType<typeof makeClient>;
 const progressIn = (roadmap: Json, id: string): Json =>
   roadmap.nodes.find(({ record }: Json) => record.id === id)?.progress;
 
+/** T3-3: links, a governed handoff, and candidate evidence, observed by the running server. */
+async function followSessions(
+  { read, write, create }: Client,
+  {
+    base,
+    environment,
+    node,
+    manifest,
+  }: Record<"base" | "environment" | "node", string> & {
+    readonly manifest: Json;
+  },
+) {
+  const link = (targetKind: string, externalId: string, at = environment) =>
+    create("linksCreate", { node, environment: at, targetKind, externalId, role: "primary" });
+  const earlier = await link("thread", "thread-de-outra-maquina", "outra-maquina");
+  const gone = await link("thread", "thread-ausente");
+  const worktree = await link("worktree", base);
+  const spare = await link("run", "run-extra");
+  await write("linksDelete", { id: spare });
+
+  const handoff = await write("handoffsCreate", {
+    data: {
+      node,
+      environment,
+      fromThreadId: "thread-ausente",
+      toThreadId: "thread-seguinte",
+      manifestId: manifest.id,
+      summary: "Falta conferir a entrega",
+    },
+  });
+  expect(handoff.record).toMatchObject({
+    manifestSha256: manifest.sentSha256,
+    governance: "governed",
+    by: AUTHORSHIP,
+  });
+
+  const before = await read("roadmapGet");
+  const report = await write("linksReconcile");
+  expect(report).toMatchObject({ hasChanges: true, externalChildRuns: [], dispatches: [] });
+  const { links } = await read("linksList");
+  expect(links.map(({ record }: Json) => [record.id, record.role, record.state])).toEqual([
+    [earlier, "additional", "unavailable"],
+    [gone, "primary", "orphan"],
+    [worktree, "primary", "active"],
+  ]);
+  const again = await write("linksReconcile");
+  expect(again).toMatchObject({ hasChanges: false, revision: report.revision });
+
+  const { record: evidence } = await write("linksCaptureEvidence", {
+    node,
+    source: { kind: "link", id: gone },
+  });
+  expect(evidence).toMatchObject({ verification: "declared", submitted: false });
+  const after = await read("roadmapGet");
+  expect(after.progress).toEqual(before.progress);
+  expect(progressIn(after, node)).toEqual(progressIn(before, node));
+  return String(evidence.id);
+}
+
 /** A8: one person takes a whole project from its creation to its formal conclusion. */
-async function completeProject(client: Client, temporary: Client) {
+async function completeProject(
+  client: Client,
+  temporary: Client,
+  place: Record<"base" | "environment", string>,
+) {
   const { read, write, create, approve } = client;
   await write("projectsCreate", { data: { name: "Projeto sintético" } });
   await temporary.write("projectsCreate", { data: { name: "Projeto temporário" } });
@@ -428,17 +497,22 @@ async function completeProject(client: Client, temporary: Client) {
     receivedStatus: "unverified",
   });
 
+  const candidate = await followSessions(client, { ...place, node: w3, manifest: briefing });
+
   await write("snapshotsCreate", { data: { label: "Entrega" } });
   const { backupId } = await write("backupCreate");
   expect(await read("backupVerify", { backupId })).toMatchObject({ valid: true, problems: [] });
   await temporary.write("projectsDelete");
 
   return {
-    ids: { group, w3, w1, milestone, evidence, decision },
+    ids: { group, w3, w1, milestone, evidence, decision, candidate },
     backupId: String(backupId),
     roadmap: await read("roadmapGet"),
     snapshots: await read("snapshotsList"),
     manifests: await read("contextManifests"),
+    links: await read("linksList"),
+    handoffs: await read("handoffsList"),
+    fatigue: await read("fatigueGet"),
     events: (await read("eventsList", { limit: 200 })).events as ReadonlyArray<Json>,
   };
 }
@@ -477,6 +551,7 @@ async function readProjectBack({ succeed, read, refresh }: Client, before: Compl
           verifiedBy: AUTHORSHIP,
         },
       },
+      { record: { id: ids.candidate, verification: "declared", submitted: false } },
     ],
     decisions: [
       {
@@ -508,12 +583,20 @@ async function readProjectBack({ succeed, read, refresh }: Client, before: Compl
     snapshots: [{ record: { label: "Entrega", metrics: { completion: 100, done: 2, count: 2 } } }],
   });
   expect(await read("contextManifests")).toEqual(before.manifests);
+  expect(await read("linksList")).toEqual(before.links);
+  expect(await read("handoffsList")).toEqual(before.handoffs);
+  expect(await read("fatigueGet")).toEqual(before.fatigue);
   expect(await read("backupVerify", { backupId })).toMatchObject({ valid: true, problems: [] });
 }
 
 /** A9: the backup of the first process undoes what the second one wrote. */
 async function restoreLive({ position, send, read, write }: Client, before: Completed) {
   const { lineageId: _lineage, revision: _revision, ...content } = before.roadmap;
+  // The same server came back, so it sees the same sessions and records nothing.
+  expect(await write("linksReconcile")).toMatchObject({
+    hasChanges: false,
+    revision: before.roadmap.revision,
+  });
   const stale = {
     projectId: PROJECT,
     idempotencyKey: "a9-extra",
@@ -577,7 +660,9 @@ describe.skipIf(!NodeFS.existsSync(BIN))("built server, two runs", () => {
           const rpc = yield* connect(server);
           const client = makeClient(rpc, journal, PROJECT, "a8");
           const temporary = makeClient(rpc, journal, TEMPORARY, "a8");
-          const result = yield* Effect.promise(() => completeProject(client, temporary));
+          const result = yield* Effect.promise(async () =>
+            completeProject(client, temporary, { base, environment: await environmentOf(server) }),
+          );
           yield* stop(server);
           return result;
         }),
@@ -609,7 +694,7 @@ describe.skipIf(!NodeFS.existsSync(BIN))("built server, two runs", () => {
       expect(leaking.map((path) => NodePath.basename(path))).toEqual([]);
 
       expect([...journal.tags].toSorted()).toEqual(Object.values(HERMES_WS_METHODS).toSorted());
-      expect(journal.tags.size).toBe(31);
+      expect(journal.tags.size).toBe(39);
     }),
   );
 });

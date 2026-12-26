@@ -91,6 +91,9 @@ const RUN_STATE = [
   "finished",
 ];
 const SUPERVISION_KIND = ["guidance", "intervention", "curation", "technical_validation"];
+const T3_TARGET_KIND = ["thread", "run", "child_run", "worktree"];
+const T3_LINK_ROLE = ["primary", "additional"];
+const T3_LINK_STATE = ["active", "orphan", "unavailable"];
 
 const transitions = (
   values: ReadonlyArray<EnumValue>,
@@ -102,6 +105,7 @@ const transitions = (
 });
 const always = () => true;
 const never = () => false;
+const onCreation = (from: EnumValue | null) => from === null;
 
 const all = (rule: HermesFieldRule, ...paths: ReadonlyArray<string>) =>
   Object.fromEntries(paths.map((path) => [path, rule]));
@@ -142,6 +146,8 @@ export const HERMES_PERMISSIONS: Readonly<Record<HermesCollection, CollectionPol
       backup: { access: "write", fields: [] },
       restore: { access: "write", fields: [] },
       brief: { access: "write", fields: [] },
+      // It names no field, because a session never says what T3 answered.
+      reconcile: { access: "write", fields: [] },
     },
     fields: {
       ...all("key", "id"),
@@ -401,6 +407,46 @@ export const HERMES_PERMISSIONS: Readonly<Record<HermesCollection, CollectionPol
     locks: [],
     // Only a governed send appends one, in the name of the session that consented to it.
     stamps: [{ action: "append", set: { at: "now", by: "authorship", account: "subject" } }],
+  },
+  t3Links: {
+    rpcAccess: "human",
+    read: true,
+    create: true,
+    update: false,
+    delete: true,
+    acts: {},
+    fields: {
+      ...all("key", "id", "p"),
+      ...all("fixed", "node", "environment", "externalId", "parentRunId", "parentThreadId"),
+      ...all("fixed", "worktreePath"),
+      targetKind: transitions(T3_TARGET_KIND, onCreation),
+      role: transitions(T3_LINK_ROLE, onCreation),
+      // Only a reconciliation moves it, from what T3 answered to the server.
+      state: transitions(T3_LINK_STATE, never),
+      ...all("server", "provenance", "lastObservedAt", "lastObservedStatus"),
+      ...all("stamp", "createdAt", "by", "account"),
+    },
+    locks: [],
+    stamps: [{ action: "create", set: { createdAt: "now", by: "authorship", account: "subject" } }],
+  },
+  handoffCheckpoints: {
+    rpcAccess: "human",
+    read: true,
+    create: true,
+    update: false,
+    delete: false,
+    acts: {},
+    fields: {
+      ...all("key", "id", "p"),
+      ...all("fixed", "node", "environment", "fromThreadId", "toThreadId", "manifestId"),
+      ...all("fixed", "summary"),
+      // Copied from the stored manifest and the stored delivery, never from the client.
+      ...all("server", "manifestSha256", "deliveryRevision", "provenance"),
+      governance: transitions(["governed"], never),
+      ...all("stamp", "at", "by", "account"),
+    },
+    locks: [],
+    stamps: [{ action: "create", set: { at: "now", by: "authorship", account: "subject" } }],
   },
   agentRuns: denied({
     ...all("denied", "id", "p", "agent", "node", "start", "end", "objective", "handoff"),

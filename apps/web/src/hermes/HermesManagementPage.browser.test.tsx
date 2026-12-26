@@ -22,6 +22,10 @@ type DecisionRecord = Roadmap["decisions"][number]["record"];
 type Method = keyof HermesClient;
 type Preview = HermesOutput<"contextPreview">;
 type Manifest = HermesOutput<"contextSend">["record"];
+type Link = HermesOutput<"linksCreate">["record"];
+type Handoff = HermesOutput<"handoffsCreate">["record"];
+type Report = HermesOutput<"linksReconcile">;
+type Fatigue = HermesOutput<"fatigueGet">;
 
 const AT = "2026-01-02T03:04:05.000Z";
 const PROJECT = "p-1";
@@ -131,6 +135,39 @@ const decision = (id: string, change: Partial<DecisionRecord> = {}): DecisionRec
   ...change,
 });
 
+const t3Link = (id: string, change: Partial<Link> = {}): Link => ({
+  id,
+  p: PROJECT,
+  node: "n-1",
+  environment: "local",
+  targetKind: "thread",
+  externalId: `thread-${id}`,
+  provenance: "Declarado no Hermes",
+  role: "additional",
+  state: "active",
+  createdAt: AT,
+  by: "Ana",
+  account: "session",
+  ...change,
+});
+
+const NO_FATIGUE: Fatigue = {
+  invalidationsTotal: 0,
+  invalidationsByCause: {
+    material_edit: 0,
+    criterion_regression: 0,
+    group_scope_change: 0,
+    sync_change: 0,
+    other: 0,
+  },
+  reapprovalCycles: 0,
+  nodesWithReapproval: 0,
+  staleReviewWarnings: 0,
+  maxDeliveriesOnNode: 0,
+  avgDeliveriesPerAcceptedNode: 0,
+  perNode: [],
+};
+
 const roadmap = (change: Partial<Roadmap> = {}): Roadmap => ({
   projectId: PROJECT,
   lineageId: LINEAGE,
@@ -201,6 +238,10 @@ function fakeHermes(...initial: ReadonlyArray<Roadmap>) {
   let snapshots: HermesOutput<"snapshotsList">["snapshots"] = [];
   let manifests: HermesOutput<"contextManifests">["manifests"] = [];
   let briefingChange: Partial<Preview> = {};
+  let links: ReadonlyArray<Link> = [];
+  let handoffs: ReadonlyArray<Handoff> = [];
+  let found: Partial<Report> = {};
+  let fatigue = NO_FATIGUE;
   const digest = "a".repeat(64);
 
   const answer =
@@ -313,6 +354,9 @@ function fakeHermes(...initial: ReadonlyArray<Roadmap>) {
     })),
     contextPreview: answer("contextPreview", (input) => briefing(input, briefingChange)),
     contextManifests: answer("contextManifests", () => ({ manifests })),
+    linksList: answer("linksList", () => ({ links: links.map(versioned) })),
+    handoffsList: answer("handoffsList", () => ({ handoffs: handoffs.map(versioned) })),
+    fatigueGet: answer("fatigueGet", () => fatigue),
 
     projectsCreate: answer("projectsCreate", ({ projectId, data }) => {
       const empty = roadmap();
@@ -506,6 +550,66 @@ function fakeHermes(...initial: ReadonlyArray<Roadmap>) {
         return [{}, record];
       }),
     ),
+    linksCreate: answer("linksCreate", ({ data, ...base }) =>
+      commit(base, () => {
+        const record = t3Link(`l-${links.length + 1}`, data);
+        links = [...links, record];
+        return [{}, record];
+      }),
+    ),
+    linksDelete: answer("linksDelete", ({ id, ...base }) =>
+      commit(base, () => {
+        links = links.filter((link) => link.id !== id);
+        return [{}, undefined];
+      }),
+    ),
+    linksReconcile: answer("linksReconcile", (base) => {
+      const { hasChanges = false } = found;
+      const { projectId, lineageId, revision } = commit(base, (current) => [
+        hasChanges ? {} : { revision: current.revision },
+        undefined,
+      ]);
+      return {
+        projectId,
+        lineageId,
+        revision,
+        linkState: "active" as const,
+        hasChanges,
+        changedLinks: [],
+        externalChildRuns: [],
+        ungovernedHandoffs: [],
+        dispatches: [],
+        ...found,
+      };
+    }),
+    linksCaptureEvidence: answer("linksCaptureEvidence", ({ node: owner, source, ...base }) =>
+      commit(base, (current) => {
+        const record = evidence(`ev-${current.evidence.length + 1}`, {
+          node: owner,
+          title: `Candidate from ${source.kind}`,
+          submitted: false,
+        });
+        return [{ evidence: [...current.evidence, versioned(record)] }, record];
+      }),
+    ),
+    handoffsCreate: answer("handoffsCreate", ({ data, ...base }) =>
+      commit(base, () => {
+        const record: Handoff = {
+          id: `h-${handoffs.length + 1}`,
+          p: base.projectId,
+          ...data,
+          manifestSha256: PRESENTED,
+          deliveryRevision: digest,
+          governance: "governed",
+          provenance: "Registrado no Hermes",
+          at: AT,
+          by: "Ana",
+          account: "session",
+        };
+        handoffs = [record, ...handoffs];
+        return [{}, record];
+      }),
+    ),
   };
 
   return {
@@ -520,6 +624,16 @@ function fakeHermes(...initial: ReadonlyArray<Roadmap>) {
     },
     setEvents: (next: HermesOutput<"eventsList">["events"]) => {
       events = next;
+    },
+    setLinks: (next: ReadonlyArray<Link>) => {
+      links = next;
+    },
+    /** What the next reconciliations find. */
+    setFindings: (next: Partial<Report>) => {
+      found = next;
+    },
+    setFatigue: (next: Fatigue) => {
+      fatigue = next;
     },
     setBriefing: (change: Partial<Preview>) => {
       briefingChange = change;
@@ -771,6 +885,69 @@ describe("Hermes confirmations belong to one target", () => {
     await userEvent.fill(backupField(screen), "backup-a");
     await expect.element(verification).not.toBeInTheDocument();
   });
+
+  it("drops the late failure of an earlier check, which says nothing about the backup shown", async () => {
+    const hermes = fakeHermes(roadmap());
+    const first = Promise.withResolvers<HermesOutput<"backupVerify">>();
+    const asked = vi.fn<(backupId: string) => void>();
+    await using screen = await renderWith({
+      ...hermes.client,
+      backupVerify: (input) => {
+        asked(input.backupId);
+        return input.backupId === "backup-a" ? first.promise : hermes.client.backupVerify(input);
+      },
+    });
+    await openTab(screen, "History and backups");
+    await userEvent.fill(backupField(screen), "backup-a");
+    await verifyBackup(screen);
+    await vi.waitFor(() => expect(asked).toHaveBeenCalledWith("backup-a"));
+    await userEvent.fill(backupField(screen), "backup-b");
+    await verifyBackup(screen);
+    const verification = screen.getByTestId("hermes-backup-verification");
+    await expect.element(verification).toMatchTextContent("backup-b");
+
+    await act(async () => {
+      first.reject(new HermesUnavailableError({ operation: "backup.verify" }));
+      await first.promise.catch(() => undefined);
+    });
+    await expect.element(verification).toMatchTextContent("Backup is valid");
+    await expect.element(screen.getByTestId("hermes-error-banner")).not.toBeInTheDocument();
+  });
+
+  it("still shows the failure of the check that somebody waits for", async () => {
+    const hermes = fakeHermes(roadmap());
+    hermes.refuseNext("backupVerify", new HermesUnavailableError({ operation: "backup.verify" }));
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "History and backups");
+    await userEvent.fill(backupField(screen), "backup-a");
+    await verifyBackup(screen);
+    await expect.element(screen.getByTestId("hermes-error-banner")).toBeVisible();
+  });
+
+  it("reports a file that holds another backup, and refuses to restore it", async () => {
+    const hermes = fakeHermes(roadmap());
+    const other = await hermes.client.backupVerify({ projectId: PROJECT, backupId: "backup-b" });
+    await using screen = await renderWith({
+      ...hermes.client,
+      backupVerify: async () => ({ ...other, valid: false, problems: ["other_backup"] }),
+    });
+    await openTab(screen, "History and backups");
+    await userEvent.fill(backupField(screen), "backup-a");
+    await verifyBackup(screen);
+    const verification = screen.getByTestId("hermes-backup-verification");
+    await expect.element(verification).toMatchTextContent("Backup is not valid");
+    await expect.element(verification).toMatchTextContent("Problems found");
+    await expect.element(verification).toMatchTextContent("other_backup");
+    await expect.element(verification).toMatchTextContent("cannot be restored");
+    const restore = screen.getByRole("button", { name: "Restore backup" });
+    await expect.element(restore).toBeDisabled();
+
+    // The refusal belongs to that backup, and another one starts without it.
+    await userEvent.fill(backupField(screen), "backup-c");
+    await expect.element(verification).not.toBeInTheDocument();
+    await expect.element(restore).toBeEnabled();
+    expect(hermes.inputs("backupRestore")).toEqual([]);
+  });
 });
 
 describe("Hermes writes against an outdated project", () => {
@@ -831,9 +1008,25 @@ describe("Hermes progress", () => {
     },
     {
       name: "100% executed and complete, but not approved",
-      shown: progress({ execution: 100, completion: 100, formalState: "awaiting_approval" }),
+      shown: progress({
+        execution: 100,
+        completion: 100,
+        done: 1,
+        formalState: "awaiting_approval",
+      }),
       completion: "100%",
       formal: "Awaiting formal approval",
+    },
+    {
+      name: "100% complete by weight, with a light activity still left",
+      shown: progress({
+        execution: 100,
+        completion: (100 * 200_000_000_000) / (200_000_000_000 + 0.001),
+        done: 1,
+        count: 2,
+      }),
+      completion: "99.9%",
+      formal: "Formally open",
     },
     {
       name: "a float just under 100 from weighted averages",
@@ -1661,5 +1854,277 @@ describe("Hermes governed briefings", () => {
     await userEvent.click(screen.getByRole("checkbox", { name: /^Li esta prévia/u }));
     await expect.element(screen.getByRole("button", { name: "Enviar briefing" })).toBeDisabled();
     expect(hermes.inputs("contextSend")).toEqual([]);
+  });
+});
+
+describe("Hermes sessions and continuity", () => {
+  const TAB = "Sessions and continuity";
+  const project = () => roadmap({ nodes: [node("n-1"), node("n-2")] });
+  const report = (screen: Screen) => screen.getByTestId("hermes-reconciliation-report");
+  const reconcile = (screen: Screen) =>
+    userEvent.click(screen.getByRole("button", { name: "Reconcile T3 links" }));
+
+  it("links sessions, captures candidate evidence, and deletes only the reference", async () => {
+    const hermes = fakeHermes(project());
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, TAB);
+    await expect.element(banner(screen)).toBeVisible();
+    await expect
+      .element(screen.getByTestId("hermes-candidate-notice"))
+      .toMatchTextContent("Candidate evidence never concludes, reviews, or approves");
+
+    const create = form(screen, "Link a T3 session");
+    await userEvent.selectOptions(create.getByLabelText("Activity"), "n-2");
+    await userEvent.selectOptions(create.getByLabelText("Kind"), "run");
+    await userEvent.selectOptions(create.getByLabelText("Role"), "primary");
+    await userEvent.fill(create.getByLabelText("T3 identifier"), "run-1");
+    await userEvent.fill(create.getByLabelText("Environment"), "local");
+    await userEvent.click(create.getByRole("button", { name: "Create link" }));
+    // A run without its thread could never be observed, so the page asks for it first.
+    expect(hermes.inputs("linksCreate")).toEqual([]);
+    await userEvent.fill(create.getByLabelText("Parent thread ID"), "thread-1");
+    await userEvent.click(create.getByRole("button", { name: "Create link" }));
+
+    const item = screen.getByTestId("hermes-t3-link-l-1");
+    await expect.element(item).toMatchTextContent("run-1");
+    await expect.element(item).toMatchTextContent("Primary");
+    await expect.element(item).toMatchTextContent("Link active");
+    await expect.element(item).toMatchTextContent("Activity n-2");
+    expect(hermes.inputs("linksCreate")).toStrictEqual([
+      {
+        ...written("link-create"),
+        data: {
+          node: "n-2",
+          environment: "local",
+          targetKind: "run",
+          externalId: "run-1",
+          role: "primary",
+          parentThreadId: "thread-1",
+        },
+      },
+    ]);
+
+    await userEvent.click(
+      item.getByRole("button", { name: "Capture candidate evidence from run-1" }),
+    );
+    await vi.waitFor(() =>
+      expect(hermes.inputs("linksCaptureEvidence")).toStrictEqual([
+        {
+          ...written("evidence-capture", REVISION + 1),
+          node: "n-2",
+          source: { kind: "link", id: "l-1" },
+        },
+      ]),
+    );
+    // Saving it reloads the list, which would close a question asked before that.
+    await expect
+      .element(item.getByRole("button", { name: "Capture candidate evidence from run-1" }))
+      .toBeEnabled();
+
+    await userEvent.click(item.getByRole("button", { name: "Delete link run-1" }));
+    expect(hermes.inputs("linksDelete")).toEqual([]);
+    const question = item.getByRole("group", { name: "Delete link run-1" });
+    await expect.element(question).toMatchTextContent("Only the reference goes away");
+    await userEvent.click(question.getByRole("button", { name: "Delete link", exact: true }));
+    await expect.element(item).not.toBeInTheDocument();
+    expect(hermes.inputs("linksDelete")).toStrictEqual([
+      { ...written("link-delete", REVISION + 2), id: "l-1" },
+    ]);
+  });
+
+  it("shows what a reconciliation found, and moves no activity because of it", async () => {
+    const hermes = fakeHermes(project());
+    const worktree = t3Link("l-1", {
+      targetKind: "worktree",
+      externalId: "C:/work/step",
+      state: "orphan",
+      lastObservedStatus: "absent",
+    });
+    const remote = t3Link("l-2", { environment: "elsewhere", state: "unavailable" });
+    hermes.setLinks([worktree, remote]);
+    hermes.setFindings({
+      hasChanges: true,
+      changedLinks: [{ record: worktree, previousState: "active" }],
+      externalChildRuns: [
+        {
+          environment: "local",
+          threadId: "thread-child",
+          runId: "run-child",
+          parentThreadId: "thread-1",
+          status: "running",
+        },
+      ],
+      ungovernedHandoffs: [
+        {
+          environment: "local",
+          handoffId: "handoff-1",
+          fromThreadId: "thread-1",
+          toThreadId: "thread-2",
+          governance: "ungoverned",
+        },
+      ],
+      dispatches: [
+        { dispatchKey: "aaaaaaaaaaaa", outcome: "accepted" },
+        { dispatchKey: "bbbbbbbbbbbb", outcome: "unavailable" },
+      ],
+    });
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, TAB);
+    await expect
+      .element(screen.getByTestId("hermes-t3-link-l-1"))
+      .toMatchTextContent("Link orphaned");
+    await expect
+      .element(screen.getByTestId("hermes-t3-link-l-2"))
+      .toMatchTextContent("Link unavailable");
+    await expect.element(report(screen)).not.toBeInTheDocument();
+
+    await reconcile(screen);
+    await expect
+      .element(report(screen))
+      .toMatchTextContent("C:/work/step: Link active → Link orphaned");
+    await expect.element(report(screen)).toMatchTextContent("thread-1 → run-child · running");
+    await expect.element(report(screen)).toMatchTextContent("aaaaaaaaaaaa: T3 accepted");
+    await expect
+      .element(report(screen))
+      .toMatchTextContent("bbbbbbbbbbbb: T3 could not answer, so the reservation stays");
+    const ungoverned = screen.getByTestId("hermes-ungoverned-handoffs");
+    await expect.element(ungoverned).toMatchTextContent("thread-1 → thread-2");
+    await expect.element(ungoverned).toMatchTextContent("without a briefing from Hermes");
+    expect(hermes.inputs("linksReconcile")).toStrictEqual([written("links-reconcile")]);
+    expect(hermes.inputs("nodesUpdate")).toEqual([]);
+
+    hermes.setFindings({});
+    await reconcile(screen);
+    await expect.element(report(screen)).toMatchTextContent("Nothing changed");
+    await expect.element(ungoverned).not.toBeInTheDocument();
+  });
+
+  it("records a governed handoff only for a briefing that was sent", async () => {
+    const hermes = fakeHermes(project());
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, TAB);
+    const handoffs = screen.getByRole("region", { name: "Governed handoffs" });
+    await expect.element(handoffs).toMatchTextContent("Send a briefing in the Context tab first");
+    await expect
+      .element(screen.getByRole("form", { name: "Record a governed handoff" }))
+      .not.toBeInTheDocument();
+
+    await hermes.client.contextSend({
+      projectId: PROJECT,
+      lineageId: LINEAGE,
+      expectedRevision: REVISION,
+      idempotencyKey: "sent-elsewhere",
+      profile: "briefing",
+      scope: { type: "project" },
+      allowedCategories: [],
+      maxChars: 1000,
+      target: { kind: "governed_export" },
+      consent: true,
+      consentSha256: PRESENTED,
+    });
+    // The briefing moved the project on, so this page first has to catch up with it.
+    await userEvent.click(screen.getByRole("button", { name: "Reconcile T3 links" }));
+    await userEvent.click(screen.getByRole("button", { name: "Reload latest project state" }));
+    await openTab(screen, "Roadmap");
+    await openTab(screen, TAB);
+
+    const create = form(screen, "Record a governed handoff");
+    await userEvent.selectOptions(create.getByLabelText("Briefing sent"), "briefing-1");
+    await userEvent.fill(create.getByLabelText("From thread ID"), "thread-1");
+    await userEvent.fill(create.getByLabelText("To thread ID"), "thread-2");
+    await userEvent.fill(create.getByLabelText("Environment"), "local");
+    await userEvent.fill(create.getByLabelText("Handoff summary"), XSS);
+    await userEvent.click(create.getByRole("button", { name: "Record handoff" }));
+
+    const item = screen.getByTestId("hermes-handoff-h-1");
+    await expect.element(item).toMatchTextContent("thread-1 → thread-2");
+    await expect.element(item).toMatchTextContent("Governed");
+    await expect.element(item).toMatchTextContent(PRESENTED);
+    await expect.element(item).toMatchTextContent("a".repeat(64));
+    expect(item.element().querySelector("img, script")).toBeNull();
+    expect(Object.hasOwn(window, "__hermesXss")).toBe(false);
+    expect(hermes.inputs("handoffsCreate")).toStrictEqual([
+      {
+        ...written("handoff-create", REVISION + 1),
+        data: {
+          node: "n-1",
+          environment: "local",
+          fromThreadId: "thread-1",
+          toThreadId: "thread-2",
+          manifestId: "briefing-1",
+          summary: XSS,
+        },
+      },
+    ]);
+    expect(hermes.inputs("approvalsDecide")).toEqual([]);
+  });
+
+  it("shows how often work had to be approved again", async () => {
+    const hermes = fakeHermes(project());
+    hermes.setFatigue({
+      ...NO_FATIGUE,
+      invalidationsTotal: 5,
+      invalidationsByCause: { ...NO_FATIGUE.invalidationsByCause, material_edit: 3, other: 2 },
+      reapprovalCycles: 4,
+      avgDeliveriesPerAcceptedNode: 2.5,
+      perNode: [
+        {
+          node: "n-1",
+          title: "Activity n-1",
+          invalidations: 5,
+          reapprovals: 4,
+          deliveries: 6,
+          reviewStale: true,
+        },
+      ],
+    });
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, TAB);
+    const row = (key: string) => screen.getByTestId(`hermes-fatigue-${key}`);
+    await expect.element(row("invalidations")).toMatchTextContent("Approvals lost5");
+    await expect.element(row("material_edit")).toMatchTextContent("delivered content3");
+    await expect.element(row("cycles")).toMatchTextContent("Repeated approvals4");
+    await expect.element(row("average")).toMatchTextContent("2.5");
+    await expect
+      .element(screen.getByRole("table", { name: "Re-approval metrics by activity" }))
+      .toMatchTextContent("May be out of date");
+  });
+
+  it("explains a session that is already linked, and keeps what was typed", async () => {
+    const hermes = fakeHermes(project());
+    hermes.refuseNext(
+      "linksCreate",
+      new HermesConflictError({
+        collection: "t3Links",
+        id: "l-1",
+        expectedRevision: null,
+        currentRevision: null,
+      }),
+    );
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, TAB);
+    const create = form(screen, "Link a T3 session");
+    await userEvent.fill(create.getByLabelText("T3 identifier"), "thread-1");
+    await userEvent.fill(create.getByLabelText("Environment"), "local");
+    await userEvent.click(create.getByRole("button", { name: "Create link" }));
+    await expect
+      .element(screen.getByTestId("hermes-error-banner"))
+      .toMatchTextContent("already has a link to this session");
+    await expect.element(create.getByLabelText("T3 identifier")).toHaveValue("thread-1");
+  });
+
+  it("speaks Portuguese and is reached from the keyboard", async () => {
+    const hermes = fakeHermes(project());
+    await using screen = await renderWith(hermes.client, "pt-BR");
+    await openTab(screen, "Contexto");
+    await userEvent.keyboard("{ArrowRight}");
+    const tab = screen.getByRole("tab", { name: "Sessões e continuidade" });
+    await expect.element(tab).toHaveFocus();
+    await expect.element(tab).toHaveAttribute("aria-selected", "true");
+    await userEvent.click(screen.getByRole("button", { name: "Reconciliar vínculos T3" }));
+    await expect.element(report(screen)).toMatchTextContent("Nada mudou");
+    await expect
+      .element(screen.getByTestId("hermes-candidate-notice"))
+      .toMatchTextContent("evidência candidata nunca conclui");
   });
 });

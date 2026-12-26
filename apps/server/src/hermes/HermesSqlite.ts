@@ -122,6 +122,8 @@ const COUNTED_TABLES = {
   links: "hermes_links",
   events: "hermes_events",
   briefingManifests: "hermes_briefing_manifests",
+  t3Links: "hermes_t3_links",
+  handoffCheckpoints: "hermes_handoff_checkpoints",
 };
 /**
  * What a restore replaces. Events are append-only, so it only adds the ones that are missing. The
@@ -138,6 +140,8 @@ const REPLACED_TABLES = [
   "hermes_links",
   "hermes_delivery_lineage",
   "hermes_briefing_manifests",
+  "hermes_t3_links",
+  "hermes_handoff_checkpoints",
 ];
 /** What SQLite keeps next to a database, and applies to it when it opens the file. */
 const SIDE_FILES = ["-wal", "-shm"];
@@ -358,6 +362,27 @@ function projectLinkState(states: ReadonlyArray<HermesLinkState>): HermesLinkSta
   return states.length > 0 && states.every((state) => state === "orphan") ? "orphan" : "active";
 }
 
+/** The states of every link of a project, whether it points to a document or to a session. */
+const storedLinkStates = (
+  db: NodeSqlite.DatabaseSync,
+  projectId: string,
+): ReadonlyArray<HermesLinkState> =>
+  db
+    .prepare(
+      `SELECT state FROM hermes_links WHERE project_id = ?
+       UNION ALL SELECT json_extract(data_json, '$.state') FROM hermes_t3_links WHERE project_id = ?`,
+    )
+    .all(projectId, projectId)
+    .map(({ state }) => String(state) as HermesLinkState);
+
+/** Derives the state of a project from its links, inside the transaction that changed them. */
+export function refreshProjectLinkState(db: NodeSqlite.DatabaseSync, projectId: string): void {
+  db.prepare("UPDATE hermes_projects SET link_state = ? WHERE id = ?").run(
+    projectLinkState(storedLinkStates(db, projectId)),
+    projectId,
+  );
+}
+
 type Row = Record<string, NodeSqlite.SQLOutputValue>;
 
 /** The callback may ask outside, so every answer must be in before a write transaction starts. */
@@ -389,14 +414,15 @@ function applyLinkAnswers(
     changed += moved.length;
     const revision = db
       .prepare(
-        "UPDATE hermes_projects SET revision = revision + 1, link_state = ?, updated_at = ? WHERE id = ? RETURNING revision",
+        "UPDATE hermes_projects SET revision = revision + 1, updated_at = ? WHERE id = ? RETURNING revision",
       )
-      .get(projectLinkState(group.map(({ state }) => state)), nowIso, owner)?.revision;
+      .get(nowIso, owner)?.revision;
     for (const { link, state } of moved) {
       db.prepare(
         "UPDATE hermes_links SET state = ?, revision = ?, updated_at = ? WHERE project_id = ? AND id = ?",
       ).run(state, Number(revision), nowIso, owner, link.id);
     }
+    refreshProjectLinkState(db, owner);
   }
   return changed;
 }
@@ -488,12 +514,7 @@ function replaceProject(
 /** Counts the states as they are stored, so a link that nobody could ask keeps its last one. */
 function linkReport(db: NodeSqlite.DatabaseSync, projectId: string) {
   const report = { active: 0, orphan: 0, unavailable: 0 };
-  const rows = db
-    .prepare(
-      "SELECT state, count(*) AS total FROM hermes_links WHERE project_id = ? GROUP BY state",
-    )
-    .all(projectId);
-  for (const { state, total } of rows) report[String(state) as HermesLinkState] = Number(total);
+  for (const state of storedLinkStates(db, projectId)) report[state] += 1;
   return report;
 }
 

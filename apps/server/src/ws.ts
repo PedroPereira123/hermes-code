@@ -184,10 +184,12 @@ import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HermesService from "./hermes/HermesService.ts";
 import { makeHermesRpcHandlers } from "./hermes/hermesRpcHandlers.ts";
+import { HermesT3ReadError, makeObserveT3 } from "./hermes/hermesT3Observer.ts";
 import { makeThreadDispatch } from "./hermes/hermesThreadDispatch.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
+import * as CommandReceiptStore from "./orchestration-v2/CommandReceiptStore.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
@@ -3515,6 +3517,10 @@ const layerHermesWsRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
     Effect.gen(function* () {
       const hermes = yield* HermesService.HermesService;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const environment = yield* ServerEnvironment.ServerEnvironment;
+      const fileSystem = yield* FileSystem.FileSystem;
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
         | ThreadLaunchService.ThreadLaunchService
@@ -3537,7 +3543,44 @@ const layerHermesWsRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
           ),
         ),
       );
-      return makeHermesRpcHandlers(hermes, session, dispatchToThread);
+      const unread = Effect.mapError(
+        ({ _tag }: { readonly _tag: string }) => new HermesT3ReadError({ tag: _tag }),
+      );
+      // Hermes only reads here, and it receives facts about sessions, never what they said.
+      const observeT3 = makeObserveT3({
+        environmentId: environment.getEnvironmentId,
+        thread: (threadId) =>
+          threads.getThreadShell(ThreadId.make(threadId)).pipe(
+            Effect.map((shell) => {
+              if (shell === null) return null;
+              const { status, deletedAt, handoff } = shell;
+              const departed = handoff?.state === "departed" ? handoff : undefined;
+              return { status, deleted: deletedAt !== null, departedTo: departed };
+            }),
+            unread,
+          ),
+        runs: (threadId) =>
+          threads.getThreadRecords(ThreadId.make(threadId), ["runs"]).pipe(
+            Effect.map(({ runs }) =>
+              runs.map(({ id, status, requestedAt, contextHandoffId }) => ({
+                id,
+                status,
+                requestedAt: DateTime.formatIso(requestedAt),
+                handoffId: contextHandoffId,
+              })),
+            ),
+            unread,
+          ),
+        childThreadIds: (threadId) =>
+          threads.listAppOwnedChildThreadIds(ThreadId.make(threadId)).pipe(unread),
+        pathExists: (path) => fileSystem.exists(path).pipe(unread),
+        receipt: (commandId) =>
+          receipts.getByCommandId(CommandId.make(commandId)).pipe(
+            Effect.map((receipt) => (Option.isSome(receipt) ? receipt.value.status : null)),
+            unread,
+          ),
+      });
+      return makeHermesRpcHandlers(hermes, session, dispatchToThread, observeT3);
     }),
   );
 

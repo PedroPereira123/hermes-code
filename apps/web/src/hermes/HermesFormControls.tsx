@@ -24,13 +24,18 @@ export interface HermesWorkspace {
   readonly busy: boolean;
   /** Whether this session may send a briefing. Without an answer, it may. */
   readonly canSendBriefing?: boolean;
+  /** The environment of the live session, the only one whose T3 sessions Hermes can look at. */
+  readonly environmentId?: string | undefined;
   /** Runs one write and reloads the project. Resolves to `null` when the server refused it. */
   readonly write: <A>(
     operation: string,
     run: (base: HermesWriteBase) => Promise<A>,
   ) => Promise<A | null>;
-  /** Runs one read. Resolves to `null` when it failed; the page already shows why. */
-  readonly read: <A>(run: () => Promise<A>) => Promise<A | null>;
+  /**
+   * Runs one read. Resolves to `null` when it failed; the page already shows why. Once `isCurrent`
+   * says that nobody waits for it any more, its answer and its failure are both dropped.
+   */
+  readonly read: <A>(run: () => Promise<A>, isCurrent?: () => boolean) => Promise<A | null>;
 }
 
 export function HermesTextField({

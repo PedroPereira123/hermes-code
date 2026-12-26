@@ -4,12 +4,14 @@ import type {
   Decision,
   Dependency,
   Evidence,
+  HandoffCheckpoint,
   HermesEvent,
   HermesNode,
   Link,
   Milestone,
   Project,
   Snapshot,
+  T3Link,
 } from "./types.ts";
 
 export interface ClockPort {
@@ -134,6 +136,8 @@ export interface HermesTransaction {
   readonly evidence: EntityRepository<Evidence>;
   readonly snapshots: EntityRepository<Snapshot>;
   readonly briefingManifests: EntityRepository<BriefingManifest>;
+  readonly t3Links: EntityRepository<T3Link>;
+  readonly handoffCheckpoints: EntityRepository<HandoffCheckpoint>;
   readonly links: EntityRepository<Link>;
   readonly events: EventRepository;
   readonly idempotency: IdempotencyRepository;

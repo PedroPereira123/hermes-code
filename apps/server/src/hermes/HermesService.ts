@@ -51,6 +51,13 @@ import type {
 } from "@t3tools/hermes-core/ports";
 import { ancestors, childIndex, nodeIndex, progressOf } from "@t3tools/hermes-core/progress";
 import {
+  computeReapprovalFatigue,
+  handoffEvidence,
+  linkEvidence,
+  reconcileObservations,
+  type T3Observations,
+} from "@t3tools/hermes-core/reconciliation";
+import {
   findResidualSecrets,
   findResidualSecretsDeep,
   redact,
@@ -61,11 +68,13 @@ import type {
   BriefingManifest,
   Decision,
   Dependency,
+  HandoffCheckpoint,
   HermesEvent,
   HermesNode,
   HermesState,
   Milestone,
   Project,
+  T3Link,
 } from "@t3tools/hermes-core/types";
 import { validate } from "@t3tools/hermes-core/validate";
 import * as Cause from "effect/Cause";
@@ -85,6 +94,7 @@ import {
 import type {
   HermesRepository,
   HermesStoreTransaction,
+  PendingDispatch,
   RecordCollection,
   StoredProject,
 } from "./HermesRepository.ts";
@@ -93,6 +103,7 @@ import {
   type HermesDatabase,
   type ReconcileLinks,
 } from "./HermesSqlite.ts";
+import { NOTHING_SEEN, type BriefingReceipt, type ObserveT3 } from "./hermesT3Observer.ts";
 import { HermesThreadDispatchError, type DispatchToThread } from "./hermesThreadDispatch.ts";
 import type { HermesCollection } from "./permissionTable.ts";
 
@@ -102,6 +113,13 @@ type HermesRpc<Method extends HermesMethod> = Extract<
   { readonly _tag: (typeof HERMES_WS_METHODS)[Method] }
 >;
 
+/** What a method needs from T3. Every other method reaches nothing outside Hermes. */
+type T3Port<Method extends HermesMethod> = Method extends "contextSend"
+  ? DispatchToThread
+  : Method extends "linksReconcile"
+    ? ObserveT3
+    : undefined;
+
 /** Hermes projects, reached only through authorized sessions. */
 export class HermesService extends Context.Service<
   HermesService,
@@ -109,8 +127,8 @@ export class HermesService extends Context.Service<
     readonly [Method in HermesMethod]: (
       session: HermesSession,
       input: Rpc.Payload<HermesRpc<Method>>,
-      /** Used only by `contextSend`, and only for a briefing that goes to a thread. */
-      dispatchToThread?: DispatchToThread,
+      /** A send without it can only export, and a reconciliation without it sees nothing. */
+      port?: T3Port<Method>,
     ) => Effect.Effect<Rpc.Success<HermesRpc<Method>>, Rpc.Error<HermesRpc<Method>>>;
   }
 >()("t3/hermes/HermesService") {}
@@ -158,6 +176,9 @@ const OPERATIONS: Record<HermesMethod, Operation> = {
   backupVerify: { collection: "projects", action: "read" },
   contextPreview: { collection: "projects", action: "read" },
   contextManifests: { collection: "briefingManifests", action: "read" },
+  linksList: { collection: "t3Links", action: "read" },
+  handoffsList: { collection: "handoffCheckpoints", action: "read" },
+  fatigueGet: { collection: "nodes", action: "read" },
   projectsCreate: { collection: "projects", action: "create", fields: data },
   projectsUpdate: { collection: "projects", action: "update", fields: patch },
   projectsDelete: { collection: "projects", action: "delete" },
@@ -195,6 +216,16 @@ const OPERATIONS: Record<HermesMethod, Operation> = {
   backupCreate: { collection: "projects", action: "backup" },
   backupRestore: { collection: "projects", action: "restore" },
   contextSend: { collection: "projects", action: "brief" },
+  linksCreate: { collection: "t3Links", action: "create", fields: data },
+  linksDelete: { collection: "t3Links", action: "delete" },
+  linksReconcile: { collection: "projects", action: "reconcile" },
+  // What it writes is evidence, so the rules of evidence decide.
+  linksCaptureEvidence: {
+    collection: "evidence",
+    action: "create",
+    fields: (input) => ({ node: field(input, "node") }),
+  },
+  handoffsCreate: { collection: "handoffCheckpoints", action: "create", fields: data },
 };
 
 /** What must hold before any implementation of a method runs. */
@@ -271,6 +302,9 @@ function makeUnavailable(reason: string | undefined): HermesService["Service"] {
     backupVerify: unavailable("backupVerify"),
     contextPreview: unavailable("contextPreview"),
     contextManifests: unavailable("contextManifests"),
+    linksList: unavailable("linksList"),
+    handoffsList: unavailable("handoffsList"),
+    fatigueGet: unavailable("fatigueGet"),
     projectsCreate: unavailable("projectsCreate"),
     projectsUpdate: unavailable("projectsUpdate"),
     projectsDelete: unavailable("projectsDelete"),
@@ -293,6 +327,11 @@ function makeUnavailable(reason: string | undefined): HermesService["Service"] {
     backupCreate: unavailable("backupCreate"),
     backupRestore: unavailable("backupRestore"),
     contextSend: unavailable("contextSend"),
+    linksCreate: unavailable("linksCreate"),
+    linksDelete: unavailable("linksDelete"),
+    linksReconcile: unavailable("linksReconcile"),
+    linksCaptureEvidence: unavailable("linksCaptureEvidence"),
+    handoffsCreate: unavailable("handoffsCreate"),
   });
 }
 
@@ -313,7 +352,10 @@ type ReadMethod =
   | "snapshotsList"
   | "backupVerify"
   | "contextPreview"
-  | "contextManifests";
+  | "contextManifests"
+  | "linksList"
+  | "handoffsList"
+  | "fatigueGet";
 type WriteMethod = Exclude<HermesMethod, ReadMethod>;
 /** Every write except the first one names the revision and the lineage it was based on. */
 type ExistingWrite = Exclude<WriteMethod, "projectsCreate">;
@@ -356,6 +398,8 @@ const RECORDS = [
   "decisions",
   "evidence",
   "snapshots",
+  "t3Links",
+  "handoffCheckpoints",
 ] as const satisfies ReadonlyArray<RecordCollection>;
 
 const emptyState = (project: Project): HermesState => ({
@@ -392,6 +436,8 @@ function loadState(tx: HermesStoreTransaction, project: Project): HermesState {
     approvals: records(tx.approvals),
     decisions: records(tx.decisions),
     evidence: records(tx.evidence),
+    t3Links: records(tx.t3Links),
+    handoffCheckpoints: records(tx.handoffCheckpoints),
   };
 }
 
@@ -434,19 +480,27 @@ const IDENTIFIER_FIELDS: ReadonlyArray<string> = [
   "decision",
   "doc",
   "docs",
+  "environment",
+  "externalId",
   "from",
+  "fromThreadId",
   "id",
   "idempotencyKey",
   "ids",
   "lineageId",
+  "manifestId",
   "members",
   "node",
   "parent",
+  "parentRunId",
+  "parentThreadId",
   "projectId",
   "replaces",
   "target",
   "threadId",
   "to",
+  "toThreadId",
+  "worktreePath",
 ];
 
 /** Every identifier that a request names, at any depth. The items of a list share its name. */
@@ -463,15 +517,18 @@ function refuseSecrets(call: Operating, names: ReadonlyArray<string>): void {
   throw new HermesValidationError({ operation: operationOf(call), reason });
 }
 
-/** Hiding a secret inside an identifier would merge different records, or break a reference. */
-function assertCleanIdentifiers(call: Operating, input: unknown): void {
-  const identifiers = identifiersIn(input);
+/** For a text that has to stay exactly as it came, or not come in at all. */
+function assertClean(call: Operating, identifiers: ReadonlyArray<string>): void {
   refuseSecrets(
     call,
     identifiers.flatMap((id) => findResidualSecrets(id)),
   );
   if (identifiers.some((id) => redact(id) !== id)) throw invalid(call);
 }
+
+/** Hiding a secret inside an identifier would merge different records, or break a reference. */
+const assertCleanIdentifiers = (call: Operating, input: unknown): void =>
+  assertClean(call, identifiersIn(input));
 
 /** The domain refuses with plain errors, whose text may repeat what the client sent. */
 function domain<T>(call: Operating, work: () => T): T {
@@ -628,6 +685,17 @@ const currentProject = ({ state }: Pick<WriteContext, "state">): Project => {
   if (project === undefined) throw notFound("projects", "");
   return project;
 };
+const t3Links = ({ state }: Pick<WriteContext, "state">): Array<T3Link> => (state.t3Links ??= []);
+const checkpoints = ({ state }: Pick<WriteContext, "state">): Array<HandoffCheckpoint> =>
+  (state.handoffCheckpoints ??= []);
+
+/** Nothing here is submitted, so no acceptance, review, or execution moves because of it. */
+function evidenceOf(context: WriteContext, { kind, id }: Input<"linksCaptureEvidence">["source"]) {
+  return kind === "link"
+    ? linkEvidence(requireRecord("t3Links", t3Links(context), id), digest)
+    : handoffEvidence(requireRecord("handoffCheckpoints", checkpoints(context), id), digest);
+}
+
 const findDependency = (
   { state }: Pick<WriteContext, "state">,
   { from, to }: { readonly from: string; readonly to: string },
@@ -640,7 +708,10 @@ const findDependency = (
 
 const HANDLERS: {
   readonly [
-    Method in Exclude<ExistingWrite, "backupCreate" | "backupRestore" | "contextSend">
+    Method in Exclude<
+      ExistingWrite,
+      "backupCreate" | "backupRestore" | "contextSend" | "linksReconcile"
+    >
   ]: WriteHandler<Method>;
 } = {
   projectsUpdate: {
@@ -705,7 +776,9 @@ const HANDLERS: {
         state.evidence.some((item) => item.node === id) ||
         state.approvals.some((item) => item.node === id) ||
         state.decisions.some((item) => item.node === id || item.nodes.includes(id)) ||
-        state.milestones.some((item) => item.node === id || item.members?.includes(id));
+        state.milestones.some((item) => item.node === id || item.members?.includes(id)) ||
+        state.t3Links?.some((item) => item.node === id) ||
+        state.handoffCheckpoints?.some((item) => item.node === id);
       // Deleting it would leave broken references, or erase a history that must stay.
       if (used) throw invalid(context);
       invalidateGroups(context, node, "Etapa excluída");
@@ -941,6 +1014,96 @@ const HANDLERS: {
       return snapshot;
     },
   },
+  linksCreate: {
+    apply(context, { data: values }) {
+      const { node, environment, targetKind, externalId, role } = values;
+      requireRecord("nodes", context.state.nodes, node);
+      const links = t3Links(context);
+      const siblings = links.filter((item) => item.node === node && item.targetKind === targetKind);
+      const known = siblings.find(
+        (item) => item.environment === environment && item.externalId === externalId,
+      );
+      if (known !== undefined) throw conflicted("t3Links", known.id, null, null);
+      // A node has one principal reference of each kind, and as many additional ones as it needs.
+      for (const item of role === "primary" ? siblings : []) {
+        if (item.role !== "primary") continue;
+        item.role = "additional";
+        log(context, `Vínculo T3 passou a adicional · ${item.externalId}`, {
+          node,
+          entity: item.id,
+          before: "primary",
+          after: "additional",
+        });
+      }
+      const link: T3Link = {
+        ...copy<typeof values>(values),
+        id: ids.nextId("lnk"),
+        p: context.projectId,
+        provenance: "Declarado no Hermes",
+        state: "active",
+        createdAt: context.now,
+        by: "",
+        account: "",
+      };
+      stamp(link, context);
+      links.push(link);
+      log(context, `Vínculo T3 criado · ${externalId}`, { node, entity: link.id });
+      return link;
+    },
+  },
+  linksDelete: {
+    current: (context, { id }) => requireRecord("t3Links", t3Links(context), id),
+    apply(context, { id }) {
+      const link = requireRecord("t3Links", t3Links(context), id);
+      removeFrom(t3Links(context), link);
+      log(context, `Vínculo T3 excluído · ${link.externalId}`, { node: link.node, entity: id });
+      return undefined;
+    },
+  },
+  linksCaptureEvidence: {
+    apply(context, { node, source }) {
+      const { state, projectId, deps } = context;
+      requireRecord("nodes", state.nodes, node);
+      const facts = evidenceOf(context, source);
+      const known = state.evidence.find((item) => item.node === node && item.ref === facts.ref);
+      if (known !== undefined) throw conflicted("evidence", known.id, null, null);
+      const evidence = domain(context, () =>
+        addEvidence(state, { ...facts, p: projectId, node }, deps),
+      );
+      stamp(evidence, context);
+      return evidence;
+    },
+  },
+  handoffsCreate: {
+    apply(context, { data: values }) {
+      const { tx, projectId, now } = context;
+      requireRecord("nodes", context.state.nodes, values.node);
+      const manifest = tx.briefingManifests.get({ projectId, id: values.manifestId });
+      if (manifest === null) throw notFound("briefingManifests", values.manifestId);
+      // Another agent will act on this text, so a secret in it is refused and not only hidden.
+      assertClean(context, [values.summary]);
+      const checkpointRecord: HandoffCheckpoint = {
+        ...copy<typeof values>(values),
+        id: ids.nextId("hof"),
+        p: projectId,
+        manifestSha256: manifest.record.sentSha256,
+        deliveryRevision: submittedDelivery(context, values.node).deliveryRevision,
+        governance: "governed",
+        provenance: "Registrado no Hermes",
+        at: now,
+        by: "",
+        account: "",
+      };
+      stamp(checkpointRecord, context);
+      checkpoints(context).push(checkpointRecord);
+      log(context, `Handoff governado registrado · ${checkpointRecord.id}`, {
+        node: values.node,
+        entity: checkpointRecord.id,
+        after: `SHA-256 ${checkpointRecord.manifestSha256}`,
+      });
+      return checkpointRecord;
+    },
+  },
 };
 
 const STRUCTURAL = [
@@ -1068,6 +1231,8 @@ function baselineOf(tx: HermesStoreTransaction, projectId: string): Baseline {
     decisions: of("decisions"),
     evidence: of("evidence"),
     snapshots: of("snapshots"),
+    t3Links: of("t3Links"),
+    handoffCheckpoints: of("handoffCheckpoints"),
   };
 }
 
@@ -1081,14 +1246,18 @@ const withoutSecrets = <T>(value: T): T => redactDeep(value);
 function persistRecords(context: WriteContext, baseline: Baseline): Set<string> {
   const { tx, state, projectId } = context;
   const touched = new Set<string>();
+  let linksMoved = false;
   for (const collection of RECORDS) {
+    const delivers = collection !== "t3Links" && collection !== "handoffCheckpoints";
     const known = new Map(baseline[collection]);
     const repository: EntityRepository<{ readonly id: string }> = tx[collection];
-    for (const item of state[collection]) {
+    for (const item of state[collection] ?? []) {
       const before = known.get(item.id);
       known.delete(item.id);
       if (before?.json === canonicalizeJson(item)) continue;
-      touched.add("node" in item && item.node !== null ? item.node : item.id);
+      // A reference to a session is not part of what a node delivers.
+      if (delivers) touched.add("node" in item && item.node !== null ? item.node : item.id);
+      linksMoved ||= collection === "t3Links";
       if (collection === "nodes" && before !== undefined) {
         const previousParent = field(JSON.parse(before.json), "parent");
         if (typeof previousParent === "string" && previousParent !== field(item, "parent")) {
@@ -1104,7 +1273,8 @@ function persistRecords(context: WriteContext, baseline: Baseline): Set<string> 
     }
     for (const [id, { revision, json }] of known) {
       const owner = field(JSON.parse(json), collection === "nodes" ? "parent" : "node");
-      if (typeof owner === "string") touched.add(owner);
+      if (delivers && typeof owner === "string") touched.add(owner);
+      linksMoved ||= collection === "t3Links";
       expectWritten(collection, id, repository.remove({ projectId, id }, revision));
     }
   }
@@ -1122,6 +1292,7 @@ function persistRecords(context: WriteContext, baseline: Baseline): Set<string> 
     const removed = tx.dependencies.remove({ projectId, from, to, source }, revision);
     expectWritten("dependencies", `${from}>${to}`, removed);
   }
+  if (linksMoved) tx.refreshLinkState();
   return touched;
 }
 
@@ -1242,6 +1413,8 @@ function compileBriefing(
   }
 }
 
+type Reconciled = ReturnType<typeof reconcileObservations>;
+
 interface LiveHermesOptions {
   /** Only for tests: runs inside a restore, right before its event and its retry record. */
   readonly onBeforeRestoreAudit?: (() => void) | undefined;
@@ -1284,7 +1457,9 @@ export function makeLiveHermesService(
 
   /** The sends on their way, by key, with their project. A stored one without a key outlived a crash. */
   const inFlightDispatches = new Map<string, string>();
-  const flightOf = (call: Call) => canonicalizeJson({ ...keyOf(call) });
+  const flightKey = ({ projectId, subject, operation, key }: IdempotencyKey) =>
+    canonicalizeJson({ projectId, subject, operation, key });
+  const flightOf = (call: Call) => flightKey(keyOf(call));
 
   /** Without its project, a message that was sent could no longer be recorded. */
   const refuseWhileDispatching = (
@@ -1773,6 +1948,172 @@ export function makeLiveHermesService(
     );
   });
 
+  type ReconcileInput = Input<"linksReconcile">;
+  interface AskedDispatch {
+    readonly pending: PendingDispatch;
+    readonly outcome: BriefingReceipt;
+  }
+
+  /** What has to be asked, read before anything is asked: T3 may take long to answer. */
+  const beginReconciliation = (session: HermesSession, input: ReconcileInput) => {
+    const call = beginCall("linksReconcile", session, input);
+    const { projectId } = call;
+    return repository.read({ projectId }, (tx) => {
+      const admitted = admit(tx, call, input);
+      if (admitted.project === undefined) return { replay: admitted.replay };
+      return {
+        call,
+        links: tx.t3Links.list({ projectId }).map(({ record: stored }) => stored),
+        dispatches: tx.briefingDispatches
+          .list()
+          .filter((pending) => !inFlightDispatches.has(flightKey(pending))),
+      };
+    });
+  };
+
+  /** Ends the reservations that T3 decided about. Without an answer, a reservation stays. */
+  const settleDispatches = (
+    context: WriteContext,
+    asked: ReadonlyArray<AskedDispatch>,
+  ): ReadonlyArray<AskedDispatch> => {
+    const { briefingDispatches } = context.tx;
+    // It may have been resumed, or finished, while T3 was asked.
+    const open = asked.filter(
+      ({ pending }) =>
+        !inFlightDispatches.has(flightKey(pending)) &&
+        briefingDispatches.find(pending)?.dispatchKey === pending.dispatchKey,
+    );
+    for (const { pending, outcome } of open) {
+      if (outcome === "unavailable") continue;
+      const shown = pending.dispatchKey.slice(0, 12);
+      if (outcome === "accepted") {
+        log(context, `Briefing reconciliado com recibo do orquestrador · ${shown}`, {
+          reason: "O T3 aceitou a mensagem, e o recebimento não foi verificado",
+        });
+      } else {
+        log(context, `Reserva de briefing interrompido liberada · ${shown}`, {
+          reason: "O T3 não tem recibo desta mensagem",
+        });
+      }
+      briefingDispatches.release(pending);
+    }
+    return open;
+  };
+
+  const recordFindings = (
+    context: WriteContext,
+    { changedLinks, newExternalChildRuns, newUngovernedHandoffs }: Reconciled,
+  ): void => {
+    for (const { link, previousState } of changedLinks) {
+      if (link.state === previousState) continue;
+      log(context, `Vínculo T3 reconciliado · ${link.externalId}`, {
+        nature: "external_change",
+        source: "T3 Code",
+        node: link.node,
+        entity: link.id,
+        before: previousState,
+        after: link.state,
+      });
+    }
+    for (const { key, runId, parentThreadId } of newExternalChildRuns) {
+      log(context, `Execução filha externa detectada · ${runId}`, {
+        nature: "external_change",
+        source: "T3 Code",
+        entity: key,
+        reason: `Iniciada na conversa ${parentThreadId}, sem vínculo no Hermes`,
+      });
+    }
+    for (const { key, fromThreadId, toThreadId } of newUngovernedHandoffs) {
+      log(context, `Handoff não governado detectado · ${fromThreadId}`, {
+        nature: "external_change",
+        source: "T3 Code",
+        entity: key,
+        reason: `O contexto foi para ${toThreadId} sem registro no Hermes`,
+      });
+    }
+  };
+
+  /** Writes only links, events, and settled reservations. Nothing moves when nothing changed. */
+  const finishReconciliation = (
+    call: Call,
+    input: ReconcileInput,
+    observations: T3Observations,
+    asked: ReadonlyArray<AskedDispatch>,
+  ): unknown => {
+    const { projectId, now } = call;
+    return repository.withTransaction({ projectId }, (tx) => {
+      const admitted = admit(tx, call, input);
+      if (admitted.project === undefined) return admitted.replay;
+      const { record: stored, lineageId } = admitted.project;
+      const authorization = authorizeRecord(call, input, { ...stored });
+      tx.authorize(authorization);
+      const baseline = baselineOf(tx, projectId);
+      const context: WriteContext = { ...call, tx, state: loadState(tx, stored), authorization };
+      const cursor = { projectId, afterSequence: 0, limit: Number.MAX_SAFE_INTEGER };
+      const found = reconcileObservations({
+        links: t3Links(context),
+        checkpoints: checkpoints(context),
+        observations,
+        knownKeys: new Set(tx.events.list(cursor).flatMap(({ event }) => event.entity ?? [])),
+        now,
+      });
+      context.state.t3Links = [...found.links];
+      recordFindings(context, found);
+      const dispatches = settleDispatches(context, asked);
+      const settled = dispatches.some(({ outcome }) => outcome !== "unavailable");
+      const hasChanges = found.hasChanges || settled;
+      if (hasChanges) {
+        const clean: WriteContext = { ...context, state: withoutSecrets(context.state) };
+        checkState(clean);
+        tx.nextRevision();
+        persistRecords(clean, baseline);
+        appendEvents(clean);
+      }
+      const current = tx.project();
+      if (current === null) throw notFound("projects", projectId);
+      const response = withoutSecrets({
+        projectId,
+        lineageId,
+        revision: current.revision,
+        linkState: current.linkState,
+        hasChanges,
+        changedLinks: found.changedLinks.map(({ link, previousState }) => ({
+          record: link,
+          previousState,
+        })),
+        externalChildRuns: found.externalChildRuns.map(({ key: _key, ...run }) => run),
+        ungovernedHandoffs: found.ungovernedHandoffs.map(({ key: _key, ...handoff }) => handoff),
+        dispatches: dispatches.map(({ pending, outcome }) => ({
+          dispatchKey: pending.dispatchKey.slice(0, 12),
+          outcome,
+        })),
+      });
+      remember(context, response);
+      return response;
+    });
+  };
+
+  const linksReconcile: HermesService["Service"]["linksReconcile"] = Effect.fn(
+    "HermesService.linksReconcile",
+  )(function* (session, input, observeT3) {
+    yield* authorizeCall("linksReconcile", session, input);
+    const begun = yield* attempt("linksReconcile", isWriteFailure, () =>
+      beginReconciliation(session, input),
+    );
+    if (begun.call === undefined) return output("linksReconcile", begun.replay);
+    const { call, links, dispatches } = begun;
+    const observations = observeT3 === undefined ? NOTHING_SEEN : yield* observeT3.observe(links);
+    const asked = yield* Effect.forEach(dispatches, (pending) =>
+      (
+        observeT3?.briefingReceipt(pending.dispatchKey) ??
+        Effect.succeed<BriefingReceipt>("unavailable")
+      ).pipe(Effect.map((outcome): AskedDispatch => ({ pending, outcome }))),
+    );
+    return yield* attempt("linksReconcile", isWriteFailure, () =>
+      output("linksReconcile", finishReconciliation(call, input, observations, asked)),
+    );
+  });
+
   return HermesService.of({
     projectsList: read("projectsList", () => ({
       projects: repository.listProjects().map(project),
@@ -1847,6 +2188,23 @@ export function makeLiveHermesService(
         manifests: tx.briefingManifests.list({ projectId }).toReversed(),
       })),
     ),
+    linksList: read("linksList", ({ projectId }) =>
+      readProject(projectId, (tx) => ({ links: tx.t3Links.list({ projectId }) })),
+    ),
+    handoffsList: read("handoffsList", ({ projectId }) =>
+      readProject(projectId, (tx) => ({
+        handoffs: tx.handoffCheckpoints.list({ projectId }).toReversed(),
+      })),
+    ),
+    fatigueGet: read("fatigueGet", ({ projectId }) =>
+      readProject(projectId, (tx) => {
+        const nodes = tx.nodes.list({ projectId }).map(({ record: node }) => node);
+        const deliveries = nodes.map(
+          ({ id }) => [id, tx.lineage.list({ projectId }, id).length] as const,
+        );
+        return computeReapprovalFatigue({ nodes }, new Map(deliveries));
+      }),
+    ),
     projectsCreate: write("projectsCreate", createProject),
     projectsUpdate: existing("projectsUpdate"),
     projectsDelete: existing("projectsDelete"),
@@ -1869,5 +2227,10 @@ export function makeLiveHermesService(
     backupCreate: write("backupCreate", createBackup),
     backupRestore: write("backupRestore", restoreBackup),
     contextSend,
+    linksCreate: existing("linksCreate"),
+    linksDelete: existing("linksDelete"),
+    linksReconcile,
+    linksCaptureEvidence: existing("linksCaptureEvidence"),
+    handoffsCreate: existing("handoffsCreate"),
   });
 }

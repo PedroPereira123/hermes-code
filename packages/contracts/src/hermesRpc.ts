@@ -24,6 +24,7 @@ import {
   HermesEvent,
   HermesEvidence,
   HermesExecution,
+  HermesHandoffCheckpoint,
   HermesId,
   HermesLineageError,
   HermesLinkState,
@@ -32,13 +33,19 @@ import {
   HermesNotFoundError,
   HermesProgress,
   HermesProject,
+  HermesReapprovalFatigue,
+  HermesReconciliationReport,
   HermesRestoreReport,
   HermesReview,
   HermesRoadmapSummary,
   HermesSha256,
   HermesSnapshot,
+  HermesT3Link,
+  HermesT3LinkRole,
+  HermesT3TargetKind,
   HermesUnavailableError,
   HermesValidationError,
+  HermesWorktreePath,
 } from "./hermesDomain.ts";
 
 export const HERMES_WS_METHODS = {
@@ -51,6 +58,9 @@ export const HERMES_WS_METHODS = {
   backupVerify: "hermes.backup.verify",
   contextPreview: "hermes.context.preview",
   contextManifests: "hermes.context.manifests",
+  linksList: "hermes.links.list",
+  handoffsList: "hermes.handoffs.list",
+  fatigueGet: "hermes.metrics.fatigue",
 
   projectsCreate: "hermes.projects.create",
   projectsUpdate: "hermes.projects.update",
@@ -74,6 +84,11 @@ export const HERMES_WS_METHODS = {
   backupCreate: "hermes.backup.create",
   backupRestore: "hermes.backup.restore",
   contextSend: "hermes.context.send",
+  linksCreate: "hermes.links.create",
+  linksDelete: "hermes.links.delete",
+  linksReconcile: "hermes.links.reconcile",
+  linksCaptureEvidence: "hermes.links.captureEvidence",
+  handoffsCreate: "hermes.handoffs.create",
 } as const;
 
 /**
@@ -164,6 +179,9 @@ const HermesRpcInputs = {
   backupVerify: Schema.Struct({ ...project, backupId: HermesId }),
   contextPreview: Schema.Struct({ ...project, ...briefingSelection }),
   contextManifests: Schema.Struct(project),
+  linksList: Schema.Struct(project),
+  handoffsList: Schema.Struct(project),
+  fatigueGet: Schema.Struct(project),
 
   projectsCreate: Schema.Struct({
     ...initialProjectCreate,
@@ -271,6 +289,37 @@ const HermesRpcInputs = {
     /** The digest of the preview that the person read. Any other text is refused. */
     consentSha256: HermesSha256,
   }),
+  linksCreate: Schema.Struct({
+    ...projectWrite,
+    data: Schema.Struct({
+      node: HermesId,
+      environment: HermesId,
+      targetKind: HermesT3TargetKind,
+      externalId: HermesId,
+      role: HermesT3LinkRole,
+      parentRunId: Schema.optionalKey(HermesId),
+      parentThreadId: Schema.optionalKey(HermesId),
+      worktreePath: Schema.optionalKey(HermesWorktreePath),
+    }),
+  }),
+  linksDelete: Schema.Struct(existing),
+  linksReconcile: Schema.Struct(projectWrite),
+  linksCaptureEvidence: Schema.Struct({
+    ...projectWrite,
+    node: HermesId,
+    source: Schema.Struct({ kind: Schema.Literals(["link", "handoff"]), id: HermesId }),
+  }),
+  handoffsCreate: Schema.Struct({
+    ...projectWrite,
+    data: Schema.Struct({
+      node: HermesId,
+      environment: HermesId,
+      fromThreadId: HermesId,
+      toThreadId: HermesId,
+      manifestId: HermesId,
+      summary: TrimmedNonEmptyString.check(Schema.isMaxLength(2000)),
+    }),
+  }),
 };
 
 const readErrors = [
@@ -296,8 +345,10 @@ const ProjectEntry = Schema.Struct({
 });
 const SnapshotEntry = Schema.Struct({ ...revision, record: HermesSnapshot });
 const ManifestEntry = Schema.Struct({ ...revision, record: HermesBriefingManifest });
+const LinkEntry = Schema.Struct({ ...revision, record: HermesT3Link });
+const HandoffEntry = Schema.Struct({ ...revision, record: HermesHandoffCheckpoint });
 
-/** Every Hermes RPC, nine reads and then twenty-two writes. */
+/** Every Hermes RPC, twelve reads and then twenty-seven writes. */
 export const HermesWsRpcDefinitions = [
   Rpc.make(HERMES_WS_METHODS.projectsList, {
     payload: HermesRpcInputs.projectsList,
@@ -349,6 +400,21 @@ export const HermesWsRpcDefinitions = [
   Rpc.make(HERMES_WS_METHODS.contextManifests, {
     payload: HermesRpcInputs.contextManifests,
     success: Schema.Struct({ manifests: Schema.Array(ManifestEntry) }),
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.linksList, {
+    payload: HermesRpcInputs.linksList,
+    success: Schema.Struct({ links: Schema.Array(LinkEntry) }),
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.handoffsList, {
+    payload: HermesRpcInputs.handoffsList,
+    success: Schema.Struct({ handoffs: Schema.Array(HandoffEntry) }),
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.fatigueGet, {
+    payload: HermesRpcInputs.fatigueGet,
+    success: HermesReapprovalFatigue,
     error: HermesReadError,
   }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
   Rpc.make(HERMES_WS_METHODS.projectsCreate, {
@@ -459,6 +525,31 @@ export const HermesWsRpcDefinitions = [
   Rpc.make(HERMES_WS_METHODS.contextSend, {
     payload: HermesRpcInputs.contextSend,
     success: written(HermesBriefingManifest),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.linksCreate, {
+    payload: HermesRpcInputs.linksCreate,
+    success: written(HermesT3Link),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.linksDelete, {
+    payload: HermesRpcInputs.linksDelete,
+    success: HermesDeleted,
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.linksReconcile, {
+    payload: HermesRpcInputs.linksReconcile,
+    success: HermesReconciliationReport,
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.linksCaptureEvidence, {
+    payload: HermesRpcInputs.linksCaptureEvidence,
+    success: written(HermesEvidence),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.handoffsCreate, {
+    payload: HermesRpcInputs.handoffsCreate,
+    success: written(HermesHandoffCheckpoint),
     error: HermesWriteError,
   }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
 ] as const;

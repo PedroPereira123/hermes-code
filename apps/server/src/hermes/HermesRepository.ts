@@ -23,6 +23,7 @@ import { isRecordAuthorization, type HermesRecordAuthorization } from "./authori
 import {
   newLineageId,
   reconcileHermesLinks,
+  refreshProjectLinkState,
   type HermesDatabase,
   type HermesLinkState,
   type ReconcileLinks,
@@ -49,7 +50,7 @@ interface StoredIdempotencyRecord extends IdempotencyRecord {
 }
 
 /** A briefing that may already be with its thread, while nothing records yet that it was sent. */
-interface PendingDispatch extends IdempotencyKey {
+export interface PendingDispatch extends IdempotencyKey {
   readonly requestHash: string;
   /** What T3 knows the message by, so a send that is resumed never becomes a second message. */
   readonly dispatchKey: string;
@@ -64,6 +65,8 @@ const RECORD_TABLES = {
   decisions: "hermes_decisions",
   evidence: "hermes_evidence",
   snapshots: "hermes_snapshots",
+  t3Links: "hermes_t3_links",
+  handoffCheckpoints: "hermes_handoff_checkpoints",
 } as const;
 export type RecordCollection = keyof typeof RECORD_TABLES;
 // Apart from the records above, because no patch or generic write can reach a manifest.
@@ -75,12 +78,15 @@ export interface HermesStoreTransaction extends HermesTransaction {
   project(): StoredProject | null;
   /** The revision this transaction gives to everything it writes. */
   nextRevision(): number;
+  /** Derives the link state of the project again, after its links changed. */
+  refreshLinkState(): void;
   readonly idempotency: {
     find(key: IdempotencyKey): StoredIdempotencyRecord | null;
     record(entry: IdempotencyRecord): void;
   };
   readonly briefingDispatches: {
     find(key: IdempotencyKey): PendingDispatch | null;
+    list(): ReadonlyArray<PendingDispatch>;
     hasAny(): boolean;
     reserve(entry: PendingDispatch): void;
     release(key: IdempotencyKey): void;
@@ -405,6 +411,16 @@ function makeTransaction(
     },
   };
 
+  const pendingDispatch = (row: Row): PendingDispatch => ({
+    projectId,
+    subject: String(row.subject),
+    operation: String(row.operation),
+    key: String(row.idempotency_key),
+    requestHash: String(row.request_hash),
+    dispatchKey: String(row.dispatch_key),
+    lineageId: String(row.lineage_id),
+    createdAt: String(row.created_at),
+  });
   const briefingDispatches: HermesStoreTransaction["briefingDispatches"] = {
     find(key) {
       if (key.projectId !== projectId) return null;
@@ -413,18 +429,13 @@ function makeTransaction(
           "SELECT * FROM hermes_briefing_dispatches WHERE project_id = ? AND subject = ? AND operation = ? AND idempotency_key = ?",
         )
         .get(projectId, key.subject, key.operation, key.key);
-      if (row === undefined) return null;
-      return {
-        projectId,
-        subject: key.subject,
-        operation: key.operation,
-        key: key.key,
-        requestHash: String(row.request_hash),
-        dispatchKey: String(row.dispatch_key),
-        lineageId: String(row.lineage_id),
-        createdAt: String(row.created_at),
-      };
+      return row === undefined ? null : pendingDispatch(row);
     },
+    list: () =>
+      db
+        .prepare("SELECT * FROM hermes_briefing_dispatches WHERE project_id = ? ORDER BY rowid")
+        .all(projectId)
+        .map(pendingDispatch),
     hasAny: () =>
       db.prepare("SELECT 1 FROM hermes_briefing_dispatches WHERE project_id = ?").get(projectId) !==
       undefined,
@@ -495,6 +506,10 @@ function makeTransaction(
     },
     project,
     nextRevision,
+    refreshLinkState() {
+      requireAuthorization({ projectId });
+      refreshProjectLinkState(db, projectId);
+    },
     projects,
     nodes: entities(RECORD_TABLES.nodes),
     dependencies,
@@ -504,6 +519,8 @@ function makeTransaction(
     evidence: entities(RECORD_TABLES.evidence),
     snapshots: entities(RECORD_TABLES.snapshots),
     briefingManifests: entities(BRIEFING_MANIFESTS_TABLE),
+    t3Links: entities(RECORD_TABLES.t3Links),
+    handoffCheckpoints: entities(RECORD_TABLES.handoffCheckpoints),
     links,
     events,
     idempotency,

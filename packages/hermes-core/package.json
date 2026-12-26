@@ -14,6 +14,7 @@
     "./ops": "./src/ops.ts",
     "./ports": "./src/ports.ts",
     "./progress": "./src/progress.ts",
+    "./reconciliation": "./src/reconciliation.ts",
     "./redact": "./src/redact.ts",
     "./schema": "./src/schema.ts",
     "./states": "./src/states.ts",

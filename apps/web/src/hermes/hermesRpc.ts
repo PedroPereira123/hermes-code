@@ -48,6 +48,9 @@ const HERMES_BINDINGS = {
   backupVerify: bind(HERMES_WS_METHODS.backupVerify),
   contextPreview: bind(HERMES_WS_METHODS.contextPreview),
   contextManifests: bind(HERMES_WS_METHODS.contextManifests),
+  linksList: bind(HERMES_WS_METHODS.linksList),
+  handoffsList: bind(HERMES_WS_METHODS.handoffsList),
+  fatigueGet: bind(HERMES_WS_METHODS.fatigueGet),
 
   projectsCreate: bind(HERMES_WS_METHODS.projectsCreate),
   projectsUpdate: bind(HERMES_WS_METHODS.projectsUpdate),
@@ -71,6 +74,11 @@ const HERMES_BINDINGS = {
   backupCreate: bind(HERMES_WS_METHODS.backupCreate),
   backupRestore: bind(HERMES_WS_METHODS.backupRestore),
   contextSend: bind(HERMES_WS_METHODS.contextSend),
+  linksCreate: bind(HERMES_WS_METHODS.linksCreate),
+  linksDelete: bind(HERMES_WS_METHODS.linksDelete),
+  linksReconcile: bind(HERMES_WS_METHODS.linksReconcile),
+  linksCaptureEvidence: bind(HERMES_WS_METHODS.linksCaptureEvidence),
+  handoffsCreate: bind(HERMES_WS_METHODS.handoffsCreate),
 };
 
 /** Whether the session of an environment may send briefings. The server decides again on each send. */
@@ -128,6 +136,9 @@ export function createLiveHermesClient(
     backupVerify: call(HERMES_BINDINGS.backupVerify),
     contextPreview: call(HERMES_BINDINGS.contextPreview),
     contextManifests: call(HERMES_BINDINGS.contextManifests),
+    linksList: call(HERMES_BINDINGS.linksList),
+    handoffsList: call(HERMES_BINDINGS.handoffsList),
+    fatigueGet: call(HERMES_BINDINGS.fatigueGet),
 
     projectsCreate: call(HERMES_BINDINGS.projectsCreate),
     projectsUpdate: call(HERMES_BINDINGS.projectsUpdate),
@@ -151,6 +162,11 @@ export function createLiveHermesClient(
     backupCreate: call(HERMES_BINDINGS.backupCreate),
     backupRestore: call(HERMES_BINDINGS.backupRestore),
     contextSend: call(HERMES_BINDINGS.contextSend),
+    linksCreate: call(HERMES_BINDINGS.linksCreate),
+    linksDelete: call(HERMES_BINDINGS.linksDelete),
+    linksReconcile: call(HERMES_BINDINGS.linksReconcile),
+    linksCaptureEvidence: call(HERMES_BINDINGS.linksCaptureEvidence),
+    handoffsCreate: call(HERMES_BINDINGS.handoffsCreate),
   };
 }
 

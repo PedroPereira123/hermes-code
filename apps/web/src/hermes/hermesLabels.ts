@@ -45,6 +45,40 @@ export const LINK_STATE_LABELS: Record<Roadmap["linkState"], Message> = {
   unavailable: msg({ context: "state of a project's link" })`Link unavailable`,
 };
 
+type T3Link = HermesOutput<"linksList">["links"][number]["record"];
+
+export const T3_TARGET_KIND_LABELS: Record<T3Link["targetKind"], Message> = {
+  thread: msg({ context: "kind of T3 session" })`Thread`,
+  run: msg({ context: "kind of T3 session" })`Run`,
+  child_run: msg({ context: "kind of T3 session" })`Child run`,
+  worktree: msg({ context: "kind of T3 session" })`Worktree`,
+};
+
+export const T3_LINK_ROLE_LABELS: Record<T3Link["role"], Message> = {
+  primary: msg({ context: "role of a link among those of an activity" })`Primary`,
+  additional: msg({ context: "role of a link among those of an activity" })`Additional`,
+};
+
+export const DISPATCH_OUTCOME_LABELS: Record<
+  HermesOutput<"linksReconcile">["dispatches"][number]["outcome"],
+  Message
+> = {
+  accepted: msg`T3 accepted the message, so its reservation was closed`,
+  not_found: msg`T3 has no record of the message, so its reservation was released`,
+  unavailable: msg`T3 could not answer, so the reservation stays`,
+};
+
+export const INVALIDATION_CAUSE_LABELS: Record<
+  keyof HermesOutput<"fatigueGet">["invalidationsByCause"],
+  Message
+> = {
+  material_edit: msg`Edit of the delivered content`,
+  criterion_regression: msg`Change of the acceptance criteria`,
+  group_scope_change: msg`Change of a group's scope`,
+  sync_change: msg`Change that came from a sync`,
+  other: msg({ context: "cause of a lost approval" })`Other`,
+};
+
 export const DECISION_STATUS_LABELS: Record<
   Roadmap["decisions"][number]["record"]["status"],
   Message

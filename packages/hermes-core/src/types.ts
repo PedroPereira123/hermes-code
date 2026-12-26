@@ -577,6 +577,52 @@ export interface BriefingManifest {
   readonly receivedStatus: "unverified";
 }
 
+/**
+ * A reference to a session or a worktree of T3, which stays its only owner. It never holds a
+ * message, and it never says that the work of its node advanced.
+ */
+export interface T3Link {
+  readonly id: string;
+  readonly p: string;
+  readonly node: string;
+  readonly environment: string;
+  readonly targetKind: "thread" | "run" | "child_run" | "worktree";
+  readonly externalId: string;
+  readonly provenance: string;
+  role: "primary" | "additional";
+  /** `unavailable` means that nobody could look, which never makes the target an orphan. */
+  state: "active" | "orphan" | "unavailable";
+  readonly parentRunId?: string | undefined;
+  /** For a run, the thread that holds it. For a child run, the thread that started it. */
+  readonly parentThreadId?: string | undefined;
+  readonly worktreePath?: string | undefined;
+  lastObservedAt?: string | undefined;
+  lastObservedStatus?: string | undefined;
+  readonly createdAt: string;
+  readonly by: string;
+  readonly account: string;
+}
+
+/** A handoff between two threads that Hermes governs. It never accepts the work it hands over. */
+export interface HandoffCheckpoint {
+  readonly id: string;
+  readonly p: string;
+  readonly node: string;
+  readonly environment: string;
+  readonly fromThreadId: string;
+  readonly toThreadId: string;
+  readonly manifestId: string;
+  /** The digest of the briefing that was sent, copied from its manifest. */
+  readonly manifestSha256: string;
+  readonly deliveryRevision: string;
+  readonly summary: string;
+  readonly governance: "governed";
+  readonly provenance: string;
+  readonly at: string;
+  readonly by: string;
+  readonly account: string;
+}
+
 export interface HermesState {
   version?: number;
   epoch?: string;
@@ -600,6 +646,8 @@ export interface HermesState {
   learningLog: Array<LearningEntry>;
   /** Only the server stores these, so a local state lacks them. */
   briefingManifests?: Array<BriefingManifest>;
+  t3Links?: Array<T3Link>;
+  handoffCheckpoints?: Array<HandoffCheckpoint>;
 }
 
 /** State where only the collections in `K` must exist; persisted older states lack the rest. */
