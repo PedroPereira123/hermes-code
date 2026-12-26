@@ -820,7 +820,7 @@ describe("NB-08: a text changes only when the hash of the delivery does", () => 
       { title, description, criteria: criteria?.map(({ id, text }) => ({ id, text })) },
       digest,
     );
-  const wording = (text: string): Pick<HermesNode, "criteria"> => ({
+  const wording = (text: string): { criteria: Array<Criterion> } => ({
     criteria: [{ id: "c1", text, met: true }],
   });
   /** Whether an edit withdrew the acceptance, and whether it changed the hash. */
