@@ -4,9 +4,10 @@ import {
   HermesUnavailableError,
 } from "@t3tools/contracts/hermesDomain";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
-import { render, type Screen } from "../../test/render";
+import "../index.css";
+import { act, render, type Screen, stubGlobal } from "../../test/render";
 import { HermesManagementPage } from "./HermesManagementPage";
 import type { HermesClient, HermesOutput } from "./hermesRpc";
 
@@ -537,6 +538,49 @@ describe("Hermes page states", () => {
     await expect.element(projectProgress(screen)).toBeVisible();
   });
 
+  it("stops claiming there are no projects when the first one could not be created", async () => {
+    const hermes = fakeHermes();
+    hermes.refuseNext(
+      "projectsCreate",
+      new HermesUnavailableError({ operation: "projects.create" }),
+    );
+    await using screen = await renderWith(hermes.client);
+    const empty = screen.getByTestId("hermes-empty-panel");
+    await expect.element(empty).toBeVisible();
+
+    const create = form(screen, "Create project");
+    await userEvent.fill(create.getByLabelText("Project name"), "Atlas");
+    await userEvent.click(create.getByRole("button", { name: "Create project" }));
+    const unavailable = screen.getByTestId("hermes-unavailable-panel");
+    await expect.element(unavailable).toBeVisible();
+    await expect.element(empty).not.toBeInTheDocument();
+
+    await userEvent.click(unavailable.getByRole("button", { name: "Try again" }));
+    await expect.element(empty).toBeVisible();
+    await expect.element(unavailable).not.toBeInTheDocument();
+    await expect.element(screen.getByTestId("hermes-error-banner")).not.toBeInTheDocument();
+  });
+
+  it("keeps the security banner in view while the project scrolls", async () => {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(1440, 900);
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+    };
+    const nodes = Array.from({ length: 12 }, (_, index) => node(`n-${index + 1}`));
+    const hermes = fakeHermes(roadmap({ nodes }));
+    await using screen = await renderWith(hermes.client);
+
+    const last = form(screen, "Create dependency");
+    await expect.element(last).not.toBeInViewport();
+    last.element().scrollIntoView();
+    await expect.element(last).toBeInViewport();
+    const box = banner(screen).element().getBoundingClientRect();
+    expect(box.height).toBeGreaterThan(0);
+    expect(box.top).toBeGreaterThanOrEqual(0);
+    expect(box.bottom).toBeLessThanOrEqual(window.innerHeight);
+  });
+
   it("shows no detail of an unexpected failure", async () => {
     const hermes = fakeHermes(roadmap());
     hermes.refuseNext("projectsList", new Error("token=hunter2 at C:/server/store.ts:1"));
@@ -546,6 +590,112 @@ describe("Hermes page states", () => {
       .element(screen.getByTestId("hermes-error-banner"))
       .toHaveAttribute("data-kind", "unknown");
     expect(screen.container.textContent).not.toContain("hunter2");
+  });
+});
+
+describe("Hermes confirmations belong to one target", () => {
+  it("does not carry a delete confirmation over to another project", async () => {
+    const atlas = roadmap();
+    const other = { projectId: "p-2", lineageId: "lineage-b", revision: 3 };
+    const boreal = roadmap({ ...other, project: { ...atlas.project, id: "p-2", name: "Boreal" } });
+    const hermes = fakeHermes(atlas, boreal);
+    await using screen = await renderWith(hermes.client);
+    const select = (id: string, name: string) =>
+      userEvent.click(
+        screen.getByTestId(`hermes-project-${id}`).getByRole("button", { name, exact: true }),
+      );
+    const deletePermanently = screen.getByRole("button", { name: "Delete permanently" });
+
+    await userEvent.click(screen.getByText("Edit or delete this project"));
+    await userEvent.click(screen.getByRole("button", { name: "Delete project Atlas" }));
+    await expect
+      .element(screen.getByRole("group", { name: "Delete project Atlas" }))
+      .toMatchTextContent("Delete the project Atlas with its roadmap");
+
+    await select("p-2", "Boreal");
+    const deleteBoreal = screen.getByRole("button", { name: "Delete project Boreal" });
+    await expect.element(deleteBoreal).toBeVisible();
+    await expect.element(deletePermanently).not.toBeInTheDocument();
+    // Nor does the question asked before come back with its project.
+    await select(PROJECT, "Atlas");
+    await expect
+      .element(screen.getByRole("button", { name: "Delete project Atlas" }))
+      .toBeVisible();
+    await expect.element(deletePermanently).not.toBeInTheDocument();
+    expect(hermes.inputs("projectsDelete")).toEqual([]);
+
+    await select("p-2", "Boreal");
+    await userEvent.click(deleteBoreal);
+    await userEvent.click(deletePermanently);
+    await expect.element(screen.getByTestId("hermes-project-p-2")).not.toBeInTheDocument();
+    expect(hermes.inputs("projectsDelete")).toStrictEqual([
+      {
+        projectId: "p-2",
+        lineageId: "lineage-b",
+        expectedRevision: 3,
+        idempotencyKey: expect.stringMatching(/^project-delete-/u),
+      },
+    ]);
+  });
+
+  const backupField = (screen: Screen) => form(screen, "Verify backup").getByLabelText("Backup ID");
+  const verifyBackup = (screen: Screen) =>
+    userEvent.click(screen.getByRole("button", { name: "Verify backup" }));
+
+  it("forgets the check and the restore question when the backup changes", async () => {
+    const hermes = fakeHermes(roadmap());
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "History and backups");
+    await userEvent.fill(backupField(screen), "backup-a");
+    await verifyBackup(screen);
+    const verification = screen.getByTestId("hermes-backup-verification");
+    await expect.element(verification).toMatchTextContent("backup-a");
+    await userEvent.click(screen.getByRole("button", { name: "Restore backup" }));
+    const question = screen.getByRole("group", { name: "Restore backup" });
+    await expect.element(question).toMatchTextContent("Restoring backup backup-a replaces");
+    await expect.element(question).toMatchTextContent("state of the project Atlas");
+
+    await userEvent.fill(backupField(screen), "backup-b");
+    await expect.element(verification).not.toBeInTheDocument();
+    await expect.element(question).not.toBeInTheDocument();
+    expect(hermes.inputs("backupRestore")).toEqual([]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Restore backup" }));
+    await expect.element(question).toMatchTextContent("Restoring backup backup-b replaces");
+    await userEvent.click(screen.getByRole("button", { name: "Restore and reload" }));
+    await expect.element(screen.getByTestId("hermes-backup-restored")).toBeVisible();
+    expect(hermes.inputs("backupRestore")).toStrictEqual([
+      { ...written("backup-restore"), backupId: "backup-b" },
+    ]);
+  });
+
+  it("drops a late check of a backup that is no longer named", async () => {
+    const hermes = fakeHermes(roadmap());
+    const asked = vi.fn<(backupId: string) => void>();
+    const checked = Promise.withResolvers<HermesOutput<"backupVerify">>();
+    await using screen = await renderWith({
+      ...hermes.client,
+      backupVerify: ({ backupId }) => {
+        asked(backupId);
+        return checked.promise;
+      },
+    });
+    await openTab(screen, "History and backups");
+    await userEvent.fill(backupField(screen), "backup-a");
+    await verifyBackup(screen);
+    await vi.waitFor(() => expect(asked).toHaveBeenCalledWith("backup-a"));
+    await userEvent.fill(backupField(screen), "backup-b");
+
+    const late = await hermes.client.backupVerify({ projectId: PROJECT, backupId: "backup-a" });
+    await act(async () => {
+      checked.resolve(late);
+      await checked.promise;
+    });
+    const verification = screen.getByTestId("hermes-backup-verification");
+    await expect.element(verification).not.toBeInTheDocument();
+    // Naming the first backup again needs a new check too.
+    await userEvent.fill(backupField(screen), "backup-a");
+    await expect.element(verification).not.toBeInTheDocument();
   });
 });
 
@@ -719,6 +869,23 @@ describe("Hermes approvals", () => {
     ]);
   });
 
+  it("offers no decision on a delivery that changed, and still offers it on other kinds", async () => {
+    const outdated = approval("ap-1", { deliveryRevision: null });
+    const { deliveryRevision: _unused, ...scope } = approval("ap-2", { kind: "Mudança de escopo" });
+    const hermes = fakeHermes(
+      roadmap({ nodes: [node("n-1")], approvals: [versioned(outdated), versioned(scope)] }),
+    );
+    await using screen = await renderWith(hermes.client);
+    await openTab(screen, "Approvals");
+
+    const changed = screen.getByTestId("hermes-approval-ap-1");
+    await expect.element(changed).toMatchTextContent("so it can no longer be decided");
+    expect(changed.getByRole("button").elements()).toHaveLength(0);
+    const other = screen.getByTestId("hermes-approval-ap-2");
+    await expect.element(other.getByTestId("hermes-approve-button")).toBeEnabled();
+    expect(other.getByRole("button").elements()).toHaveLength(3);
+  });
+
   it("wraps around the tab list and honors Home and End", async () => {
     const hermes = fakeHermes(roadmap());
     await using screen = await renderWith(hermes.client);
@@ -888,6 +1055,22 @@ describe("Hermes tabs send each write to its method", () => {
         },
       ]),
     );
+  });
+
+  it("sends nothing, and says so, where no safe key can be made", async () => {
+    const hermes = fakeHermes(roadmap({ nodes: [node("n-1")] }));
+    await using screen = await renderWith(hermes.client);
+    await userEvent.click(screen.getByTestId("hermes-node-n-1").getByRole("button"));
+    const add = form(screen, "Add criterion");
+    await userEvent.fill(add.getByLabelText("New criterion", { exact: true }), "Reviewed");
+    using _crypto = stubGlobal("crypto", undefined);
+    await userEvent.click(add.getByRole("button"));
+
+    await expect
+      .element(screen.getByTestId("hermes-error-banner"))
+      .toHaveAttribute("data-kind", "unavailable");
+    await expect.element(add.getByRole("button")).toBeEnabled();
+    expect(hermes.inputs("nodesUpdate")).toEqual([]);
   });
 
   it("registers, verifies, and deletes evidence", async () => {

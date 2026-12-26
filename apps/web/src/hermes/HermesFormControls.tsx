@@ -207,8 +207,12 @@ export function HermesForm({
   );
 }
 
-/** A destructive action asked twice, in place, so no browser dialog blocks the page. */
+/**
+ * A destructive action asked twice, in place, so no browser dialog blocks the page. The question
+ * belongs to one target: it closes as soon as `targetKey` names another project, revision or record.
+ */
 export function HermesConfirm({
+  targetKey,
   trigger,
   triggerLabel,
   question,
@@ -216,6 +220,8 @@ export function HermesConfirm({
   busy,
   onConfirm,
 }: {
+  /** Everything that identifies what the action would destroy, and the state it was read in. */
+  readonly targetKey: string;
   readonly trigger: ReactNode;
   /** Names the target when several identical buttons are on screen. */
   readonly triggerLabel: string;
@@ -224,7 +230,10 @@ export function HermesConfirm({
   readonly busy: boolean;
   readonly onConfirm: () => void;
 }) {
-  const [asking, setAsking] = useState(false);
+  const [confirmedFor, setConfirmedFor] = useState<string | null>(null);
+  const asking = confirmedFor === targetKey;
+  // Forgotten for good, or the question would open by itself when the first target came back.
+  if (confirmedFor !== null && !asking) setConfirmedFor(null);
   if (!asking) {
     return (
       <Button
@@ -232,7 +241,7 @@ export function HermesConfirm({
         variant="destructive-outline"
         aria-label={triggerLabel}
         disabled={busy}
-        onClick={() => setAsking(true)}
+        onClick={() => setConfirmedFor(targetKey)}
       >
         {trigger}
       </Button>
@@ -251,13 +260,14 @@ export function HermesConfirm({
           variant="destructive"
           disabled={busy}
           onClick={() => {
-            setAsking(false);
+            if (confirmedFor !== targetKey) return;
+            setConfirmedFor(null);
             onConfirm();
           }}
         >
           {confirm}
         </Button>
-        <Button size="sm" variant="outline" onClick={() => setAsking(false)}>
+        <Button size="sm" variant="outline" onClick={() => setConfirmedFor(null)}>
           <T>Cancel</T>
         </Button>
       </div>

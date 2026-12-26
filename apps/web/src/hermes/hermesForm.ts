@@ -58,3 +58,11 @@ export const editedLines = <K extends string>(
 /** Every value chosen among checkboxes that share a name. */
 export const formChoices = (form: FormData, name: string) =>
   form.getAll(name).filter((value) => typeof value === "string");
+
+/**
+ * A percentage with one decimal, never rounded up: 99.96 must not read as 100. The server averages
+ * by weight in floating point, so a finished group can arrive as 99.99999999999999, which is 100.
+ * The tolerance covers that error alone, so any work left, however light, stays under 100.
+ */
+export const shownPercent = (value: number) =>
+  value >= 100 - 1e-12 ? 100 : Math.min(99.9, Math.floor(value * 10 + 1e-11) / 10);

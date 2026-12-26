@@ -3,16 +3,11 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
 import { Badge } from "~/components/ui/badge";
 
+import { shownPercent } from "./hermesForm";
 import { FORMAL_STATE_LABELS } from "./hermesLabels";
 import type { HermesOutput } from "./hermesRpc";
 
 type Progress = HermesOutput<"roadmapGet">["progress"];
-
-/**
- * One decimal, never rounded up: 99.96 must not read as 100. The server averages by weight in
- * floating point, so a finished group can arrive as 99.99999999999999, which is 100.
- */
-export const shownPercent = (value: number) => Math.floor(value * 10 + 1e-6) / 10;
 
 /**
  * Shows the server's figures side by side: work executed, work completed by weight, and the formal

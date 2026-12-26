@@ -107,6 +107,8 @@ export function HermesProjectPanel({
   const gt = useGT();
   const m = useMessages();
   const { roadmap, busy } = workspace;
+  // What the delete question names is exactly what its button deletes.
+  const { projectId, lineageId, revision } = roadmap;
   return (
     <HermesSection heading={<T>Projects</T>}>
       <ul aria-label={gt`Projects`} className="flex flex-col gap-2">
@@ -166,23 +168,29 @@ export function HermesProjectPanel({
           <T>Edit or delete this project</T>
         </summary>
         <div className="flex flex-col gap-4 pt-3">
-          <EditProjectForm
-            key={`${roadmap.projectId}:${roadmap.lineageId}:${roadmap.revision}`}
-            workspace={workspace}
-          />
+          <EditProjectForm key={`${projectId}:${lineageId}:${revision}`} workspace={workspace} />
           <HermesConfirm
+            targetKey={`${projectId}:${lineageId}:${revision}`}
             trigger={<T>Delete project</T>}
             triggerLabel={gt`Delete project ${{ name: roadmap.project.name }}`}
             question={
               <T>
-                Delete this project with its roadmap, approvals, evidence, and decisions? This panel
-                cannot bring a deleted project back, not even from a backup.
+                Delete the project <Var>{roadmap.project.name}</Var> with its roadmap, approvals,
+                evidence, and decisions? This panel cannot bring a deleted project back, not even
+                from a backup.
               </T>
             }
             confirm={<T>Delete permanently</T>}
             busy={busy}
             onConfirm={() =>
-              void workspace.write("project-delete", (base) => workspace.rpc.projectsDelete(base))
+              void workspace.write("project-delete", (base) =>
+                workspace.rpc.projectsDelete({
+                  ...base,
+                  projectId,
+                  lineageId,
+                  expectedRevision: revision,
+                }),
+              )
             }
           />
         </div>

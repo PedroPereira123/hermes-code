@@ -208,7 +208,8 @@ function CreateNodeForm({ workspace }: { readonly workspace: HermesWorkspace }) 
   );
 }
 
-type UpdateNode = (patch: NodePatch) => Promise<boolean>;
+/** A patch that needs a new id is a function, so a failure to make one is shown as any other. */
+type UpdateNode = (patch: NodePatch | (() => NodePatch)) => Promise<boolean>;
 
 function NodeContentForm({
   record,
@@ -482,7 +483,7 @@ function CriteriaEditor({
         submit={<T>Add criterion</T>}
         busy={busy}
         onSend={(form) =>
-          onUpdate({
+          onUpdate(() => ({
             criteria: [
               ...criteria,
               {
@@ -492,7 +493,7 @@ function CriteriaEditor({
                 required: formChecked(form, "required"),
               },
             ],
-          })
+          }))
         }
       >
         <HermesTextField label={gt`New criterion`} name="text" required />
@@ -565,7 +566,11 @@ function NodeInspector({
   const { record } = shown;
   const update: UpdateNode = async (patch) => {
     const saved = await workspace.write("node-update", (base) =>
-      workspace.rpc.nodesUpdate({ ...base, id: record.id, patch }),
+      workspace.rpc.nodesUpdate({
+        ...base,
+        id: record.id,
+        patch: typeof patch === "function" ? patch() : patch,
+      }),
     );
     return saved !== null;
   };
@@ -608,6 +613,7 @@ function NodeInspector({
         <NodeBlockForm record={record} busy={busy} onUpdate={update} />
         <AcceptanceRecord record={record} />
         <HermesConfirm
+          targetKey={`${roadmap.projectId}:${roadmap.lineageId}:${roadmap.revision}:${record.id}`}
           trigger={<T>Delete activity</T>}
           triggerLabel={gt`Delete activity ${{ title: record.title }}`}
           question={

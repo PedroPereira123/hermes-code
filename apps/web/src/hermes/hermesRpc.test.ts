@@ -11,6 +11,7 @@ import {
 import { HERMES_WS_METHODS } from "@t3tools/contracts/hermesRpc";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { shownPercent } from "./hermesForm";
 import { classifyHermesError, createIdempotencyKey, HERMES_RPC_METHOD_LIST } from "./hermesRpc";
 
 const READS = [
@@ -113,6 +114,9 @@ const withCrypto = (value: unknown): Disposable => {
   return { [Symbol.dispose]: () => void vi.unstubAllGlobals() };
 };
 
+/** How many keys were made before this one, which its middle segment counts. */
+const countOf = (key: string) => Number(/-(\d+)-/u.exec(key)?.[1]);
+
 const twoKeys = () => [createIdempotencyKey("node-create"), createIdempotencyKey("node-create")];
 
 describe("createIdempotencyKey", () => {
@@ -120,6 +124,8 @@ describe("createIdempotencyKey", () => {
     const keys = twoKeys();
     expect(new Set(keys).size).toBe(2);
     for (const key of keys) expect(key).toMatch(/^node-create-\d+-[0-9a-f-]{36}$/u);
+    const [first, second] = keys.map(countOf);
+    expect(second).toBeGreaterThan(first ?? Number.NaN);
   });
 
   // `randomUUID` is missing on a page served over plain HTTP from another machine.
@@ -133,10 +139,26 @@ describe("createIdempotencyKey", () => {
     for (const key of keys) expect(key).toMatch(/^node-create-\d+-[0-9a-f-]{36}$/u);
   });
 
-  it("still never repeats without any crypto", () => {
+  // A count alone starts over after a reload, so such a key could answer for an earlier write.
+  it("makes no key without any crypto", () => {
     using _crypto = withCrypto(undefined);
-    const keys = twoKeys();
-    expect(new Set(keys).size).toBe(2);
-    for (const key of keys) expect(key).toMatch(/^node-create-\d+-local$/u);
+    expect(() => createIdempotencyKey("node-create")).toThrow(
+      new HermesUnavailableError({ operation: "node-create", reason: "crypto_unavailable" }),
+    );
+  });
+});
+
+describe("shownPercent", () => {
+  it.each([
+    [0, 0],
+    [25, 25],
+    [24.999999999999996, 25],
+    [99.96, 99.9],
+    [99.99999995, 99.9],
+    [(2_000_000 / (2_000_000 + 0.001)) * 100, 99.9],
+    [99.99999999999999, 100],
+    [100, 100],
+  ])("shows %d as %d", (value, shown) => {
+    expect(shownPercent(value)).toBe(shown);
   });
 });

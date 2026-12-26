@@ -216,13 +216,16 @@ export function classifyHermesError(error: unknown): HermesUiError {
 let issuedKeys = 0;
 
 /**
- * A key no other call has used. The browser offers `randomUUID` only on a secure origin, and a
- * count alone would repeat after a reload, when the server still remembers the earlier keys.
+ * A key no other call has used. The browser offers `randomUUID` only on a secure origin. A count
+ * alone would repeat after a reload, when the server still remembers the earlier keys, so without
+ * any crypto there is no safe key and the write must not be sent.
  */
 export function createIdempotencyKey(prefix: string): string {
   issuedKeys += 1;
+  if (globalThis.crypto === undefined) {
+    throw new HermesUnavailableError({ operation: prefix, reason: "crypto_unavailable" });
+  }
   // oxlint-disable-next-line effecttsgo/crypto-random-uuid -- Keys are made in event handlers, outside any Effect.
-  const nativeId = globalThis.crypto?.randomUUID?.();
-  const unique = nativeId ?? (globalThis.crypto === undefined ? "local" : randomUUID());
+  const unique = globalThis.crypto.randomUUID?.() ?? randomUUID();
   return `${prefix}-${issuedKeys}-${unique}`;
 }

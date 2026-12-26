@@ -69,20 +69,23 @@ type Settled<A> =
   | { readonly ok: true; readonly value: A }
   | { readonly ok: false; readonly error: HermesUiError };
 
-const settle = <A,>(call: Promise<A>): Promise<Settled<A>> =>
-  call.then(
-    (value) => ({ ok: true, value }),
-    (error: unknown) => ({ ok: false, error: classifyHermesError(error) }),
-  );
+/** Also settles a call that fails before it is sent, such as one with no safe key to name it. */
+const settle = async <A,>(call: () => Promise<A>): Promise<Settled<A>> => {
+  try {
+    return { ok: true, value: await call() };
+  } catch (error) {
+    return { ok: false, error: classifyHermesError(error) };
+  }
+};
 
 /** Reads the project list and one project's roadmap: the preferred one, or else the first. */
 async function loadView(rpc: HermesClient, preferredId: string | null): Promise<View> {
-  const listed = await settle(rpc.projectsList({}));
+  const listed = await settle(() => rpc.projectsList({}));
   if (!listed.ok) return { status: "failed", error: listed.error, preferredId };
   const { projects } = listed.value;
   const chosen = projects.find(({ record }) => record.id === preferredId) ?? projects[0];
   if (chosen === undefined) return { status: "empty" };
-  const roadmap = await settle(rpc.roadmapGet({ projectId: chosen.record.id }));
+  const roadmap = await settle(() => rpc.roadmapGet({ projectId: chosen.record.id }));
   return roadmap.ok
     ? { status: "ready", projects, roadmap: roadmap.value }
     : { status: "failed", error: roadmap.error, preferredId };
@@ -94,6 +97,7 @@ function SecurityBanner() {
     <Alert
       role="region"
       variant="warning"
+      size="compact"
       aria-label={gt`Hermes security policy`}
       data-testid="hermes-da01-banner"
     >
@@ -329,14 +333,20 @@ function HermesSession({ rpc }: { readonly rpc: HermesClient }) {
 
   const createProject = async (data: HermesNewProject) => {
     setBusy(true);
-    const projectId = createIdempotencyKey("project");
-    const created = await settle(
+    const created = await settle(() =>
       rpc.projectsCreate({
-        projectId,
+        projectId: createIdempotencyKey("project"),
         idempotencyKey: createIdempotencyKey("project-create"),
         data,
       }),
     );
+    if (!created.ok && created.error.kind === "unavailable" && view.status === "empty") {
+      // With no answer from Hermes, nothing on screen may still claim that it has no projects.
+      setView({ status: "failed", error: created.error, preferredId: null });
+      setFailure(null);
+      setBusy(false);
+      return false;
+    }
     if (!created.ok) {
       setFailure(created.error);
       setBusy(false);
@@ -391,7 +401,7 @@ function HermesSession({ rpc }: { readonly rpc: HermesClient }) {
     busy,
     write: async <A,>(operation: string, run: (base: HermesWriteBase) => Promise<A>) => {
       setBusy(true);
-      const written = await settle(
+      const written = await settle(() =>
         run({
           projectId: roadmap.projectId,
           idempotencyKey: createIdempotencyKey(operation),
@@ -408,7 +418,7 @@ function HermesSession({ rpc }: { readonly rpc: HermesClient }) {
       return written.value;
     },
     read: async <A,>(run: () => Promise<A>) => {
-      const answer = await settle(run());
+      const answer = await settle(run);
       if (answer.ok) return answer.value;
       setFailure(answer.error);
       return null;
@@ -417,7 +427,7 @@ function HermesSession({ rpc }: { readonly rpc: HermesClient }) {
 
   const refresh = async (projectId: string) => {
     setBusy(true);
-    const entry = await settle(rpc.projectsGet({ projectId }));
+    const entry = await settle(() => rpc.projectsGet({ projectId }));
     if (!entry.ok) {
       setFailure(entry.error);
       setBusy(false);
@@ -496,9 +506,14 @@ export function HermesManagementPage({ client }: { readonly client?: HermesClien
             <T>Hermes project management</T>
           </h1>
         </WorkspacePageHeader>
+        {/* Outside the scrolled area, so the policy stays in view whatever is being decided. */}
+        <div className="shrink-0 border-b border-border px-5 py-2.5 sm:px-6">
+          <div className="mx-auto w-full max-w-6xl">
+            <SecurityBanner />
+          </div>
+        </div>
         <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
           <WorkspacePageContainer width="expanded" className="min-h-full gap-4">
-            <SecurityBanner />
             {client === undefined ? <PrimaryHermesSession /> : <HermesSession rpc={client} />}
           </WorkspacePageContainer>
         </div>

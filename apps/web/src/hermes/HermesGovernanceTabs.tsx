@@ -1,5 +1,5 @@
 import { T, useGT, useMessages, Var } from "gt-react";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
 import { Badge } from "~/components/ui/badge";
@@ -17,6 +17,7 @@ import {
   formEdited,
   formText,
   linesValue,
+  shownPercent,
 } from "./hermesForm";
 import {
   HermesCheckboxField,
@@ -40,7 +41,6 @@ import {
   REQUEST_STATUS_LABELS,
   VERIFICATION_LABELS,
 } from "./hermesLabels";
-import { shownPercent } from "./HermesProgressBadges";
 import type { HermesClient, HermesOutput } from "./hermesRpc";
 import { nodeOptions } from "./HermesRoadmapTab";
 
@@ -209,7 +209,9 @@ function ApprovalItem({ workspace, request }: TabProps & { readonly request: App
           </T>
         </Muted>
       ) : null}
-      {open ? <DecideForm workspace={workspace} request={request} /> : null}
+      {open && request.deliveryRevision !== null ? (
+        <DecideForm workspace={workspace} request={request} />
+      ) : null}
     </li>
   );
 }
@@ -441,6 +443,7 @@ export function HermesEvidenceTab({ workspace }: TabProps) {
                     </Button>
                   )}
                   <HermesConfirm
+                    targetKey={`${roadmap.projectId}:${roadmap.lineageId}:${roadmap.revision}:${record.id}`}
                     trigger={<T>Delete evidence</T>}
                     triggerLabel={gt`Delete evidence ${{ title: record.title }}`}
                     question={
@@ -881,6 +884,7 @@ export function HermesMilestonesTab({ workspace }: TabProps) {
                   </div>
                 </details>
                 <HermesConfirm
+                  targetKey={`${roadmap.projectId}:${roadmap.lineageId}:${roadmap.revision}:${record.id}`}
                   trigger={<T>Delete milestone</T>}
                   triggerLabel={gt`Delete milestone ${{ title: record.title }}`}
                   question={<T>Delete this milestone? Its activities stay in the roadmap.</T>}
@@ -1079,28 +1083,53 @@ function BackupsSection({ workspace }: TabProps) {
   const gt = useGT();
   const id = useId();
   const { rpc, roadmap, busy } = workspace;
+  const { projectId, lineageId, revision } = roadmap;
   const [backupId, setBackupId] = useState("");
   const [created, setCreated] = useState<HermesOutput<"backupCreate"> | null>(null);
   const [checked, setChecked] = useState<HermesOutput<"backupVerify"> | null>(null);
   const [restored, setRestored] = useState<HermesOutput<"backupRestore"> | null>(null);
   const target = backupId.trim();
+  // Only the newest check of the backup named in the field may answer for it.
+  const verifySeqRef = useRef(0);
 
+  const setBackupTarget = (next: string) => {
+    verifySeqRef.current += 1;
+    setChecked(null);
+    setBackupId(next);
+  };
   const create = async () => {
     const manifest = await workspace.write("backup-create", (base) => rpc.backupCreate(base));
     if (manifest === null) return;
     setCreated(manifest);
-    setBackupId(manifest.backupId);
+    setBackupTarget(manifest.backupId);
   };
   const verify = async () => {
+    const seq = verifySeqRef.current + 1;
+    verifySeqRef.current = seq;
+    const verifiedTarget = target;
     setChecked(null);
     const result = await workspace.read(() =>
-      rpc.backupVerify({ projectId: roadmap.projectId, backupId: target }),
+      rpc.backupVerify({ projectId, backupId: verifiedTarget }),
     );
-    if (result !== null) setChecked(result);
+    if (
+      result !== null &&
+      verifySeqRef.current === seq &&
+      result.manifest.backupId === verifiedTarget
+    ) {
+      setChecked(result);
+    }
   };
+  // What the restore question names is exactly what its button restores.
+  const restoreTarget = target;
   const restore = async () => {
     const report = await workspace.write("backup-restore", (base) =>
-      rpc.backupRestore({ ...base, backupId: target }),
+      rpc.backupRestore({
+        ...base,
+        projectId,
+        lineageId,
+        expectedRevision: revision,
+        backupId: restoreTarget,
+      }),
     );
     if (report !== null) setRestored(report);
   };
@@ -1135,7 +1164,7 @@ function BackupsSection({ workspace }: TabProps) {
             nativeInput
             id={id}
             value={backupId}
-            onChange={(event) => setBackupId(event.currentTarget.value)}
+            onChange={(event) => setBackupTarget(event.currentTarget.value)}
           />
         </div>
         <div>
@@ -1144,7 +1173,7 @@ function BackupsSection({ workspace }: TabProps) {
           </Button>
         </div>
       </form>
-      {checked === null ? null : (
+      {checked === null || checked.manifest.backupId !== target ? null : (
         <div data-testid="hermes-backup-verification" className="flex flex-col gap-2">
           <div>
             <Badge variant={checked.valid ? "success" : "error"}>
@@ -1162,12 +1191,14 @@ function BackupsSection({ workspace }: TabProps) {
         </div>
       )}
       <HermesConfirm
+        targetKey={`${projectId}:${lineageId}:${revision}:${restoreTarget}`}
         trigger={<T>Restore backup</T>}
         triggerLabel={gt`Restore backup`}
         question={
           <T>
-            Restoring replaces the current state of this project with the backup and starts a new
-            lineage. Windows still open on the current lineage must reload before they can save.
+            Restoring backup <Var>{restoreTarget}</Var> replaces the current state of the project{" "}
+            <Var>{roadmap.project.name}</Var> and starts a new lineage. Windows still open on the
+            current lineage must reload before they can save.
           </T>
         }
         confirm={<T>Restore and reload</T>}

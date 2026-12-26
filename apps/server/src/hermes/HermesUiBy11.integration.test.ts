@@ -227,6 +227,30 @@ const connect = Effect.fn("connect")(function* ({ socketUrl }: Server, cookie: s
     });
 });
 
+/**
+ * The status that answers a socket asked for with the person's cookie from a page of `from`. The
+ * answer can name the session, so only its status leaves this function.
+ */
+const upgradeStatus = ({ socketUrl }: Server, cookie: string, from: string) =>
+  new Promise<number>((resolve, reject) => {
+    const headers = {
+      cookie,
+      origin: from,
+      [ORCHESTRATION_PROTOCOL_HEADER]: `${ORCHESTRATION_PROTOCOL_VERSION}`,
+    };
+    const socket = new WebSocket(socketUrl, { headers });
+    socket.once("open", () => {
+      socket.terminate();
+      resolve(101);
+    });
+    socket.once("unexpected-response", (request, response) => {
+      resolve(response.statusCode ?? 0);
+      response.destroy();
+      request.destroy();
+    });
+    socket.once("error", reject);
+  });
+
 type Rpc = Effect.Success<ReturnType<typeof connect>>;
 type Write = (tag: string, extra: Json) => Promise<Json>;
 
@@ -455,6 +479,15 @@ async function openProject(page: Page, projectId: string) {
   await project.locator('button[aria-pressed="true"]').waitFor();
 }
 
+/** The security policy stays on screen, however far the project is scrolled. */
+async function expectBannerInView(page: Page) {
+  const box = await page.getByTestId(BANNER).boundingBox();
+  if (box === null) throw new Error("The security banner is not on screen.");
+  expect(box.height).toBeGreaterThan(0);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(900);
+}
+
 /** Decides with the real button. The panel shows the new status only after the server's answer. */
 async function approveInPanel(page: Page, { approval }: Delivery) {
   const request = page.getByTestId(`hermes-approval-${approval}`);
@@ -474,7 +507,8 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
         const server = yield* startServer(yield* temporaryDirectory);
         const { origin, port } = server;
         const session = yield* Effect.promise(() => signInAsBrowser(server));
-        const rpc = yield* connect(server, `${session.name}=${session.value}`);
+        const cookie = `${session.name}=${session.value}`;
+        const rpc = yield* connect(server, cookie);
         const heavy = yield* Effect.promise(() => seedPartialProject(rpc));
         const { first, second } = yield* Effect.promise(() => seedAttackedProject(rpc));
         const browser = yield* launchBrowser;
@@ -540,10 +574,12 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
           const request = page.getByTestId(`hermes-approval-${first.approval}`);
           await request.getByText(WAITING, { exact: true }).first().waitFor();
           await request.scrollIntoViewIfNeeded();
+          await expectBannerInView(page);
           await capture(page, "03-hermes-approvals-before");
 
           await approveInPanel(page, first);
           await request.scrollIntoViewIfNeeded();
+          await expectBannerInView(page);
           await capture(page, "04-hermes-approvals-after");
           expect(await readDelivery(rpc, first)).toEqual(ACCEPTED);
           expect(await readDelivery(rpc, second)).toEqual(UNDECIDED);
@@ -624,6 +660,10 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
             { ok: false, error: "TypeError: Failed to fetch" },
             { opened: false, answer: null, code: 1006, reason: "" },
           ]);
+          // A browser hides why a socket failed, so the same handshake is made here without one:
+          // the cookie is good, and its origin alone decides.
+          expect(await upgradeStatus(server, cookie, helper.origin)).toBe(401);
+          expect(await upgradeStatus(server, cookie, origin)).toBe(101);
 
           // 8: the page itself.
           const request = await open("/request");
