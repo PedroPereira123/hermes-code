@@ -171,12 +171,10 @@ export const HERMES_PERMISSIONS: Readonly<Record<HermesCollection, CollectionPol
       execution: transitions(EXECUTION, always),
       review: transitions(REVIEW, always),
       // Only a verdict on a request approves or rejects a delivery, or moves an approved one.
-      approval: transitions(
-        APPROVAL,
-        (from, to) =>
-          to === "awaiting"
-            ? from !== "approved"
-            : to === "not_required" && (from === null || from === "not_required"),
+      approval: transitions(APPROVAL, (from, to) =>
+        to === "awaiting"
+          ? from !== "approved"
+          : to === "not_required" && (from === null || from === "not_required"),
       ),
       requiresReview: transitions([true, false], always),
       ...within("server", "reviewStale", "at", "reason", "invalidated"),
