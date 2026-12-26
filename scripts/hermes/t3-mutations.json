@@ -255,6 +255,20 @@
       "suite": "hermes-briefing",
       "find": "neutralNodeTitles: !allowedCategories.includes(\"progress\"),",
       "replace": "neutralNodeTitles: false,"
+    },
+    {
+      "id": "t3-b07-leak-issue-heading-title",
+      "target": "packages/hermes-core/src/context.ts",
+      "suite": "hermes-briefing",
+      "find": "    const heading = `### ${issueTitle(node).replace(/\\n/g, \" \")}\\n\\`${node.id}\\` · ${meta.filter(Boolean).join(\" · \")}`;",
+      "replace": "    const heading = `### ${node.title.replace(/\\n/g, \" \")}\\n\\`${node.id}\\` · ${meta.filter(Boolean).join(\" · \")}`;"
+    },
+    {
+      "id": "t3-b07-leak-omitted-issue-title",
+      "target": "packages/hermes-core/src/context.ts",
+      "suite": "hermes-briefing",
+      "find": "        if (!addItem(key, node.id, label, issueBlock(node))) continue;",
+      "replace": "        if (!addItem(key, node.id, node.title, issueBlock(node))) continue;"
     }
   ]
 }

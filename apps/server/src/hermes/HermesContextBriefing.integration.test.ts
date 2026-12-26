@@ -73,6 +73,29 @@ function storeDescription(db: NodeSqlite.DatabaseSync, projectId: string, descri
   ).run(description, projectId);
 }
 
+function storeImportedIssue(
+  db: NodeSqlite.DatabaseSync,
+  projectId: string,
+  nodeId: string,
+  description: string,
+) {
+  db.prepare(
+    "UPDATE hermes_nodes SET data_json = json_set(data_json, '$.description', ?, '$.external', json(?), '$.sync', json(?)) WHERE project_id = ? AND id = ?",
+  ).run(
+    description,
+    JSON.stringify({
+      connectionId: `conn-${projectId}`,
+      repository: "demo/web",
+      issueNumber: 1,
+      state: "OPEN",
+      url: "https://github.com/demo/web/issues/1",
+    }),
+    JSON.stringify({ state: "current" }),
+    projectId,
+    nodeId,
+  );
+}
+
 const seeded = Effect.fn("seeded")(function* (stateDir?: string) {
   const opened = yield* openHermes(stateDir);
   const client = makeClient(opened.service, "p1");
@@ -978,6 +1001,49 @@ describe("what a send refuses", () => {
       expect((yield* sendWith(service, input, dispatch)).tag).toBe("ok");
       expect(received[0]?.text).not.toContain("Etapa única");
     }),
+  );
+
+  it.effect(
+    "B-07 hides imported issue node titles in issues section and omitted footer when progress is denied",
+    () =>
+      Effect.gen(function* () {
+        const { service, database, client, nodeId } = yield* seeded();
+        storeImportedIssue(database.db, "p1", nodeId, "Corpo sintético da issue");
+        const fullSelection = {
+          profile: "full",
+          scope: { type: "node", ids: [nodeId] },
+          allowedCategories: ["content"],
+          maxChars: 60_000,
+        };
+        const full = yield* consented(client, THREAD, fullSelection);
+        expect(full.preview.omittedCategories).toContain("progress");
+        expect(full.preview.presentedMarkdown).toContain("### Etapa");
+        expect(full.preview.presentedMarkdown).toContain("Corpo sintético da issue");
+        expect(full.preview.presentedMarkdown).not.toContain("Etapa única");
+        const fullRecorder = recorder();
+        expect((yield* sendWith(service, full.input, fullRecorder.dispatch)).tag).toBe("ok");
+        expect(fullRecorder.received[0]?.text).toBe(full.preview.presentedMarkdown);
+        expect(fullRecorder.received[0]?.text).not.toContain("Etapa única");
+
+        storeImportedIssue(database.db, "p1", nodeId, `Corpo longo ${"x".repeat(4_000)}`);
+        const tightSelection = {
+          profile: "full",
+          scope: { type: "node", ids: [nodeId] },
+          allowedCategories: ["content"],
+          maxChars: 1_800,
+        };
+        const tight = yield* consented(client, THREAD, tightSelection);
+        expect(tight.preview.presentedMarkdown).toContain("## Conteúdo omitido");
+        expect(tight.preview.presentedMarkdown).toContain(
+          `- Etapa (\`${nodeId}\`): limite de tamanho`,
+        );
+        expect(tight.preview.presentedMarkdown).not.toContain("Etapa única");
+        expect(JSON.stringify(tight.preview.omittedItems)).not.toContain("Etapa única");
+        const tightRecorder = recorder();
+        expect((yield* sendWith(service, tight.input, tightRecorder.dispatch)).tag).toBe("ok");
+        expect(tightRecorder.received[0]?.text).toBe(tight.preview.presentedMarkdown);
+        expect(tightRecorder.received[0]?.text).not.toContain("Etapa única");
+      }),
   );
 
   it.effect("records the manifest, the event, and the retry answer together or not at all", () =>

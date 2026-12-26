@@ -144,7 +144,7 @@ export interface CompileOptions {
   canAccess?: (doc: HermesDocument) => boolean;
   /** Keeps the name of the project out of the heading and of every section but the overview. */
   neutralHeading?: boolean;
-  /** Keeps node titles out of `overview` and cross-section labels when progress is denied. */
+  /** Keeps node titles out of `overview`, `issues`, omitted-item lines, and cross-section labels when progress is denied. */
   neutralNodeTitles?: boolean;
 }
 
@@ -478,6 +478,8 @@ export function constructContext(s: HermesState, options: CompileOptions): Const
 
   const realOrigin = originText(project);
   const issueNodes = nodesInScope.filter((node) => node.external?.connectionId);
+  const issueTitle = (node: HermesNode): string =>
+    neutralNodeTitles ? title(node.id) : node.title;
   const issueBlock = (node: HermesNode): string => {
     const external = node.external ?? {};
     const current = node.sync?.state === "current";
@@ -501,7 +503,7 @@ export function constructContext(s: HermesState, options: CompileOptions): Const
           .map((part) => unique(part, node.id))
           .join("\n\n")
       : "Sem descrição na origem.";
-    const heading = `### ${node.title.replace(/\n/g, " ")}\n\`${node.id}\` · ${meta.filter(Boolean).join(" · ")}`;
+    const heading = `### ${issueTitle(node).replace(/\n/g, " ")}\n\`${node.id}\` · ${meta.filter(Boolean).join(" · ")}`;
     const origin = external.url ? `\nOrigem: ${external.url}` : "";
     return `${heading}\n${flags.filter(Boolean).join(" · ")}${origin}\n\n${quote(body)}`;
   };
@@ -638,10 +640,11 @@ export function constructContext(s: HermesState, options: CompileOptions): Const
       } else if (list.length === 0) empty.push(key);
     } else if (key === "issues") {
       for (const node of issueNodes) {
-        if (!addItem(key, node.id, node.title, issueBlock(node))) continue;
+        const label = issueTitle(node);
+        if (!addItem(key, node.id, label, issueBlock(node))) continue;
         json.issues.push({
           id: node.id,
-          title: node.title,
+          title: label,
           url: node.external?.url || null,
           repository: node.external?.repository || null,
           number: node.external?.issueNumber ?? null,

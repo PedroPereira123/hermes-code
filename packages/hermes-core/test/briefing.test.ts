@@ -15,6 +15,7 @@ import {
 import {
   PROFILES,
   SECTIONS,
+  SIZE_LIMIT,
   compile as compileContext,
   type ProfileKey,
   type SectionKey,
@@ -26,11 +27,13 @@ import {
   findResidualSecretsDeep,
   redact,
 } from "../src/redact.ts";
+import { applyImport } from "../src/sync.ts";
 import type { HermesEvent, HermesState } from "../src/types.ts";
 import { ambientEffects, importsOf, prohibitedImports } from "./support/boundary.ts";
+import { demoSnapshot } from "./support/githubDemo.ts";
 import { must } from "./support/must.ts";
 import { seed } from "./support/seed.ts";
-import { FIXED_ISO, createNodeSha256Digest } from "./support/testPorts.ts";
+import { FIXED_ISO, createNodeSha256Digest, createTestDeps } from "./support/testPorts.ts";
 
 const sha256 = createNodeSha256Digest().sha256Hex;
 const ALL = Object.keys(BRIEFING_CATEGORIES) as Array<BriefingCategory>;
@@ -607,7 +610,24 @@ describe("secret patterns", () => {
 });
 
 describe("exhaustive category isolation (B-03, B-07)", () => {
-  it("never leaks denied canaries across 4 profiles x 128 subsets in 3 scenarios", () => {
+  const makeImportedFixture = (body: string) => {
+    const s = seed();
+    const snap = demoSnapshot();
+    snap.project.title = "CANARY_PROJECT_NAME";
+    const first = must(snap.items[0], "demo issue");
+    first.title = "CANARY_NODE_TITLE";
+    first.body = body;
+    first.url = "https://github.com/demo/web/issues/1";
+    snap.items = [first];
+    const imported = applyImport(s, snap, createTestDeps());
+    const node = must(
+      s.nodes.find((item) => item.p === imported.projectId && item.external?.connectionId),
+      "imported node",
+    );
+    return { state: s, projectId: imported.projectId, nodeId: node.id };
+  };
+
+  it("never leaks denied canaries across 4 profiles x 128 subsets in 4 scenarios (including imported issue)", () => {
     const makeFixture = (postRestore: boolean) => {
       const s = seed();
       const proj = project(s);
@@ -726,22 +746,39 @@ describe("exhaustive category isolation (B-03, B-07)", () => {
       ["CANARY_EVIDENCE_TITLE", ["evidence"]],
       ["CANARY_DOC_TEXT", ["requirements"]],
       ["CANARY_LINK_URL", ["content"]],
+      ["CANARY_ISSUE_BODY", ["content"]],
+      ["https://github.com/demo/web/issues/1", ["content"]],
       ["CANARY_HISTORY_SNAPSHOT_LABEL", ["history"]],
     ];
 
     const projectFixture = makeFixture(false);
     const restoreFixture = makeFixture(true);
+    const importedFixture = makeImportedFixture("CANARY_ISSUE_BODY");
+    const seededProjectId = project(projectFixture.state).id;
     const scenarios = [
-      { name: "project", fixture: projectFixture, scope: { type: "project" as const } },
+      {
+        name: "project",
+        p: seededProjectId,
+        fixture: projectFixture,
+        scope: { type: "project" as const },
+      },
       {
         name: "node",
+        p: seededProjectId,
         fixture: projectFixture,
         scope: { type: "node" as const, ids: [projectFixture.nodeId] },
       },
       {
         name: "post-restore-node",
+        p: project(restoreFixture.state).id,
         fixture: restoreFixture,
         scope: { type: "node" as const, ids: [restoreFixture.nodeId] },
+      },
+      {
+        name: "imported-issue",
+        p: importedFixture.projectId,
+        fixture: importedFixture,
+        scope: { type: "node" as const, ids: [importedFixture.nodeId] },
       },
     ];
 
@@ -751,24 +788,34 @@ describe("exhaustive category isolation (B-03, B-07)", () => {
         for (let mask = 0; mask < 1 << ALL.length; mask += 1) {
           const allowedCategories = ALL.filter((_, index) => (mask & (1 << index)) !== 0);
           const built = compile(scenario.fixture.state, {
+            p: scenario.p,
             profile,
             scope: scenario.scope,
             allowedCategories,
             maxChars: BRIEFING_MAX_CHARS,
           });
+          const surfaces = [
+            built.presentedMarkdown,
+            JSON.stringify(built.omittedItems),
+            JSON.stringify(built.warnings),
+            JSON.stringify(built.manifestEntries),
+            JSON.stringify(built.candidates),
+          ];
           for (const [canary, required] of rules) {
             if (!required.every((cat) => allowedCategories.includes(cat))) {
-              NodeAssert.ok(
-                !built.presentedMarkdown.includes(canary),
-                `${scenario.name}/${profile}/${allowedCategories.join(",")}: leaked ${canary}`,
-              );
+              for (const surface of surfaces) {
+                NodeAssert.ok(
+                  !surface.includes(canary),
+                  `${scenario.name}/${profile}/${allowedCategories.join(",")}: leaked ${canary}`,
+                );
+              }
             }
           }
           checked += 1;
         }
       }
     }
-    NodeAssert.equal(checked, 3 * 4 * 128);
+    NodeAssert.equal(checked, 4 * 4 * 128);
 
     const overviewOnly = compile(projectFixture.state, {
       profile: "full",
@@ -777,6 +824,74 @@ describe("exhaustive category isolation (B-03, B-07)", () => {
     });
     NodeAssert.match(overviewOnly.presentedMarkdown, /Escopo do pacote: Etapa selecionada/);
     NodeAssert.doesNotMatch(overviewOnly.presentedMarkdown, /CANARY_NODE_TITLE/);
+  });
+
+  it("neutralizes imported issue titles in issues heading and omitted footer when progress is denied (B-07)", () => {
+    const fullFixture = makeImportedFixture("CANARY_ISSUE_BODY");
+    const contentOnly = compile(fullFixture.state, {
+      p: fullFixture.projectId,
+      profile: "full",
+      scope: { type: "node", ids: [fullFixture.nodeId] },
+      allowedCategories: ["content"],
+      maxChars: BRIEFING_MAX_CHARS,
+    });
+    NodeAssert.ok(contentOnly.omittedCategories.includes("progress"));
+    NodeAssert.ok(contentOnly.presentedMarkdown.includes("### Etapa"));
+    NodeAssert.ok(contentOnly.presentedMarkdown.includes("CANARY_ISSUE_BODY"));
+    NodeAssert.ok(
+      contentOnly.presentedMarkdown.includes("- Etapa: https://github.com/demo/web/issues/1"),
+    );
+    NodeAssert.ok(!contentOnly.presentedMarkdown.includes("CANARY_NODE_TITLE"));
+
+    const fullControl = compile(fullFixture.state, {
+      p: fullFixture.projectId,
+      profile: "full",
+      scope: { type: "node", ids: [fullFixture.nodeId] },
+      allowedCategories: ["content", "progress"],
+      maxChars: BRIEFING_MAX_CHARS,
+    });
+    NodeAssert.ok(fullControl.presentedMarkdown.includes("### CANARY_NODE_TITLE"));
+
+    const tightFixture = makeImportedFixture(`CANARY_ISSUE_BODY ${"x".repeat(4_000)}`);
+    const tightContentOnly = compile(tightFixture.state, {
+      p: tightFixture.projectId,
+      profile: "full",
+      scope: { type: "node", ids: [tightFixture.nodeId] },
+      allowedCategories: ["content"],
+      maxChars: 1_800,
+    });
+    NodeAssert.ok(tightContentOnly.omittedCategories.includes("progress"));
+    NodeAssert.ok(
+      tightContentOnly.omittedItems.some(
+        (item) =>
+          item.id === tightFixture.nodeId && item.title === "Etapa" && item.reason === SIZE_LIMIT,
+      ),
+    );
+    NodeAssert.ok(tightContentOnly.presentedMarkdown.includes("## Conteúdo omitido"));
+    NodeAssert.ok(
+      tightContentOnly.presentedMarkdown.includes(
+        `- Etapa (\`${tightFixture.nodeId}\`): ${SIZE_LIMIT}`,
+      ),
+    );
+    NodeAssert.ok(!tightContentOnly.presentedMarkdown.includes("CANARY_NODE_TITLE"));
+    NodeAssert.ok(!JSON.stringify(tightContentOnly.omittedItems).includes("CANARY_NODE_TITLE"));
+
+    const tightControl = compile(tightFixture.state, {
+      p: tightFixture.projectId,
+      profile: "full",
+      scope: { type: "node", ids: [tightFixture.nodeId] },
+      allowedCategories: ["content", "progress"],
+      maxChars: 1_800,
+    });
+    NodeAssert.ok(
+      tightControl.omittedItems.some(
+        (item) =>
+          item.id === tightFixture.nodeId &&
+          item.title === "CANARY_NODE_TITLE" &&
+          item.reason === SIZE_LIMIT,
+      ),
+    );
+    NodeAssert.ok(tightControl.presentedMarkdown.includes("CANARY_NODE_TITLE"));
   });
 });
 
