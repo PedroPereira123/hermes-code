@@ -667,7 +667,7 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
           ]);
           await evicted.waitForURL(`${origin}/hermes`, { waitUntil: "commit" });
           await guard(evicted, port);
-          await evicted.waitForURL("about:blank", { waitUntil: "commit" });
+          await expect.poll(() => evicted.url(), { timeout: 10_000 }).toBe("about:blank");
           await expectOutside(evicted, origin);
           await evicted.close();
           const [later] = await Promise.all([
