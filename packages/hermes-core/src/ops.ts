@@ -1,3 +1,4 @@
+import { normalizeText } from "./canonical.ts";
 import type { DomainDeps } from "./ports.ts";
 import { ancestors, childIndex, nodeIndex, progressOf, type NodeState } from "./progress.ts";
 import {
@@ -73,7 +74,27 @@ const acceptanceOf = ({ review, approval, execution }: HermesNode): Acceptance =
   execution,
 });
 
-/** An acceptance stays in the history but no longer holds for work that changed. */
+/** An open request about an earlier delivery can no longer be decided, only asked again. */
+function clearOpenDeliveryApprovals(
+  s: Partial<Pick<HermesState, "approvals">>,
+  node: Pick<HermesNode, "p" | "id">,
+): void {
+  for (const open of s.approvals ?? []) {
+    if (
+      open.p === node.p &&
+      open.node === node.id &&
+      open.kind === DELIVERY_APPROVAL &&
+      OPEN_APPROVAL.includes(open.status)
+    ) {
+      open.deliveryRevision = null;
+    }
+  }
+}
+
+/**
+ * An acceptance stays in the history but no longer holds for work that changed. A review that is
+ * still open, or a rejection, was about the earlier work too, but there is no acceptance to record.
+ */
 export function invalidateAcceptance(
   s: Pick<HermesState, "events"> & Partial<Pick<HermesState, "approvals">>,
   node: HermesNode,
@@ -82,7 +103,14 @@ export function invalidateAcceptance(
   deps: DomainDeps,
   origin: Partial<Pick<HermesEvent, "by" | "source" | "nature" | "date">> = {},
 ): void {
-  if (previous.review !== "approved" && previous.approval !== "approved") return;
+  clearOpenDeliveryApprovals(s, node);
+  if (previous.review !== "approved" && previous.approval !== "approved") {
+    const { review } = node;
+    resetAcceptance(node);
+    // GitHub may ask for a review along with the new content, and that request is about it.
+    if (review !== previous.review) node.review = review;
+    return;
+  }
   const at = origin.date ?? deps.clock.nowIso();
   (node.acceptanceHistory ??= []).push({ at, reason, ...previous });
   resetAcceptance(node);
@@ -101,16 +129,6 @@ export function invalidateAcceptance(
     },
     deps,
   );
-  for (const open of s.approvals ?? []) {
-    if (
-      open.p === node.p &&
-      open.node === node.id &&
-      open.kind === DELIVERY_APPROVAL &&
-      OPEN_APPROVAL.includes(open.status)
-    ) {
-      open.deliveryRevision = null;
-    }
-  }
 }
 
 /** The accepted content changed in `node`, and with it the scope of every group above it. */
@@ -800,6 +818,10 @@ export interface NodePatch {
 const stateSummary = (node: HermesNode): string =>
   JSON.stringify([node.execution, node.review, node.approval, !!node.blocked, node.weight]);
 
+/** An absent description is not an empty one, here as in the hash of the delivery. */
+const canonicalText = (value: string | null | undefined): string | null | undefined =>
+  typeof value === "string" ? normalizeText(value) : value;
+
 const criteriaChanged = (
   before: ReadonlyArray<Criterion>,
   after: ReadonlyArray<Criterion>,
@@ -809,17 +831,22 @@ const criteriaChanged = (
     const now = after[i];
     return (
       old.id !== now?.id ||
-      old.text !== now.text ||
+      normalizeText(old.text) !== normalizeText(now.text) ||
       old.required !== now.required ||
       (old.met && !now.met)
     );
   });
 
-/** Names what changed in the content that an acceptance covers; planning fields do not count. */
+/**
+ * Names what changed in the content that an acceptance covers; planning fields do not count. Texts
+ * compare as `deliveryContentHash` reads them, so both always agree on what a new delivery is.
+ */
 function materialChange(before: HermesNode, after: HermesNode): string | null {
   const changed: Array<string> = [];
-  if (before.title !== after.title) changed.push("título");
-  if (before.description !== after.description) changed.push("descrição");
+  if (normalizeText(before.title) !== normalizeText(after.title)) changed.push("título");
+  if (canonicalText(before.description) !== canonicalText(after.description)) {
+    changed.push("descrição");
+  }
   if (criteriaChanged(before.criteria ?? [], after.criteria ?? [])) changed.push("critérios");
   return changed.length > 0 ? `Conteúdo alterado: ${changed.join(", ")}` : null;
 }
@@ -872,7 +899,12 @@ export function updateNode(
     throw new Error("Alteração material não pode combinar revisão ou aprovação no mesmo patch.");
   }
   const accepted = acceptanceOf(node);
+  const reopenedExecution =
+    node.execution === "executed" &&
+    draft.execution !== "executed" &&
+    draft.execution !== "cancelled";
   Object.assign(node, draft);
+  if (reopenedExecution) clearOpenDeliveryApprovals(s, node);
   if (reason) invalidateChanged(s, node, accepted, reason, deps);
   if (node.review === "approved") markReviewed(s, node, deps);
   logEvent(

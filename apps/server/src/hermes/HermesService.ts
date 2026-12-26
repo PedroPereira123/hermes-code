@@ -949,14 +949,18 @@ function submittedDelivery(context: WriteContext, nodeId: string) {
   return currentDelivery(stored, requireRecord("nodes", stored.state.nodes, nodeId)).delivery;
 }
 
-/** A submitted node gets a new delivery revision only when the content it delivers changed. */
+/**
+ * A submitted node gets a new delivery revision only when the content it delivers changed. One that
+ * was submitted before keeps its sequence going, even while nothing about it is submitted now.
+ */
 function recordDeliveries(context: WriteContext, touched: ReadonlySet<string>): void {
-  const { tx, state } = context;
+  const { tx, state, projectId } = context;
   const affected = new Map(
     [...touched].flatMap((id) => ancestors(state, id)).map((node) => [node.id, node]),
   );
   for (const node of affected.values()) {
-    if (!isSubmitted(state, node)) continue;
+    const hasLineage = tx.lineage.latest({ projectId }, node.id) !== null;
+    if (!hasLineage && !isSubmitted(state, node)) continue;
     const { delivery, isNew } = currentDelivery(context, node);
     if (isNew) tx.lineage.append(delivery);
   }

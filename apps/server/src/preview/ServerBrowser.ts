@@ -86,6 +86,11 @@ import { PENDING_ATTACHMENT_THREAD_SEGMENT } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import {
+  assertPreviewAutomationUrlAllowed,
+  installPreviewOriginGuard,
+  isControlPlanePreviewTarget,
+} from "../hermes/previewOriginGuard.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
@@ -626,6 +631,18 @@ const make = Effect.gen(function* () {
   ]);
   const agentScope = yield* AgentScope;
   const launchersDir = NodePath.join(config.stateDir, "server-browser", "launchers");
+  const controlPlaneTarget = { port: config.port, host: config.host, devUrl: config.devUrl };
+  const assertPreviewUrlAllowed = (url: string) => {
+    try {
+      assertPreviewAutomationUrlAllowed(url, controlPlaneTarget);
+    } catch (cause) {
+      throw new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: cause instanceof Error ? cause.message : String(cause),
+        cause,
+      });
+    }
+  };
 
   const tabs = new Map<string, ServerTab>();
   const pendingTabs = new Map<
@@ -1287,6 +1304,7 @@ const make = Effect.gen(function* () {
     if (!desktop) opened.push(() => page.close());
     if (!desktop) await contextsProvider.grantPreviewPermissions(context, page);
     const cdp = await context.newCDPSession(page);
+    await installPreviewOriginGuard(page, cdp, controlPlaneTarget);
     // Tried on Linux only. A page that does not draw again after a stop is lost to everyone.
     const setPainting = desktop || host.platform !== "linux" ? undefined : await pagePainting(page);
     page.setDefaultTimeout(NAVIGATION_TIMEOUT_MS);
@@ -1926,6 +1944,10 @@ const make = Effect.gen(function* () {
       return;
     }
     const url = popup.url();
+    if (isControlPlanePreviewTarget(url, controlPlaneTarget)) {
+      await popup.close().catch(Function.constVoid);
+      return;
+    }
 
     const controller = [...opener.viewers].find(
       (viewer) => viewer.id === opener.control.controller,
@@ -2979,6 +3001,7 @@ const make = Effect.gen(function* () {
           });
         const open = input as PreviewAutomationOpenInput;
         const url = open.url === undefined ? undefined : normalizePreviewUrl(open.url);
+        if (url !== undefined) assertPreviewUrlAllowed(url);
         const reuse = open.reuseExistingTab ?? true;
         if (
           reuse &&
@@ -3231,19 +3254,23 @@ const make = Effect.gen(function* () {
     // that wakes up, counts against it.
     const timeoutMs = Math.max(1, Math.floor(deadlineMs - performance.now()));
     const input: unknown = { ...(request.input as object), timeoutMs };
+    // Navigating away stays possible, or the agent could never leave such a page.
+    if (request.operation !== "navigate") assertPreviewUrlAllowed(tab.page.url());
     switch (request.operation) {
       case "navigate": {
         const navigateInput = request.input as PreviewAutomationNavigateInput;
-        await recordAction(tab, "navigate", () =>
-          navigate(
+        await recordAction(tab, "navigate", async () => {
+          const url = resolveNavigationUrl(navigateInput);
+          assertPreviewUrlAllowed(url);
+          await navigate(
             tab,
-            resolveNavigationUrl(navigateInput),
+            url,
             navigateInput.readiness ?? "load",
             navigateInput.timeoutMs ?? request.timeoutMs,
             // When the request came in.
             deadlineMs - request.timeoutMs,
-          ),
-        );
+          );
+        });
         return statusWithTitle(
           tab,
           request.agentSessionId,
@@ -3684,6 +3711,7 @@ const make = Effect.gen(function* () {
       case "navigate":
         if (typeof message.url === "string") {
           const url = normalizePreviewUrl(message.url);
+          assertPreviewUrlAllowed(url);
           tab.pendingInitialRequestUrl = null;
           await leaveBusyPage(tab, session);
           tab.control.trackUntilHandoff(

@@ -2,6 +2,7 @@ import * as NodeAssert from "node:assert/strict";
 import { describe, it } from "vite-plus/test";
 
 import { nextActions } from "../src/actions.ts";
+import { deliveryContentHash } from "../src/canonical.ts";
 import {
   addEvidence,
   canApproveDelivery,
@@ -19,7 +20,7 @@ import { validate } from "../src/validate.ts";
 import { demoSnapshot } from "./support/githubDemo.ts";
 import { seed } from "./support/seed.ts";
 import { EXECUTED, nodeById, projectIds, testNode, testState } from "./support/state.ts";
-import { FIXED_ISO, createTestDeps } from "./support/testPorts.ts";
+import { FIXED_ISO, createNodeSha256Digest, createTestDeps } from "./support/testPorts.ts";
 
 const NOW = Date.parse(FIXED_ISO);
 const ACCEPTED = {
@@ -621,6 +622,248 @@ describe("parallel open delivery requests are cleared when acceptance is invalid
         }),
       /A entrega mudou/,
     );
+  });
+});
+
+/** Everything short of an acceptance that a change in the content makes obsolete. */
+const PENDING: ReadonlyArray<Partial<HermesNode>> = [
+  { review: "approved", approval: "rejected" },
+  { review: "not_requested", approval: "rejected" },
+  { review: "awaiting", approval: "awaiting" },
+  { review: "in_review", approval: "awaiting" },
+  { review: "changes_requested", approval: "awaiting" },
+  { review: "in_review", approval: "not_required" },
+];
+const UNACCEPTED = PENDING.filter(({ review }) => review !== "approved");
+
+const PROOF = { p: "x", node: "leaf", type: "Commit", title: "Prova", author: "Equipe" };
+
+describe("NB-09: a change in the content also ends an open review or a rejection", () => {
+  const pending = (leaf: Partial<HermesNode>, group: Partial<HermesNode> = {}) =>
+    testState(
+      [
+        testNode("group", "x", group),
+        testNode("leaf", "group", { ...EXECUTED, description: "A", criteria: [required], ...leaf }),
+      ],
+      { projects: [PROJECT] },
+    );
+  const reworded = [{ ...required, text: "Outro resultado" }];
+  const changes: ReadonlyArray<[name: string, change: (s: HermesState) => void]> = [
+    ["title", (s) => void updateNode(s, "leaf", { title: "B" }, createTestDeps())],
+    ["description", (s) => void updateNode(s, "leaf", { description: "B" }, createTestDeps())],
+    ["criteria", (s) => void updateNode(s, "leaf", { criteria: reworded }, createTestDeps())],
+    ["evidence", (s) => void addEvidence(s, PROOF, createTestDeps())],
+  ];
+  /** What a reset leaves behind, with no trace of an acceptance that never happened. */
+  const outcome = (s: HermesState, id: string) => {
+    const { review, approval, acceptanceHistory = [], reviewStale = null } = nodeById(s, id);
+    const stale = s.events.filter(
+      (event) => event.node === id && /Aceite desatualizado/.test(event.title),
+    );
+    return { review, approval, recorded: acceptanceHistory.length, reviewStale, stale };
+  };
+  const reset = ({ approval }: Partial<HermesNode>) => ({
+    review: "not_requested",
+    approval: approval === "not_required" ? "not_required" : "awaiting",
+    recorded: 0,
+    reviewStale: null,
+    stale: [],
+  });
+
+  it.each(changes)("resets the step after a change in its %s", (_name, change) => {
+    for (const state of UNACCEPTED) {
+      const s = pending(state);
+      change(s);
+      NodeAssert.deepEqual(outcome(s, "leaf"), reset(state));
+    }
+  });
+
+  it.each(changes)("resets the group after a change in the %s of its step", (_name, change) => {
+    for (const state of UNACCEPTED) {
+      const s = pending({}, state);
+      change(s);
+      NodeAssert.deepEqual(outcome(s, "group"), reset(state));
+    }
+  });
+
+  it("records the review that was approved when the delivery had been rejected", () => {
+    const s = pending({ review: "approved", approval: "rejected" });
+    updateNode(s, "leaf", { title: "B" }, createTestDeps());
+    NodeAssert.deepEqual(acceptance(s, "leaf"), {
+      review: "not_requested",
+      approval: "awaiting",
+      recorded: ["approved", "rejected"],
+    });
+  });
+
+  it("keeps the state after incidental evidence or a planning change", () => {
+    for (const state of PENDING) {
+      const s = pending(state, state);
+      addEvidence(s, { ...PROOF, submitted: false }, createTestDeps());
+      updateNode(s, "leaf", { priority: 1 }, createTestDeps());
+      for (const id of ["leaf", "group"]) {
+        const { review, approval } = nodeById(s, id);
+        NodeAssert.deepEqual({ review, approval }, state);
+      }
+    }
+  });
+
+  it("keeps the review that GitHub asks for together with a new text", () => {
+    const s = seed();
+    const status = (value: string) => [
+      { fieldId: "S", name: "Status", type: "single_select", value },
+    ];
+    const read = (title: string, value: string) => {
+      const snapshot = demoSnapshot();
+      const [first] = snapshot.items;
+      if (!first) throw new Error("missing demo item");
+      Object.assign(first, { title, fields: status(value) });
+      applyImport(s, snapshot, createTestDeps(), structuredClone(DEFAULT_MAPPING));
+      return s.nodes.find((node) => node.external?.nodeId === first.nodeId)?.review;
+    };
+    NodeAssert.equal(read("Painel", "In Progress"), "not_requested");
+    NodeAssert.equal(read("Painel revisto", "In Review"), "awaiting");
+    NodeAssert.equal(read("Painel revisto outra vez", "In Review"), "not_requested");
+  });
+});
+
+describe("NB-10: an open request never outlives the delivery it was made for", () => {
+  const met = { id: "c1", text: "OK", met: true };
+  const refused = (s: HermesState, request: { readonly id: string }) =>
+    NodeAssert.throws(
+      () =>
+        decideApproval(s, request.id, "Aprovar", "Ok", createTestDeps(), {
+          requireEligible: true,
+          currentDeliveryRevision: "rev-1",
+        }),
+      { message: "A entrega mudou depois da solicitação." },
+    );
+  /** `node` with an open request that names the first delivery of it. */
+  const open = (s: HermesState, node: string, deps = createTestDeps()) => {
+    const request = createApproval(s, { ...DELIVERY, node, title: "Aceite paralelo" }, deps);
+    request.deliveryRevision = "rev-1";
+    return request;
+  };
+
+  it("refuses the second request after the step is reopened, changed, and executed again", () => {
+    const s = testState(
+      [testNode("leaf", "x", { ...ACCEPTED, requiresReview: false, criteria: [met] })],
+      { projects: [PROJECT] },
+    );
+    const second = open(s, "leaf");
+    const deps = createTestDeps();
+    updateNode(s, "leaf", { execution: "in_progress" }, deps);
+    updateNode(s, "leaf", { criteria: [{ ...met, met: false }] }, deps);
+    updateNode(s, "leaf", { execution: "executed", review: "approved", criteria: [met] }, deps);
+    NodeAssert.equal(canApproveDelivery(s, nodeById(s, "leaf")), true);
+    refused(s, second);
+  });
+
+  it("clears the request as soon as the execution is reopened, and not when it is cancelled", () => {
+    for (const [execution, kept] of [
+      ["in_progress", null],
+      ["not_started", null],
+      ["cancelled", "rev-1"],
+      ["executed", "rev-1"],
+    ] as const) {
+      const s = testState([testNode("leaf", "x", EXECUTED)], { projects: [PROJECT] });
+      const request = open(s, "leaf");
+      updateNode(s, "leaf", { execution }, createTestDeps());
+      NodeAssert.deepEqual([execution, request.deliveryRevision], [execution, kept]);
+    }
+  });
+
+  it("clears the request of a group that was never approved when a step of it changes", () => {
+    const s = testState(
+      [testNode("group", "x"), testNode("leaf", "group", { ...EXECUTED, criteria: [met] })],
+      { projects: [PROJECT] },
+    );
+    const request = open(s, "group");
+    const deps = createTestDeps();
+    updateNode(s, "leaf", { criteria: [{ ...met, met: false }] }, deps);
+    updateNode(s, "leaf", { criteria: [met] }, deps);
+    NodeAssert.equal(canApproveDelivery(s, nodeById(s, "group")), true);
+    refused(s, request);
+  });
+
+  it("clears the request of a group whose own execution is reopened", () => {
+    const s = testState([testNode("group", "x", EXECUTED), testNode("leaf", "group", EXECUTED)], {
+      projects: [PROJECT],
+    });
+    const request = open(s, "group");
+    updateNode(s, "group", { execution: "in_progress" }, createTestDeps());
+    refused(s, request);
+  });
+
+  it("leaves other requests alone: closed, of another kind, or about another step", () => {
+    const s = testState([testNode("leaf", "x", EXECUTED), testNode("other", "x", EXECUTED)], {
+      projects: [PROJECT],
+    });
+    const deps = createTestDeps();
+    const closed = open(s, "leaf", deps);
+    closed.status = "Rejeitada";
+    const risk = open(s, "leaf", deps);
+    risk.kind = "Aceite de risco";
+    const elsewhere = open(s, "other", deps);
+    updateNode(s, "leaf", { title: "B" }, deps);
+    updateNode(s, "leaf", { execution: "in_progress" }, deps);
+    const kept = [closed, risk, elsewhere].map(({ deliveryRevision }) => deliveryRevision);
+    NodeAssert.deepEqual(kept, ["rev-1", "rev-1", "rev-1"]);
+  });
+});
+
+describe("NB-08: a text changes only when the hash of the delivery does", () => {
+  type Content = Pick<HermesNode, "title" | "description" | "criteria">;
+  const digest = createNodeSha256Digest();
+  const hash = ({ title, description, criteria }: Content) =>
+    deliveryContentHash(
+      { title, description, criteria: criteria?.map(({ id, text }) => ({ id, text })) },
+      digest,
+    );
+  const wording = (text: string): NodePatch => ({ criteria: [{ id: "c1", text, met: true }] });
+  /** Whether an edit withdrew the acceptance, and whether it changed the hash. */
+  const effects = (before: Partial<HermesNode>, patch: NodePatch) => {
+    const s = testState([testNode("leaf", "x", { ...ACCEPTED, ...before })], {
+      projects: [PROJECT],
+    });
+    const request = createApproval(s, DELIVERY, createTestDeps());
+    request.deliveryRevision = "rev-1";
+    const node = nodeById(s, "leaf");
+    const old = hash(node);
+    updateNode(s, "leaf", patch, createTestDeps());
+    return {
+      withdrawn: node.approval === "awaiting" && node.review === "not_requested",
+      cleared: request.deliveryRevision === null,
+      hashed: hash(node) !== old,
+    };
+  };
+  const cases: ReadonlyArray<
+    [name: string, before: Partial<HermesNode>, patch: NodePatch, changes: boolean]
+  > = [
+    ["spaces around the title", { title: "A" }, { title: "  A\t" }, false],
+    ["line breaks in the title", { title: "a\nb" }, { title: "a\r\nb" }, false],
+    ["a blank description", { description: "" }, { description: "   " }, false],
+    ["an emptied description", { description: "   " }, { description: "" }, false],
+    ["CRLF in the description", { description: "a\nb" }, { description: "a\r\nb" }, false],
+    ["LF in the description", { description: "a\r\nb" }, { description: "a\nb" }, false],
+    ["spaces around a criterion", wording("OK"), wording(" OK "), false],
+    ["CRLF in a criterion", wording("a\nb"), wording("a\r\nb"), false],
+    ["a first empty description", { description: undefined }, { description: "" }, true],
+    // The type has no null, but the hash accepts one, and older stored data may hold it.
+    ["a null description", JSON.parse('{"description":null}'), { description: "" }, true],
+    ["another Unicode form", { title: "caf\u00e9" }, { title: "cafe\u0301" }, true],
+    ["spaces inside the title", { title: "A B" }, { title: "A  B" }, true],
+    ["another title", { title: "A" }, { title: "B" }, true],
+    ["another description", { description: "A" }, { description: "B" }, true],
+    ["another criterion", wording("OK"), wording("Ok"), true],
+  ];
+
+  it.each(cases)("agrees on %s", (_name, before, patch, changes) => {
+    NodeAssert.deepEqual(effects(before, patch), {
+      withdrawn: changes,
+      cleared: changes,
+      hashed: changes,
+    });
   });
 });
 

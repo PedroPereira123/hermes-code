@@ -1435,6 +1435,154 @@ describe("delivery approvals", () => {
       expect(node(id)?.approval).toBe("approved");
     }),
   );
+
+  it.effect("NB-07 keeps counting the deliveries of a step whose review was withdrawn", () =>
+    Effect.gen(function* () {
+      const { add, update, node, latest, rows } = yield* openProject();
+      const top = yield* add("Macro");
+      const group = yield* add("Grupo", top, { requiresReview: true });
+      const step = yield* add("v1", group);
+      const deliveries = (rows().hermes_delivery_lineage ?? []).length;
+      expect(deliveries).toBe(0);
+
+      yield* update(group, { review: "approved" });
+      const first = latest(group);
+      expect(first?.sequence).toBe(1);
+      yield* update(step, { title: "v2" });
+      expect(node(group)).toMatchObject({ review: "not_requested", approval: "not_required" });
+      expect(latest(group)?.sequence).toBe(2);
+      yield* update(step, { title: "v1" });
+      const third = latest(group);
+      expect(third?.sequence).toBe(3);
+      expect(third?.deliveryContentHash).toBe(first?.deliveryContentHash);
+      expect(third?.deliveryRevision).not.toBe(first?.deliveryRevision);
+      yield* update(step, { priority: 1 });
+      expect(latest(group)?.sequence).toBe(3);
+
+      // Nobody ever submitted these two, so nothing about them was delivered.
+      expect([latest(top), latest(step)]).toEqual([null, null]);
+    }),
+  );
+
+  it.effect("NB-08 keeps the acceptance and the revision of a text that only looks different", () =>
+    Effect.gen(function* () {
+      const { add, update, request, decide, node, latest } = yield* openProject();
+      const text = "a\nb";
+      const criteria = (value: string) => [{ id: "c1", text: value, met: true }];
+      const group = yield* add("Grupo");
+      const leaf = yield* add("caf\u00e9", group, { description: "", criteria: criteria(text) });
+      yield* update(leaf, { execution: "executed" });
+      expect((yield* decide((yield* request(leaf)).id)).tag).toBe("ok");
+      expect((yield* decide((yield* request(group)).id)).tag).toBe("ok");
+      const open = yield* request(leaf);
+
+      for (const patch of [
+        { title: "  caf\u00e9 " },
+        { description: "   " },
+        { criteria: criteria(" a\r\nb ") },
+      ]) {
+        expect((yield* update(leaf, patch)).tag).toBe("ok");
+        expect([node(leaf)?.approval, node(group)?.approval]).toEqual(["approved", "approved"]);
+        expect([latest(leaf)?.sequence, latest(group)?.sequence]).toEqual([1, 1]);
+      }
+      expect((yield* decide(open.id)).tag).toBe("ok");
+
+      yield* update(leaf, { title: "cafe\u0301" });
+      expect([node(leaf)?.approval, node(group)?.approval]).toEqual(["awaiting", "awaiting"]);
+      expect([latest(leaf)?.sequence, latest(group)?.sequence]).toEqual([2, 2]);
+    }),
+  );
+
+  const PENDING: ReadonlyArray<readonly [name: string, patch: Json | null]> = [
+    ["rejected", null],
+    ["awaiting", { review: "awaiting", approval: "awaiting" }],
+    ["in_review", { review: "in_review" }],
+    ["changes_requested", { review: "changes_requested", approval: "awaiting" }],
+  ];
+
+  it.effect.each(PENDING)("NB-09 resets a step and its group that were %s", ([, patch]) =>
+    Effect.gen(function* () {
+      const { client, add, update, request, decide, node } = yield* openProject();
+      const proof = { type: "Commit", title: "Prova", author: "Equipe" };
+      const seed = Effect.fn("seed")(function* () {
+        const group = yield* add("Grupo");
+        const leaf = yield* add("Folha", group);
+        const spare = yield* add("Sobra", group);
+        const evidence = recordId(
+          yield* client.write("evidenceCreate", { data: { ...proof, node: leaf } }),
+        );
+        yield* update(leaf, { execution: "executed" });
+        for (const id of [leaf, group]) {
+          if (patch) expect((yield* update(id, patch)).tag).toBe("ok");
+          else expect((yield* decide((yield* request(id)).id, "Rejeitar")).tag).toBe("ok");
+        }
+        return { group, leaf, spare, evidence, before: [node(leaf), node(group)] };
+      });
+      type Names = Effect.Success<ReturnType<typeof seed>>;
+      const changes: ReadonlyArray<
+        readonly [method: Method, build: (names: Names) => Json, touchesLeaf: boolean]
+      > = [
+        ["nodesUpdate", ({ leaf }) => ({ id: leaf, patch: { title: "Revista" } }), true],
+        ["evidenceCreate", ({ leaf }) => ({ data: { ...proof, node: leaf } }), true],
+        ["evidenceDelete", ({ evidence }) => ({ id: evidence }), true],
+        ["nodesCreate", ({ group }) => ({ data: { title: "Nova", parent: group } }), false],
+        ["nodesDelete", ({ spare }) => ({ id: spare }), false],
+      ];
+      for (const [method, build, touchesLeaf] of changes) {
+        const names = yield* seed();
+        const [leaf, group] = names.before;
+        yield* client.write("evidenceCreate", {
+          data: { ...proof, node: names.leaf, submitted: false },
+        });
+        expect([node(names.leaf), node(names.group)]).toEqual([leaf, group]);
+
+        expect([method, (yield* client.write(method, build(names))).tag]).toEqual([method, "ok"]);
+        const reset = (known: typeof leaf) => ({
+          review: "not_requested",
+          approval: known?.approval === "not_required" ? "not_required" : "awaiting",
+        });
+        expect([method, node(names.group)]).toMatchObject([method, reset(group)]);
+        if (touchesLeaf) expect([method, node(names.leaf)]).toMatchObject([method, reset(leaf)]);
+        else expect(node(names.leaf)).toEqual(leaf);
+        for (const id of [names.leaf, names.group]) {
+          expect(node(id)).not.toHaveProperty("acceptanceHistory");
+        }
+      }
+      const { value: page } = yield* client.read("eventsList", { limit: 200 });
+      const titles: ReadonlyArray<string> = page.events.map(({ title }: Json) => title);
+      expect(titles.filter((title) => title.startsWith("Aceite desatualizado"))).toEqual([]);
+    }),
+  );
+
+  it.effect("NB-10 refuses a request from before the step was reopened and changed", () =>
+    Effect.gen(function* () {
+      const { add, update, request, decide, node, approval, latest } = yield* openProject();
+      const criteria = (met: boolean) => [{ id: "c1", text: "OK", met }];
+      const group = yield* add("Grupo");
+      const id = yield* add("Entrega", group, { criteria: criteria(true) });
+      yield* update(id, { execution: "executed" });
+      const first = yield* request(id);
+      const second = yield* request(id);
+      const whole = yield* request(group);
+      expect((yield* decide(first.id)).tag).toBe("ok");
+
+      yield* update(id, { execution: "in_progress" });
+      expect(approval(second.id)?.deliveryRevision).toBeNull();
+      yield* update(id, { criteria: criteria(false) });
+      yield* update(id, { execution: "executed", criteria: criteria(true) });
+      // The content is the same as before, so only the request itself can tell the difference.
+      expect(latest(id)?.sequence).toBe(1);
+      for (const old of [second, whole]) {
+        expect(yield* decide(old.id)).toMatchObject({
+          tag: "HermesConflictError",
+          error: { collection: "approvals", id: old.id },
+        });
+      }
+      expect([node(id)?.approval, node(group)?.approval]).toEqual(["awaiting", "awaiting"]);
+      expect((yield* decide((yield* request(id)).id)).tag).toBe("ok");
+      expect((yield* decide((yield* request(group)).id)).tag).toBe("ok");
+    }),
+  );
 });
 
 describe("secrets", () => {

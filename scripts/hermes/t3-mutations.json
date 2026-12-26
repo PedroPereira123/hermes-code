@@ -1,0 +1,58 @@
+{
+  "command": ["vp", "test", "run"],
+  "timeoutMs": 180000,
+  "suites": {
+    "hermes-core": {
+      "cwd": "packages/hermes-core",
+      "copy": ["packages/hermes-core"],
+      "tests": ["test/reg-d1-d2-d3.test.ts", "test/fixtures-100-25.test.ts"]
+    },
+    "hermes-persistence": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes", "packages/hermes-core"],
+      "tests": ["src/hermes/HermesPersistence.test.ts", "src/hermes/HermesService.test.ts"]
+    },
+    "by11-guard": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes"],
+      "tests": ["src/hermes/previewOriginGuard.test.ts"]
+    }
+  },
+  "mutations": [
+    {
+      "id": "t3-nb09-skip-unapproved-reset",
+      "target": "packages/hermes-core/src/ops.ts",
+      "suite": "hermes-core",
+      "find": "    const { review } = node;\n    resetAcceptance(node);",
+      "replace": "    const { review } = node;"
+    },
+    {
+      "id": "t3-nb10-skip-clear-open-approvals",
+      "target": "packages/hermes-core/src/ops.ts",
+      "suite": "hermes-core",
+      "find": "  clearOpenDeliveryApprovals(s, node);\n  if (previous.review",
+      "replace": "  if (previous.review"
+    },
+    {
+      "id": "t3-nb08-raw-text-comparison",
+      "target": "packages/hermes-core/src/ops.ts",
+      "suite": "hermes-core",
+      "find": "normalizeText(before.title) !== normalizeText(after.title)",
+      "replace": "before.title !== after.title"
+    },
+    {
+      "id": "t3-nb07-skip-prior-lineage",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "hermes-persistence",
+      "find": "if (!hasLineage && !isSubmitted(state, node)) continue;",
+      "replace": "if (!isSubmitted(state, node)) continue;"
+    },
+    {
+      "id": "t3-by11-allow-control-plane",
+      "target": "apps/server/src/hermes/previewOriginGuard.ts",
+      "suite": "by11-guard",
+      "find": "return matches && !isPdfRead(rawUrl, url, request);",
+      "replace": "return false;"
+    }
+  ]
+}
