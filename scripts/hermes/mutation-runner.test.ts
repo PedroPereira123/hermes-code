@@ -3,7 +3,6 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeTimersPromises from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 const RUNNER = NodePath.join(import.meta.dirname, "mutation-runner.mjs");
@@ -77,7 +76,8 @@ const modes = {
   hangWithDescendant: () => {
     const beat = 'setInterval(() => require("node:fs").appendFileSync(process.argv[1], "."), 50)';
     const args = ["-e", beat, process.env.HEARTBEAT];
-    NodeChildProcess.spawn(process.execPath, args, { stdio: "ignore" });
+    const descendant = NodeChildProcess.spawn(process.execPath, args, { stdio: "ignore" });
+    NodeFS.writeFileSync(process.env.HEARTBEAT + ".pid", String(descendant.pid));
     setInterval(() => {}, 1000);
   },
 };
@@ -222,16 +222,28 @@ describe("mutation-runner", () => {
     expect(NodeFS.existsSync(NodePath.join(workspace, "root/pkg/src/leftover.txt"))).toBe(false);
   });
 
-  it("stops the descendants of a suite that times out, without waiting for them", async () => {
+  it("stops the descendants of a suite that times out, without waiting for them", () => {
     const timeoutMs = 5_000;
     const { status, summary } = run([mutation("hangWithDescendant", { timeoutMs })]);
     expect(status).toBe(1);
     expect(summary).toMatchObject({ status: "FAIL", total: 1, timeout: 1 });
     expect(summary.mutants[0].durationMs).toBeLessThan(timeoutMs + 15_000);
-    const beats = read("heartbeat").length;
-    expect(beats).toBeGreaterThan(0);
-    await NodeTimersPromises.setTimeout(500);
-    expect(read("heartbeat")).toHaveLength(beats);
+    expect(read("heartbeat").length).toBeGreaterThan(0);
+    const pid = Number(read("heartbeat.pid").trim());
+    expect(Number.isInteger(pid) && pid > 0).toBe(true);
+    let alive = true;
+    try {
+      process.kill(pid, 0);
+      if (!isWindows && NodeFS.existsSync(`/proc/${pid}/stat`)) {
+        const stat = NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8");
+        const state = stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3);
+        if (state === "Z" || state === "X") alive = false;
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") alive = false;
+      else throw error;
+    }
+    expect(alive).toBe(false);
   });
 
   it.each(["red", "empty", "silent", "die"])(
