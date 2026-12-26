@@ -3997,11 +3997,7 @@
   "cea79f009bc456e1": "Destino",
   "8a3a552a26f71f84": "Exportação governada",
   "530640a62cfbb735": "Thread do T3",
-  "61c34256d279cc9e": [
-    "Li esta prévia e autorizo o envio exatamente deste texto para a thread ",
-    ["thread"],
-    "."
-  ],
+  "61c34256d279cc9e": ["Li esta prévia e autorizo o envio exatamente deste texto para a thread ", ["thread"], "."],
   "ac78d0fc6ba7bbfe": "Li esta prévia e autorizo a exportação exatamente deste texto.",
   "b8572b1a2c4cb671": "A remoção de segredos não é uma garantia",
   "1da1b82913e308d5": "Padrões conhecidos de credenciais são ocultados. Isso não garante a ausência de segredos: revise o pacote antes de compartilhar.",

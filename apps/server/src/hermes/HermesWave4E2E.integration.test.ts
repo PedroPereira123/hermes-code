@@ -405,6 +405,29 @@ async function completeProject(client: Client, temporary: Client) {
     complete: true,
   });
 
+  const selection = {
+    profile: "briefing",
+    scope: { type: "project" },
+    allowedCategories: ["overview", "progress"],
+    maxChars: 20_000,
+  };
+  const preview = await read("contextPreview", selection);
+  expect(preview.presentedMarkdown).not.toContain(SECRETS.github);
+  expect(preview.omittedCategories).toContain("evidence");
+  const { record: briefing } = await write("contextSend", {
+    ...selection,
+    target: { kind: "governed_export" },
+    consent: true,
+    consentSha256: preview.presentedSha256,
+  });
+  expect(briefing).toMatchObject({
+    constructedSha256: preview.constructedSha256,
+    presentedSha256: preview.presentedSha256,
+    authorizedSha256: preview.presentedSha256,
+    sentSha256: preview.presentedSha256,
+    receivedStatus: "unverified",
+  });
+
   await write("snapshotsCreate", { data: { label: "Entrega" } });
   const { backupId } = await write("backupCreate");
   expect(await read("backupVerify", { backupId })).toMatchObject({ valid: true, problems: [] });
@@ -415,6 +438,7 @@ async function completeProject(client: Client, temporary: Client) {
     backupId: String(backupId),
     roadmap: await read("roadmapGet"),
     snapshots: await read("snapshotsList"),
+    manifests: await read("contextManifests"),
     events: (await read("eventsList", { limit: 200 })).events as ReadonlyArray<Json>,
   };
 }
@@ -483,6 +507,7 @@ async function readProjectBack({ succeed, read, refresh }: Client, before: Compl
   expect(snapshots).toMatchObject({
     snapshots: [{ record: { label: "Entrega", metrics: { completion: 100, done: 2, count: 2 } } }],
   });
+  expect(await read("contextManifests")).toEqual(before.manifests);
   expect(await read("backupVerify", { backupId })).toMatchObject({ valid: true, problems: [] });
 }
 
@@ -584,7 +609,7 @@ describe.skipIf(!NodeFS.existsSync(BIN))("built server, two runs", () => {
       expect(leaking.map((path) => NodePath.basename(path))).toEqual([]);
 
       expect([...journal.tags].toSorted()).toEqual(Object.values(HERMES_WS_METHODS).toSorted());
-      expect(journal.tags.size).toBe(28);
+      expect(journal.tags.size).toBe(31);
     }),
   );
 });

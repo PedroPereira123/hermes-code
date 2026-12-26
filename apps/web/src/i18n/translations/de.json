@@ -4198,11 +4198,7 @@
   "cea79f009bc456e1": "Target",
   "8a3a552a26f71f84": "Governed export",
   "530640a62cfbb735": "T3 thread",
-  "61c34256d279cc9e": [
-    "I read this preview and authorize sending exactly this text to thread ",
-    ["thread"],
-    "."
-  ],
+  "61c34256d279cc9e": ["I read this preview and authorize sending exactly this text to thread ", ["thread"], "."],
   "ac78d0fc6ba7bbfe": "I read this preview and authorize the export of exactly this text.",
   "b8572b1a2c4cb671": "Removal of secrets is not a guarantee",
   "1da1b82913e308d5": "Known credential patterns are hidden. This does not guarantee the absence of secrets: review the package before sharing it.",
