@@ -27,12 +27,18 @@ const READS = [
   "hermes.links.list",
   "hermes.handoffs.list",
   "hermes.metrics.fatigue",
+  "hermes.evidence.git.list",
+  "hermes.evidence.ci.list",
+  "hermes.evidence.terminal.list",
+  "hermes.policy.runtime.get",
+  "hermes.capabilities.list",
+  "hermes.approvals.interrupted.list",
 ];
 
 describe("Hermes RPC bindings", () => {
-  it("binds every contract method exactly once: 12 reads and 27 writes", () => {
+  it("binds every contract method exactly once: 18 reads and 27 writes", () => {
     expect(HERMES_RPC_METHOD_LIST.toSorted()).toEqual(Object.values(HERMES_WS_METHODS).toSorted());
-    expect(HERMES_RPC_METHOD_LIST).toHaveLength(39);
+    expect(HERMES_RPC_METHOD_LIST).toHaveLength(45);
     const writes = HERMES_RPC_METHOD_LIST.filter((tag) => !READS.includes(tag));
     expect(writes).toHaveLength(27);
   });

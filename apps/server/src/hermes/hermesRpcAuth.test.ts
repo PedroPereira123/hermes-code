@@ -126,6 +126,12 @@ const reads: Array<[Tag, unknown]> = [
   [HERMES_WS_METHODS.linksList, project],
   [HERMES_WS_METHODS.handoffsList, project],
   [HERMES_WS_METHODS.fatigueGet, project],
+  [HERMES_WS_METHODS.gitEvidenceList, project],
+  [HERMES_WS_METHODS.ciEvidenceList, project],
+  [HERMES_WS_METHODS.terminalEvidenceList, project],
+  [HERMES_WS_METHODS.runtimePolicyGet, project],
+  [HERMES_WS_METHODS.capabilitiesList, project],
+  [HERMES_WS_METHODS.interruptedApprovalsList, project],
 ];
 // Each input fills in every field of its contract, so a field the table refuses would show.
 const writes: Array<[Tag, unknown]> = [
@@ -281,8 +287,8 @@ const decodes = (tag: Tag, input: unknown) => {
 };
 
 describe("Hermes RPC authorization", () => {
-  it("covers all 39 methods: 12 reads and 27 writes", () => {
-    expect(reads).toHaveLength(12);
+  it("covers all 45 methods: 18 reads and 27 writes", () => {
+    expect(reads).toHaveLength(18);
     expect(writes).toHaveLength(27);
     expect([...reads, ...writes].map(([tag]) => tag).sort()).toEqual(
       Object.values(HERMES_WS_METHODS).sort(),

@@ -509,6 +509,103 @@ export const HermesHandoffCheckpoint = Schema.Struct({
   account: Schema.String,
 });
 
+export const HermesVerification = Schema.Literals(["declared", "imported", "verified"]);
+export const HermesRuntimeMode = Schema.Literals([
+  "approval-required",
+  "auto-accept-edits",
+  "auto",
+  "full-access",
+]);
+export const HermesCapabilityStatus = Schema.Literals(["unknown", "absent", "homologated"]);
+export const HermesInterruptedApprovalState = Schema.Literals(["interrupted", "revalidated"]);
+
+/** Observational Git facts. A session may read them and may never write the hash or the grade. */
+export const HermesGitEvidence = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  node: HermesId,
+  environment: HermesId,
+  worktreePath: HermesWorktreePath,
+  headSha: Text,
+  treeOid: Text,
+  blobOid: Text,
+  filesDigest: Text,
+  artifactSha256: Text,
+  sourceRef: Schema.String,
+  observedAt: IsoDateTime,
+  readable: Schema.Boolean,
+  verification: HermesVerification,
+  by: Schema.String,
+  account: Schema.String,
+});
+
+export const HermesCiEvidence = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  node: HermesId,
+  runId: Schema.String,
+  artifactSha256: HermesSha256,
+  sourceRef: Schema.String,
+  observedAt: IsoDateTime,
+  readable: Schema.Boolean,
+  verification: HermesVerification,
+  by: Schema.String,
+  account: Schema.String,
+});
+
+/** Terminal metadata only. There is no field for a transcript, a command, or an environment. */
+export const HermesTerminalEvidence = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  node: HermesId,
+  terminalId: HermesId,
+  cwd: Schema.String,
+  worktreePath: Schema.String,
+  status: Schema.String,
+  exitCode: Schema.NullOr(Schema.Number),
+  hasRunningSubprocess: Schema.Boolean,
+  observedAt: IsoDateTime,
+  readable: Schema.Boolean,
+  verification: HermesVerification,
+  by: Schema.String,
+  account: Schema.String,
+});
+
+export const HermesRuntimePolicy = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  threadId: HermesId,
+  observedMode: Schema.String,
+  ceiling: HermesRuntimeMode,
+  alertFullAccess: Schema.Boolean,
+  at: IsoDateTime,
+  by: Schema.String,
+  account: Schema.String,
+});
+
+export const HermesProviderCapability = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  provider: Schema.String,
+  capability: Schema.String,
+  status: HermesCapabilityStatus,
+  observedAt: IsoDateTime,
+  by: Schema.String,
+  account: Schema.String,
+});
+
+export const HermesInterruptedApproval = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  approvalId: HermesId,
+  node: HermesId,
+  revision: NonNegativeInt,
+  interruptedAt: IsoDateTime,
+  state: HermesInterruptedApprovalState,
+  by: Schema.String,
+  account: Schema.String,
+});
+
 /** What a reconciliation found. None of it says that any work was done or accepted. */
 export const HermesReconciliationReport = Schema.Struct({
   projectId: HermesId,

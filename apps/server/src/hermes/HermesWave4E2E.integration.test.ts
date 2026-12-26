@@ -517,6 +517,12 @@ async function completeProject(
     links: await read("linksList"),
     handoffs: await read("handoffsList"),
     fatigue: await read("fatigueGet"),
+    gitEvidence: await read("gitEvidenceList"),
+    ciEvidence: await read("ciEvidenceList"),
+    terminalEvidence: await read("terminalEvidenceList"),
+    runtimePolicy: await read("runtimePolicyGet"),
+    capabilities: await read("capabilitiesList"),
+    interruptedApprovals: await read("interruptedApprovalsList"),
     events: (await read("eventsList", { limit: 200 })).events as ReadonlyArray<Json>,
   };
 }
@@ -590,6 +596,12 @@ async function readProjectBack({ succeed, read, refresh }: Client, before: Compl
   expect(await read("linksList")).toEqual(before.links);
   expect(await read("handoffsList")).toEqual(before.handoffs);
   expect(await read("fatigueGet")).toEqual(before.fatigue);
+  expect(await read("gitEvidenceList")).toEqual(before.gitEvidence);
+  expect(await read("ciEvidenceList")).toEqual(before.ciEvidence);
+  expect(await read("terminalEvidenceList")).toEqual(before.terminalEvidence);
+  expect(await read("runtimePolicyGet")).toEqual(before.runtimePolicy);
+  expect(await read("capabilitiesList")).toEqual(before.capabilities);
+  expect(await read("interruptedApprovalsList")).toEqual(before.interruptedApprovals);
   expect(await read("backupVerify", { backupId })).toMatchObject({ valid: true, problems: [] });
 }
 
@@ -699,7 +711,7 @@ describe.skipIf(!NodeFS.existsSync(BIN))("built server, two runs", () => {
       expect(leaking.map((path) => NodePath.basename(path))).toEqual([]);
 
       expect([...journal.tags].toSorted()).toEqual(Object.values(HERMES_WS_METHODS).toSorted());
-      expect(journal.tags.size).toBe(39);
+      expect(journal.tags.size).toBe(45);
     }),
   );
 });

@@ -22,6 +22,12 @@ export const COLLECTIONS = [
   "briefingManifests",
   "t3Links",
   "handoffCheckpoints",
+  "gitEvidence",
+  "ciEvidence",
+  "terminalEvidence",
+  "runtimePolicies",
+  "providerCapabilities",
+  "interruptedApprovals",
 ] as const;
 export type Collection = (typeof COLLECTIONS)[number];
 

@@ -185,6 +185,7 @@ describe("migrations", () => {
         { version: 2, name: "briefing_manifests", checksum },
         { version: 3, name: "briefing_dispatches", checksum },
         { version: 4, name: "t3_links_and_handoffs", checksum },
+        { version: 5, name: "t4_evidence_and_governance", checksum },
       ]);
       expect(readSqliteUserVersion(databasePath(stateDir))).toBe(CURRENT_SCHEMA_VERSION);
       expect(sha256(t3)).toBe(before);
@@ -246,6 +247,7 @@ describe("migrations", () => {
         { version: 2 },
         { version: 3 },
         { version: 4 },
+        { version: 5 },
       ]);
       const { hermes_migrations: _first, ...data } = before;
       expect(after).toEqual({
@@ -254,8 +256,14 @@ describe("migrations", () => {
         hermes_briefing_dispatches: [],
         hermes_t3_links: [],
         hermes_handoff_checkpoints: [],
+        hermes_git_evidence: [],
+        hermes_ci_evidence: [],
+        hermes_terminal_evidence: [],
+        hermes_runtime_policies: [],
+        hermes_provider_capabilities: [],
+        hermes_interrupted_approvals: [],
       });
-      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(4);
+      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(5);
     }),
   );
 
@@ -285,14 +293,21 @@ describe("migrations", () => {
         ...(applied ?? []),
         { version: 3, name: "briefing_dispatches" },
         { version: 4 },
+        { version: 5 },
       ]);
       expect(after).toEqual({
         ...data,
         hermes_briefing_dispatches: [],
         hermes_t3_links: [],
         hermes_handoff_checkpoints: [],
+        hermes_git_evidence: [],
+        hermes_ci_evidence: [],
+        hermes_terminal_evidence: [],
+        hermes_runtime_policies: [],
+        hermes_provider_capabilities: [],
+        hermes_interrupted_approvals: [],
       });
-      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(4);
+      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(5);
     }),
   );
 
@@ -329,9 +344,87 @@ describe("migrations", () => {
           name: "t3_links_and_handoffs",
           checksum: "0f895d05f0d5115e9dd283c98fa9ab9da557ea84b45adc76111d2e7f394ecddc",
         },
+        { version: 5, name: "t4_evidence_and_governance" },
       ]);
-      expect(after).toEqual({ ...data, hermes_t3_links: [], hermes_handoff_checkpoints: [] });
+      expect(after).toEqual({
+        ...data,
+        hermes_t3_links: [],
+        hermes_handoff_checkpoints: [],
+        hermes_git_evidence: [],
+        hermes_ci_evidence: [],
+        hermes_terminal_evidence: [],
+        hermes_runtime_policies: [],
+        hermes_provider_capabilities: [],
+        hermes_interrupted_approvals: [],
+      });
+      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(5);
+    }),
+  );
+
+  it.effect("adds the fifth schema to a database of the fourth one and keeps its data", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* firstSchema;
+      expect(tagOf(() => openDatabase(stateDir, { failAtMigration: 5 }))).toBe(
+        "HermesMigrationError",
+      );
+      const read = () => withSqlite(databasePath(stateDir), dumpRows);
+      withSqlite(databasePath(stateDir), (db) => {
+        db.exec("INSERT INTO hermes_briefing_manifests VALUES ('p1', 'brf-1', 5, '{}')");
+        db.exec(
+          "INSERT INTO hermes_briefing_dispatches VALUES ('p1', 's', 'op', 'k', 'h', 'd', 'lin-1', 'agora')",
+        );
+        db.exec("INSERT INTO hermes_t3_links VALUES ('p1', 'lnk-1', 6, '{}')");
+        db.exec("INSERT INTO hermes_handoff_checkpoints VALUES ('p1', 'hnd-1', 6, '{}')");
+      });
+      const before = read();
       expect(readSqliteUserVersion(databasePath(stateDir))).toBe(4);
+      expect(before.hermes_git_evidence).toBeUndefined();
+      expect(before.hermes_migrations).toMatchObject([
+        { checksum: "0e92adde1a159187c65f866fd20923ce2e69ff21ab026ab9b37beeb736d9e9d6" },
+        { checksum: "da41dcb652f4c1a20f3e53d4bfbd5147cabe564ced150c9f33f422f571030dfe" },
+        { checksum: "d2701ca0359a372fb692949870435a53b3fa91530f0405bf1e944d31f5994321" },
+        { checksum: "0f895d05f0d5115e9dd283c98fa9ab9da557ea84b45adc76111d2e7f394ecddc" },
+      ]);
+
+      expect(openDatabase(stateDir).close()).toBe(true);
+      const { hermes_migrations: migrations, ...after } = read();
+      const { hermes_migrations: applied, ...data } = before;
+      expect(migrations).toMatchObject([
+        ...(applied ?? []),
+        {
+          version: 5,
+          name: "t4_evidence_and_governance",
+          checksum: "159d1e16131c7ce4c31ab1d42f2ec0b5ca6e0505af742366b7964d265b8f77cf",
+        },
+      ]);
+      expect(after).toEqual({
+        ...data,
+        hermes_git_evidence: [],
+        hermes_ci_evidence: [],
+        hermes_terminal_evidence: [],
+        hermes_runtime_policies: [],
+        hermes_provider_capabilities: [],
+        hermes_interrupted_approvals: [],
+      });
+      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(5);
+    }),
+  );
+
+  it.effect("rolls a failed fifth migration back and leaves the fourth schema usable", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* firstSchema;
+      expect(tagOf(() => openDatabase(stateDir, { failAtMigration: 5 }))).toBe(
+        "HermesMigrationError",
+      );
+      const before = withSqlite(databasePath(stateDir), dumpRows);
+      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(4);
+      expect(before.hermes_git_evidence).toBeUndefined();
+      expect(propertiesOf(() => openDatabase(stateDir, { failAtMigration: 5 }))).toMatchObject({
+        _tag: "HermesMigrationError",
+        reason: "injected_failure",
+      });
+      expect(withSqlite(databasePath(stateDir), dumpRows)).toEqual(before);
+      expect(openDatabase(stateDir).close()).toBe(true);
     }),
   );
 
@@ -1123,7 +1216,17 @@ describe("backup and restore", () => {
       const database = openDatabase(stateDir);
       expect(database.verifyBackup("p1", backupId)).toMatchObject({ valid: true, problems: [] });
       const report = database.restoreBackupInPlace("p1", backupId, LATER);
-      const absent = { briefingManifests: 0, t3Links: 0, handoffCheckpoints: 0 };
+      const absent = {
+        briefingManifests: 0,
+        t3Links: 0,
+        handoffCheckpoints: 0,
+        gitEvidence: 0,
+        ciEvidence: 0,
+        terminalEvidence: 0,
+        runtimePolicies: 0,
+        providerCapabilities: 0,
+        interruptedApprovals: 0,
+      };
       expect(report.records).toEqual({ ...records, ...absent });
       expect(database.close()).toBe(true);
 

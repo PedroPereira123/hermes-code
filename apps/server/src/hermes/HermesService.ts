@@ -179,6 +179,12 @@ const OPERATIONS: Record<HermesMethod, Operation> = {
   linksList: { collection: "t3Links", action: "read" },
   handoffsList: { collection: "handoffCheckpoints", action: "read" },
   fatigueGet: { collection: "nodes", action: "read" },
+  gitEvidenceList: { collection: "gitEvidence", action: "read" },
+  ciEvidenceList: { collection: "ciEvidence", action: "read" },
+  terminalEvidenceList: { collection: "terminalEvidence", action: "read" },
+  runtimePolicyGet: { collection: "runtimePolicies", action: "read" },
+  capabilitiesList: { collection: "providerCapabilities", action: "read" },
+  interruptedApprovalsList: { collection: "interruptedApprovals", action: "read" },
   projectsCreate: { collection: "projects", action: "create", fields: data },
   projectsUpdate: { collection: "projects", action: "update", fields: patch },
   projectsDelete: { collection: "projects", action: "delete" },
@@ -305,6 +311,12 @@ function makeUnavailable(reason: string | undefined): HermesService["Service"] {
     linksList: unavailable("linksList"),
     handoffsList: unavailable("handoffsList"),
     fatigueGet: unavailable("fatigueGet"),
+    gitEvidenceList: unavailable("gitEvidenceList"),
+    ciEvidenceList: unavailable("ciEvidenceList"),
+    terminalEvidenceList: unavailable("terminalEvidenceList"),
+    runtimePolicyGet: unavailable("runtimePolicyGet"),
+    capabilitiesList: unavailable("capabilitiesList"),
+    interruptedApprovalsList: unavailable("interruptedApprovalsList"),
     projectsCreate: unavailable("projectsCreate"),
     projectsUpdate: unavailable("projectsUpdate"),
     projectsDelete: unavailable("projectsDelete"),
@@ -355,7 +367,13 @@ type ReadMethod =
   | "contextManifests"
   | "linksList"
   | "handoffsList"
-  | "fatigueGet";
+  | "fatigueGet"
+  | "gitEvidenceList"
+  | "ciEvidenceList"
+  | "terminalEvidenceList"
+  | "runtimePolicyGet"
+  | "capabilitiesList"
+  | "interruptedApprovalsList";
 type WriteMethod = Exclude<HermesMethod, ReadMethod>;
 /** Every write except the first one names the revision and the lineage it was based on. */
 type ExistingWrite = Exclude<WriteMethod, "projectsCreate">;
@@ -400,6 +418,12 @@ const RECORDS = [
   "snapshots",
   "t3Links",
   "handoffCheckpoints",
+  "gitEvidence",
+  "ciEvidence",
+  "terminalEvidence",
+  "runtimePolicies",
+  "providerCapabilities",
+  "interruptedApprovals",
 ] as const satisfies ReadonlyArray<RecordCollection>;
 
 const emptyState = (project: Project): HermesState => ({
@@ -438,6 +462,12 @@ function loadState(tx: HermesStoreTransaction, project: Project): HermesState {
     evidence: records(tx.evidence),
     t3Links: records(tx.t3Links),
     handoffCheckpoints: records(tx.handoffCheckpoints),
+    gitEvidence: records(tx.gitEvidence),
+    ciEvidence: records(tx.ciEvidence),
+    terminalEvidence: records(tx.terminalEvidence),
+    runtimePolicies: records(tx.runtimePolicies),
+    providerCapabilities: records(tx.providerCapabilities),
+    interruptedApprovals: records(tx.interruptedApprovals),
   };
 }
 
@@ -1233,6 +1263,12 @@ function baselineOf(tx: HermesStoreTransaction, projectId: string): Baseline {
     snapshots: of("snapshots"),
     t3Links: of("t3Links"),
     handoffCheckpoints: of("handoffCheckpoints"),
+    gitEvidence: of("gitEvidence"),
+    ciEvidence: of("ciEvidence"),
+    terminalEvidence: of("terminalEvidence"),
+    runtimePolicies: of("runtimePolicies"),
+    providerCapabilities: of("providerCapabilities"),
+    interruptedApprovals: of("interruptedApprovals"),
   };
 }
 
@@ -1248,7 +1284,15 @@ function persistRecords(context: WriteContext, baseline: Baseline): Set<string> 
   const touched = new Set<string>();
   let linksMoved = false;
   for (const collection of RECORDS) {
-    const delivers = collection !== "t3Links" && collection !== "handoffCheckpoints";
+    const delivers =
+      collection !== "t3Links" &&
+      collection !== "handoffCheckpoints" &&
+      collection !== "gitEvidence" &&
+      collection !== "ciEvidence" &&
+      collection !== "terminalEvidence" &&
+      collection !== "runtimePolicies" &&
+      collection !== "providerCapabilities" &&
+      collection !== "interruptedApprovals";
     const known = new Map(baseline[collection]);
     const repository: EntityRepository<{ readonly id: string }> = tx[collection];
     for (const item of state[collection] ?? []) {
@@ -2281,6 +2325,28 @@ export function makeLiveHermesService(
         );
         return computeReapprovalFatigue({ nodes }, new Map(deliveries));
       }),
+    ),
+    gitEvidenceList: read("gitEvidenceList", ({ projectId }) =>
+      readProject(projectId, (tx) => ({ evidence: tx.gitEvidence.list({ projectId }) })),
+    ),
+    ciEvidenceList: read("ciEvidenceList", ({ projectId }) =>
+      readProject(projectId, (tx) => ({ evidence: tx.ciEvidence.list({ projectId }) })),
+    ),
+    terminalEvidenceList: read("terminalEvidenceList", ({ projectId }) =>
+      readProject(projectId, (tx) => ({ evidence: tx.terminalEvidence.list({ projectId }) })),
+    ),
+    runtimePolicyGet: read("runtimePolicyGet", ({ projectId }) =>
+      readProject(projectId, (tx) => ({ policies: tx.runtimePolicies.list({ projectId }) })),
+    ),
+    capabilitiesList: read("capabilitiesList", ({ projectId }) =>
+      readProject(projectId, (tx) => ({
+        capabilities: tx.providerCapabilities.list({ projectId }),
+      })),
+    ),
+    interruptedApprovalsList: read("interruptedApprovalsList", ({ projectId }) =>
+      readProject(projectId, (tx) => ({
+        approvals: tx.interruptedApprovals.list({ projectId }),
+      })),
     ),
     projectsCreate: write("projectsCreate", createProject),
     projectsUpdate: existing("projectsUpdate"),

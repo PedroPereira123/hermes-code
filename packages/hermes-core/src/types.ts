@@ -650,6 +650,99 @@ export interface HermesState {
   briefingManifests?: Array<BriefingManifest>;
   t3Links?: Array<T3Link>;
   handoffCheckpoints?: Array<HandoffCheckpoint>;
+  gitEvidence?: Array<GitEvidence>;
+  ciEvidence?: Array<CiEvidence>;
+  terminalEvidence?: Array<TerminalEvidence>;
+  runtimePolicies?: Array<RuntimePolicy>;
+  providerCapabilities?: Array<ProviderCapability>;
+  interruptedApprovals?: Array<InterruptedApproval>;
+}
+
+/** Observational Git facts. The client never supplies the hash or the verification grade. */
+export interface GitEvidence {
+  readonly id: string;
+  readonly p: string;
+  readonly node: string;
+  readonly environment: string;
+  readonly worktreePath: string;
+  readonly headSha?: string | undefined;
+  readonly treeOid?: string | undefined;
+  readonly blobOid?: string | undefined;
+  readonly filesDigest?: string | undefined;
+  readonly artifactSha256?: string | undefined;
+  readonly sourceRef: string;
+  readonly observedAt: string;
+  readonly readable: boolean;
+  readonly verification: "declared" | "imported" | "verified";
+  readonly by: string;
+  readonly account: string;
+}
+
+export interface CiEvidence {
+  readonly id: string;
+  readonly p: string;
+  readonly node: string;
+  readonly runId: string;
+  readonly artifactSha256: string;
+  readonly sourceRef: string;
+  readonly observedAt: string;
+  readonly readable: boolean;
+  readonly verification: "declared" | "imported" | "verified";
+  readonly by: string;
+  readonly account: string;
+}
+
+/** Terminal metadata only. Transcripts, commands, and environment never enter this record. */
+export interface TerminalEvidence {
+  readonly id: string;
+  readonly p: string;
+  readonly node: string;
+  readonly terminalId: string;
+  readonly cwd: string;
+  readonly worktreePath: string;
+  readonly status: string;
+  readonly exitCode: number | null;
+  readonly hasRunningSubprocess: boolean;
+  readonly observedAt: string;
+  readonly readable: boolean;
+  readonly verification: "declared" | "imported" | "verified";
+  readonly by: string;
+  readonly account: string;
+}
+
+export interface RuntimePolicy {
+  readonly id: string;
+  readonly p: string;
+  readonly threadId: string;
+  readonly observedMode: string;
+  readonly ceiling: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+  readonly alertFullAccess: boolean;
+  readonly at: string;
+  readonly by: string;
+  readonly account: string;
+}
+
+export interface ProviderCapability {
+  readonly id: string;
+  readonly p: string;
+  readonly provider: string;
+  readonly capability: string;
+  readonly status: "unknown" | "absent" | "homologated";
+  readonly observedAt: string;
+  readonly by: string;
+  readonly account: string;
+}
+
+export interface InterruptedApproval {
+  readonly id: string;
+  readonly p: string;
+  readonly approvalId: string;
+  readonly node: string;
+  readonly revision: number;
+  readonly interruptedAt: string;
+  readonly state: "interrupted" | "revalidated";
+  readonly by: string;
+  readonly account: string;
 }
 
 /** State where only the collections in `K` must exist; persisted older states lack the rest. */

@@ -40,6 +40,18 @@ export const makeHermesRpcHandlers = (
       hermes.handoffsList(session, input),
     [HERMES_WS_METHODS.fatigueGet]: (input: Input<"fatigueGet">) =>
       hermes.fatigueGet(session, input),
+    [HERMES_WS_METHODS.gitEvidenceList]: (input: Input<"gitEvidenceList">) =>
+      hermes.gitEvidenceList(session, input),
+    [HERMES_WS_METHODS.ciEvidenceList]: (input: Input<"ciEvidenceList">) =>
+      hermes.ciEvidenceList(session, input),
+    [HERMES_WS_METHODS.terminalEvidenceList]: (input: Input<"terminalEvidenceList">) =>
+      hermes.terminalEvidenceList(session, input),
+    [HERMES_WS_METHODS.runtimePolicyGet]: (input: Input<"runtimePolicyGet">) =>
+      hermes.runtimePolicyGet(session, input),
+    [HERMES_WS_METHODS.capabilitiesList]: (input: Input<"capabilitiesList">) =>
+      hermes.capabilitiesList(session, input),
+    [HERMES_WS_METHODS.interruptedApprovalsList]: (input: Input<"interruptedApprovalsList">) =>
+      hermes.interruptedApprovalsList(session, input),
     [HERMES_WS_METHODS.projectsCreate]: (input: Input<"projectsCreate">) =>
       hermes.projectsCreate(session, input),
     [HERMES_WS_METHODS.projectsUpdate]: (input: Input<"projectsUpdate">) =>

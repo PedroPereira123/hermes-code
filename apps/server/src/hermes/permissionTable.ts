@@ -94,6 +94,9 @@ const SUPERVISION_KIND = ["guidance", "intervention", "curation", "technical_val
 const T3_TARGET_KIND = ["thread", "run", "child_run", "worktree"];
 const T3_LINK_ROLE = ["primary", "additional"];
 const T3_LINK_STATE = ["active", "orphan", "unavailable"];
+const RUNTIME_MODE = ["approval-required", "auto-accept-edits", "auto", "full-access"];
+const CAPABILITY_STATUS = ["unknown", "absent", "homologated"];
+const INTERRUPTED_APPROVAL_STATE = ["interrupted", "revalidated"];
 
 const transitions = (
   values: ReadonlyArray<EnumValue>,
@@ -449,6 +452,104 @@ export const HERMES_PERMISSIONS: Readonly<Record<HermesCollection, CollectionPol
     },
     locks: [],
     stamps: [{ action: "create", set: { at: "now", by: "authorship", account: "subject" } }],
+  },
+  gitEvidence: {
+    rpcAccess: "read_only",
+    read: true,
+    create: false,
+    update: false,
+    delete: false,
+    acts: {},
+    fields: {
+      ...all("key", "id", "p"),
+      ...all("server", "node", "environment", "worktreePath", "headSha", "treeOid", "blobOid"),
+      ...all("server", "filesDigest", "artifactSha256", "sourceRef", "observedAt", "readable"),
+      verification: transitions(VERIFICATION, never),
+      ...all("stamp", "by", "account"),
+    },
+    locks: [],
+    stamps: [{ action: "append", set: { by: "authorship", account: "subject" } }],
+  },
+  ciEvidence: {
+    rpcAccess: "read_only",
+    read: true,
+    create: false,
+    update: false,
+    delete: false,
+    acts: {},
+    fields: {
+      ...all("key", "id", "p"),
+      ...all("server", "node", "runId", "artifactSha256", "sourceRef", "observedAt", "readable"),
+      verification: transitions(VERIFICATION, never),
+      ...all("stamp", "by", "account"),
+    },
+    locks: [],
+    stamps: [{ action: "append", set: { by: "authorship", account: "subject" } }],
+  },
+  terminalEvidence: {
+    rpcAccess: "read_only",
+    read: true,
+    create: false,
+    update: false,
+    delete: false,
+    acts: {},
+    fields: {
+      ...all("key", "id", "p"),
+      ...all("server", "node", "terminalId", "cwd", "worktreePath", "status", "exitCode"),
+      ...all("server", "hasRunningSubprocess", "observedAt", "readable"),
+      verification: transitions(VERIFICATION, never),
+      ...all("stamp", "by", "account"),
+    },
+    locks: [],
+    stamps: [{ action: "append", set: { by: "authorship", account: "subject" } }],
+  },
+  runtimePolicies: {
+    rpcAccess: "read_only",
+    read: true,
+    create: false,
+    update: false,
+    delete: false,
+    acts: {},
+    fields: {
+      ...all("key", "id", "p"),
+      ...all("server", "threadId", "observedMode", "alertFullAccess", "at"),
+      ceiling: transitions(RUNTIME_MODE, never),
+      ...all("stamp", "by", "account"),
+    },
+    locks: [],
+    stamps: [{ action: "append", set: { by: "authorship", account: "subject" } }],
+  },
+  providerCapabilities: {
+    rpcAccess: "read_only",
+    read: true,
+    create: false,
+    update: false,
+    delete: false,
+    acts: {},
+    fields: {
+      ...all("key", "id", "p"),
+      ...all("server", "provider", "capability", "observedAt"),
+      status: transitions(CAPABILITY_STATUS, never),
+      ...all("stamp", "by", "account"),
+    },
+    locks: [],
+    stamps: [{ action: "append", set: { by: "authorship", account: "subject" } }],
+  },
+  interruptedApprovals: {
+    rpcAccess: "read_only",
+    read: true,
+    create: false,
+    update: false,
+    delete: false,
+    acts: {},
+    fields: {
+      ...all("key", "id", "p"),
+      ...all("server", "approvalId", "node", "revision", "interruptedAt"),
+      state: transitions(INTERRUPTED_APPROVAL_STATE, never),
+      ...all("stamp", "by", "account"),
+    },
+    locks: [],
+    stamps: [{ action: "append", set: { by: "authorship", account: "subject" } }],
   },
   agentRuns: denied({
     ...all("denied", "id", "p", "agent", "node", "start", "end", "objective", "handoff"),

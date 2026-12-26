@@ -75,7 +75,7 @@ const twoProjects = Effect.fn("twoProjects")(function* () {
 type Seeded = Effect.Success<ReturnType<typeof twoProjects>>;
 
 describe("every method", () => {
-  it.effect("creates, reads, changes, and deletes through all 39 methods", () =>
+  it.effect("creates, reads, changes, and deletes through all 45 methods", () =>
     Effect.gen(function* () {
       const { service } = yield* openHermes();
       const client = makeClient(service, "p1");
@@ -248,6 +248,12 @@ describe("every method", () => {
       yield* write("linksDelete", { id: thread });
       expect(yield* read("linksList")).toEqual({ links: [] });
       expect(yield* read("fatigueGet")).toMatchObject({ invalidationsTotal: 0 });
+      expect(yield* read("gitEvidenceList")).toEqual({ evidence: [] });
+      expect(yield* read("ciEvidenceList")).toEqual({ evidence: [] });
+      expect(yield* read("terminalEvidenceList")).toEqual({ evidence: [] });
+      expect(yield* read("runtimePolicyGet")).toEqual({ policies: [] });
+      expect(yield* read("capabilitiesList")).toEqual({ capabilities: [] });
+      expect(yield* read("interruptedApprovalsList")).toEqual({ approvals: [] });
 
       const backup = yield* write("backupCreate");
       yield* client.refresh();

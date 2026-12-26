@@ -24,8 +24,14 @@ import {
   HermesEvent,
   HermesEvidence,
   HermesExecution,
+  HermesCiEvidence,
+  HermesGitEvidence,
   HermesHandoffCheckpoint,
   HermesId,
+  HermesInterruptedApproval,
+  HermesProviderCapability,
+  HermesRuntimePolicy,
+  HermesTerminalEvidence,
   HermesLineageError,
   HermesLinkState,
   HermesMilestone,
@@ -61,6 +67,12 @@ export const HERMES_WS_METHODS = {
   linksList: "hermes.links.list",
   handoffsList: "hermes.handoffs.list",
   fatigueGet: "hermes.metrics.fatigue",
+  gitEvidenceList: "hermes.evidence.git.list",
+  ciEvidenceList: "hermes.evidence.ci.list",
+  terminalEvidenceList: "hermes.evidence.terminal.list",
+  runtimePolicyGet: "hermes.policy.runtime.get",
+  capabilitiesList: "hermes.capabilities.list",
+  interruptedApprovalsList: "hermes.approvals.interrupted.list",
 
   projectsCreate: "hermes.projects.create",
   projectsUpdate: "hermes.projects.update",
@@ -182,6 +194,12 @@ const HermesRpcInputs = {
   linksList: Schema.Struct(project),
   handoffsList: Schema.Struct(project),
   fatigueGet: Schema.Struct(project),
+  gitEvidenceList: Schema.Struct(project),
+  ciEvidenceList: Schema.Struct(project),
+  terminalEvidenceList: Schema.Struct(project),
+  runtimePolicyGet: Schema.Struct(project),
+  capabilitiesList: Schema.Struct(project),
+  interruptedApprovalsList: Schema.Struct(project),
 
   projectsCreate: Schema.Struct({
     ...initialProjectCreate,
@@ -347,8 +365,17 @@ const SnapshotEntry = Schema.Struct({ ...revision, record: HermesSnapshot });
 const ManifestEntry = Schema.Struct({ ...revision, record: HermesBriefingManifest });
 const LinkEntry = Schema.Struct({ ...revision, record: HermesT3Link });
 const HandoffEntry = Schema.Struct({ ...revision, record: HermesHandoffCheckpoint });
+const GitEvidenceEntry = Schema.Struct({ ...revision, record: HermesGitEvidence });
+const CiEvidenceEntry = Schema.Struct({ ...revision, record: HermesCiEvidence });
+const TerminalEvidenceEntry = Schema.Struct({ ...revision, record: HermesTerminalEvidence });
+const RuntimePolicyEntry = Schema.Struct({ ...revision, record: HermesRuntimePolicy });
+const CapabilityEntry = Schema.Struct({ ...revision, record: HermesProviderCapability });
+const InterruptedApprovalEntry = Schema.Struct({
+  ...revision,
+  record: HermesInterruptedApproval,
+});
 
-/** Every Hermes RPC, twelve reads and then twenty-seven writes. */
+/** Every Hermes RPC, eighteen reads and then twenty-seven writes. */
 export const HermesWsRpcDefinitions = [
   Rpc.make(HERMES_WS_METHODS.projectsList, {
     payload: HermesRpcInputs.projectsList,
@@ -415,6 +442,36 @@ export const HermesWsRpcDefinitions = [
   Rpc.make(HERMES_WS_METHODS.fatigueGet, {
     payload: HermesRpcInputs.fatigueGet,
     success: HermesReapprovalFatigue,
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.gitEvidenceList, {
+    payload: HermesRpcInputs.gitEvidenceList,
+    success: Schema.Struct({ evidence: Schema.Array(GitEvidenceEntry) }),
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.ciEvidenceList, {
+    payload: HermesRpcInputs.ciEvidenceList,
+    success: Schema.Struct({ evidence: Schema.Array(CiEvidenceEntry) }),
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.terminalEvidenceList, {
+    payload: HermesRpcInputs.terminalEvidenceList,
+    success: Schema.Struct({ evidence: Schema.Array(TerminalEvidenceEntry) }),
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.runtimePolicyGet, {
+    payload: HermesRpcInputs.runtimePolicyGet,
+    success: Schema.Struct({ policies: Schema.Array(RuntimePolicyEntry) }),
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.capabilitiesList, {
+    payload: HermesRpcInputs.capabilitiesList,
+    success: Schema.Struct({ capabilities: Schema.Array(CapabilityEntry) }),
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.interruptedApprovalsList, {
+    payload: HermesRpcInputs.interruptedApprovalsList,
+    success: Schema.Struct({ approvals: Schema.Array(InterruptedApprovalEntry) }),
     error: HermesReadError,
   }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
   Rpc.make(HERMES_WS_METHODS.projectsCreate, {

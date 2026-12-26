@@ -51,6 +51,12 @@ const HERMES_BINDINGS = {
   linksList: bind(HERMES_WS_METHODS.linksList),
   handoffsList: bind(HERMES_WS_METHODS.handoffsList),
   fatigueGet: bind(HERMES_WS_METHODS.fatigueGet),
+  gitEvidenceList: bind(HERMES_WS_METHODS.gitEvidenceList),
+  ciEvidenceList: bind(HERMES_WS_METHODS.ciEvidenceList),
+  terminalEvidenceList: bind(HERMES_WS_METHODS.terminalEvidenceList),
+  runtimePolicyGet: bind(HERMES_WS_METHODS.runtimePolicyGet),
+  capabilitiesList: bind(HERMES_WS_METHODS.capabilitiesList),
+  interruptedApprovalsList: bind(HERMES_WS_METHODS.interruptedApprovalsList),
 
   projectsCreate: bind(HERMES_WS_METHODS.projectsCreate),
   projectsUpdate: bind(HERMES_WS_METHODS.projectsUpdate),

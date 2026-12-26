@@ -1,0 +1,79 @@
+{
+  "command": ["vp", "test", "run"],
+  "timeoutMs": 180000,
+  "suites": {
+    "hermes-persistence": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes", "packages/hermes-core"],
+      "tests": ["src/hermes/HermesPersistence.test.ts", "src/hermes/HermesService.test.ts"]
+    },
+    "permission-table": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes", "packages/hermes-core", "packages/contracts"],
+      "tests": ["src/hermes/permissionTable.test.ts"]
+    },
+    "hermes-rpc-auth": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes", "packages/contracts"],
+      "tests": ["src/hermes/hermesRpcAuth.test.ts"]
+    }
+  },
+  "mutations": [
+    {
+      "id": "t4-a1-keep-schema-4",
+      "target": "apps/server/src/hermes/HermesMigrations.ts",
+      "suite": "hermes-persistence",
+      "find": "export const CURRENT_SCHEMA_VERSION = 5;",
+      "replace": "export const CURRENT_SCHEMA_VERSION = 4;"
+    },
+    {
+      "id": "t4-a1-skip-v5-migration",
+      "target": "apps/server/src/hermes/HermesMigrations.ts",
+      "suite": "hermes-persistence",
+      "find": "  { version: 5, name: \"t4_evidence_and_governance\", sql: V5 },",
+      "replace": ""
+    },
+    {
+      "id": "t4-a1-edit-published-v4",
+      "target": "apps/server/src/hermes/HermesMigrations.ts",
+      "suite": "hermes-persistence",
+      "find": "const V4 = `${recordTable(\"hermes_t3_links\")}${recordTable(\"hermes_handoff_checkpoints\")}`;",
+      "replace": "const V4 = `${recordTable(\"hermes_t3_links\")}${recordTable(\"hermes_handoff_checkpoints\")} `;"
+    },
+    {
+      "id": "t4-a1-omit-git-evidence-table",
+      "target": "apps/server/src/hermes/HermesMigrations.ts",
+      "suite": "hermes-persistence",
+      "find": "const V5 = `${recordTable(\"hermes_git_evidence\")}${recordTable(\"hermes_ci_evidence\")}",
+      "replace": "const V5 = `${recordTable(\"hermes_ci_evidence\")}"
+    },
+    {
+      "id": "t4-a1-accept-schema-6",
+      "target": "apps/server/src/hermes/HermesMigrations.ts",
+      "suite": "hermes-persistence",
+      "find": "  if (userVersion !== null && userVersion > CURRENT_SCHEMA_VERSION) {",
+      "replace": "  if (userVersion !== null && userVersion > CURRENT_SCHEMA_VERSION + 1) {"
+    },
+    {
+      "id": "t4-deny-client-git-evidence-write",
+      "target": "apps/server/src/hermes/permissionTable.ts",
+      "suite": "permission-table",
+      "find": "  gitEvidence: {\n    rpcAccess: \"read_only\",\n    read: true,\n    create: false,",
+      "replace": "  gitEvidence: {\n    rpcAccess: \"human\",\n    read: true,\n    create: true,"
+    },
+    {
+      "id": "t4-deny-mcp-client",
+      "target": "apps/server/src/hermes/authorize.ts",
+      "suite": "hermes-rpc-auth",
+      "find": "  if (session.subject === MCP_CLIENT_SUBJECT) return deny(\"mcp_client\");",
+      "replace": "  if (false && session.subject === MCP_CLIENT_SUBJECT) return deny(\"mcp_client\");"
+    },
+    {
+      "id": "t4-a1-drop-v5-name",
+      "target": "apps/server/src/hermes/HermesMigrations.ts",
+      "suite": "hermes-persistence",
+      "find": "  { version: 5, name: \"t4_evidence_and_governance\", sql: V5 },",
+      "replace": "  { version: 5, name: \"t4_evidence\", sql: V5 },"
+    }
+  ]
+}

@@ -5,7 +5,7 @@ import type * as NodeSqlite from "node:sqlite";
 
 import * as Schema from "effect/Schema";
 
-export const CURRENT_SCHEMA_VERSION = 4;
+export const CURRENT_SCHEMA_VERSION = 5;
 
 export class HermesCorruptDatabaseError extends Schema.TaggedError<HermesCorruptDatabaseError>()(
   "HermesCorruptDatabaseError",
@@ -254,11 +254,15 @@ CREATE TABLE hermes_briefing_dispatches (
 
 const V4 = `${recordTable("hermes_t3_links")}${recordTable("hermes_handoff_checkpoints")}`;
 
+// Evidence, runtime policy, provider capabilities, and interrupted approvals. V1–V4 stay literal.
+const V5 = `${recordTable("hermes_git_evidence")}${recordTable("hermes_ci_evidence")}${recordTable("hermes_terminal_evidence")}${recordTable("hermes_runtime_policies")}${recordTable("hermes_provider_capabilities")}${recordTable("hermes_interrupted_approvals")}`;
+
 const MIGRATIONS = [
   { version: 1, name: "initial", sql: V1 },
   { version: 2, name: "briefing_manifests", sql: V2 },
   { version: 3, name: "briefing_dispatches", sql: V3 },
   { version: 4, name: "t3_links_and_handoffs", sql: V4 },
+  { version: 5, name: "t4_evidence_and_governance", sql: V5 },
 ].map((migration) => ({
   ...migration,
   checksum: NodeCrypto.createHash("sha256")

@@ -44,6 +44,9 @@ export const STATE_VALUES = {
   t3LinkState: ["active", "orphan", "unavailable"],
   governance: ["governed"],
   flag: [true, false],
+  runtimeMode: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+  capabilityStatus: ["unknown", "absent", "homologated"],
+  interruptedApprovalState: ["interrupted", "revalidated"],
 };
 
 const snapshotNode = obj({
@@ -243,6 +246,34 @@ export const SCHEMA: Readonly<Record<Collection, Fields>> = {
     ...values("manifestSha256", "deliveryRevision", "summary", "provenance", "observedHandoffId"),
     ...values("at", "by", "account"),
     governance: en(STATE_VALUES.governance),
+  },
+  gitEvidence: {
+    ...values("id", "p", "node", "environment", "worktreePath", "headSha", "treeOid", "blobOid"),
+    ...values("filesDigest", "artifactSha256", "sourceRef", "observedAt", "readable"),
+    ...values("by", "account"),
+    verification: en(STATE_VALUES.verification),
+  },
+  ciEvidence: {
+    ...values("id", "p", "node", "runId", "artifactSha256", "sourceRef", "observedAt", "readable"),
+    ...values("by", "account"),
+    verification: en(STATE_VALUES.verification),
+  },
+  terminalEvidence: {
+    ...values("id", "p", "node", "terminalId", "cwd", "worktreePath", "status", "exitCode"),
+    ...values("hasRunningSubprocess", "observedAt", "readable", "by", "account"),
+    verification: en(STATE_VALUES.verification),
+  },
+  runtimePolicies: {
+    ...values("id", "p", "threadId", "observedMode", "alertFullAccess", "at", "by", "account"),
+    ceiling: en(STATE_VALUES.runtimeMode),
+  },
+  providerCapabilities: {
+    ...values("id", "p", "provider", "capability", "observedAt", "by", "account"),
+    status: en(STATE_VALUES.capabilityStatus),
+  },
+  interruptedApprovals: {
+    ...values("id", "p", "approvalId", "node", "revision", "interruptedAt", "by", "account"),
+    state: en(STATE_VALUES.interruptedApprovalState),
   },
 };
 

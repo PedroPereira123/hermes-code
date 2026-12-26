@@ -3,15 +3,21 @@ import type {
   BriefingManifest,
   Decision,
   Dependency,
+  CiEvidence,
   Evidence,
+  GitEvidence,
   HandoffCheckpoint,
   HermesEvent,
   HermesNode,
+  InterruptedApproval,
   Link,
   Milestone,
   Project,
+  ProviderCapability,
+  RuntimePolicy,
   Snapshot,
   T3Link,
+  TerminalEvidence,
 } from "./types.ts";
 
 export interface ClockPort {
@@ -138,6 +144,12 @@ export interface HermesTransaction {
   readonly briefingManifests: EntityRepository<BriefingManifest>;
   readonly t3Links: EntityRepository<T3Link>;
   readonly handoffCheckpoints: EntityRepository<HandoffCheckpoint>;
+  readonly gitEvidence: EntityRepository<GitEvidence>;
+  readonly ciEvidence: EntityRepository<CiEvidence>;
+  readonly terminalEvidence: EntityRepository<TerminalEvidence>;
+  readonly runtimePolicies: EntityRepository<RuntimePolicy>;
+  readonly providerCapabilities: EntityRepository<ProviderCapability>;
+  readonly interruptedApprovals: EntityRepository<InterruptedApproval>;
   readonly links: EntityRepository<Link>;
   readonly events: EventRepository;
   readonly idempotency: IdempotencyRepository;

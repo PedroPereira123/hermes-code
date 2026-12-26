@@ -67,6 +67,12 @@ const RECORD_TABLES = {
   snapshots: "hermes_snapshots",
   t3Links: "hermes_t3_links",
   handoffCheckpoints: "hermes_handoff_checkpoints",
+  gitEvidence: "hermes_git_evidence",
+  ciEvidence: "hermes_ci_evidence",
+  terminalEvidence: "hermes_terminal_evidence",
+  runtimePolicies: "hermes_runtime_policies",
+  providerCapabilities: "hermes_provider_capabilities",
+  interruptedApprovals: "hermes_interrupted_approvals",
 } as const;
 export type RecordCollection = keyof typeof RECORD_TABLES;
 // Apart from the records above, because no patch or generic write can reach a manifest.
@@ -521,6 +527,12 @@ function makeTransaction(
     briefingManifests: entities(BRIEFING_MANIFESTS_TABLE),
     t3Links: entities(RECORD_TABLES.t3Links),
     handoffCheckpoints: entities(RECORD_TABLES.handoffCheckpoints),
+    gitEvidence: entities(RECORD_TABLES.gitEvidence),
+    ciEvidence: entities(RECORD_TABLES.ciEvidence),
+    terminalEvidence: entities(RECORD_TABLES.terminalEvidence),
+    runtimePolicies: entities(RECORD_TABLES.runtimePolicies),
+    providerCapabilities: entities(RECORD_TABLES.providerCapabilities),
+    interruptedApprovals: entities(RECORD_TABLES.interruptedApprovals),
     links,
     events,
     idempotency,

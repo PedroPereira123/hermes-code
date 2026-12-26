@@ -124,6 +124,12 @@ const COUNTED_TABLES = {
   briefingManifests: "hermes_briefing_manifests",
   t3Links: "hermes_t3_links",
   handoffCheckpoints: "hermes_handoff_checkpoints",
+  gitEvidence: "hermes_git_evidence",
+  ciEvidence: "hermes_ci_evidence",
+  terminalEvidence: "hermes_terminal_evidence",
+  runtimePolicies: "hermes_runtime_policies",
+  providerCapabilities: "hermes_provider_capabilities",
+  interruptedApprovals: "hermes_interrupted_approvals",
 };
 /**
  * What a restore replaces. Events are append-only, so it only adds the ones that are missing. The
@@ -142,6 +148,12 @@ const REPLACED_TABLES = [
   "hermes_briefing_manifests",
   "hermes_t3_links",
   "hermes_handoff_checkpoints",
+  "hermes_git_evidence",
+  "hermes_ci_evidence",
+  "hermes_terminal_evidence",
+  "hermes_runtime_policies",
+  "hermes_provider_capabilities",
+  "hermes_interrupted_approvals",
 ];
 /** What SQLite keeps next to a database, and applies to it when it opens the file. */
 const SIDE_FILES = ["-wal", "-shm"];
