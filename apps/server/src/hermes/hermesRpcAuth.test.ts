@@ -407,6 +407,7 @@ describe("Hermes RPC inputs are strict", () => {
     { manifestSha256: "a".repeat(64) },
     { deliveryRevision: 2 },
     { manifestId: undefined },
+    { observedHandoffId: "h-1" },
     { transcript: "conversa" },
   ])("refuses a handoff with %j", (change) => {
     const input = { ...projectWrite, data: { ...handoffData, ...change } };

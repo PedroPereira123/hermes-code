@@ -3521,6 +3521,7 @@ const layerHermesWsRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
       const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
       const environment = yield* ServerEnvironment.ServerEnvironment;
       const fileSystem = yield* FileSystem.FileSystem;
+      const platform = (yield* HostProcess.Platform) === "win32" ? "win32" : "posix";
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
         | ThreadLaunchService.ThreadLaunchService
@@ -3548,6 +3549,7 @@ const layerHermesWsRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
       );
       // Hermes only reads here, and it receives facts about sessions, never what they said.
       const observeT3 = makeObserveT3({
+        platform,
         environmentId: environment.getEnvironmentId,
         thread: (threadId) =>
           threads.getThreadShell(ThreadId.make(threadId)).pipe(

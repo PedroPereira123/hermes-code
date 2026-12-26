@@ -618,6 +618,8 @@ export interface HandoffCheckpoint {
   readonly summary: string;
   readonly governance: "governed";
   readonly provenance: string;
+  /** The handoff of T3 that it governs. Once a reconciliation wrote it, it never changes. */
+  readonly observedHandoffId?: string | undefined;
   readonly at: string;
   readonly by: string;
   readonly account: string;

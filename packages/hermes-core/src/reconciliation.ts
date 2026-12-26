@@ -68,6 +68,10 @@ export interface Reconciliation {
   readonly newExternalChildRuns: ReadonlyArray<ExternalChildRun>;
   readonly ungovernedHandoffs: ReadonlyArray<UngovernedHandoff>;
   readonly newUngovernedHandoffs: ReadonlyArray<UngovernedHandoff>;
+  /** Every checkpoint that was given, in the same order. */
+  readonly checkpoints: ReadonlyArray<HandoffCheckpoint>;
+  /** The ones that got their handoff now. */
+  readonly boundCheckpoints: ReadonlyArray<HandoffCheckpoint>;
   readonly hasChanges: boolean;
 }
 
@@ -91,37 +95,77 @@ function observeLink(link: T3Link, observation: LinkObservation | undefined, now
   return { ...link, state, lastObservedAt: now, lastObservedStatus: status };
 }
 
+/** A link hides a run only when it names exactly that run, and when its target is still there. */
 function isLinked(links: ReadonlyArray<T3Link>, run: ChildRunObservation): boolean {
   return links.some((link) => {
-    if (link.environment !== run.environment || link.targetKind === "worktree") return false;
-    return link.externalId === run.runId || link.externalId === run.threadId;
+    if (link.environment !== run.environment || link.state === "orphan") return false;
+    const { targetKind, externalId, parentThreadId } = link;
+    if (targetKind === "thread") return externalId === run.threadId;
+    if (targetKind === "run") return externalId === run.runId && parentThreadId === run.threadId;
+    if (targetKind !== "child_run" || parentThreadId !== run.parentThreadId) return false;
+    return externalId === run.runId || externalId === run.threadId;
   });
+}
+
+const handoffKey = ({ environment, fromThreadId, handoffId }: HandoffObservation): string =>
+  keyOf("t3-handoff", environment, fromThreadId, handoffId);
+
+/** Several runs may carry one handoff. It still happened once, at the earliest time they say. */
+function uniqueHandoffs(handoffs: ReadonlyArray<HandoffObservation>): Array<HandoffObservation> {
+  const unique = new Map<string, HandoffObservation>();
+  for (const handoff of handoffs) {
+    const key = handoffKey(handoff);
+    const known = unique.get(key);
+    const at = Date.parse(handoff.at ?? "");
+    if (known === undefined) unique.set(key, handoff);
+    else if (!Number.isNaN(at) && !(Date.parse(known.at ?? "") <= at)) {
+      unique.set(key, { ...known, at: handoff.at });
+    }
+  }
+  return [...unique.values()];
 }
 
 const distance = (a: string | undefined, b: string): number =>
   a === undefined ? 0 : Math.abs(Date.parse(a) - Date.parse(b));
 
+const sameThreads = (handoff: HandoffObservation, checkpoint: HandoffCheckpoint): boolean =>
+  handoff.environment === checkpoint.environment &&
+  handoff.fromThreadId === checkpoint.fromThreadId &&
+  handoff.toThreadId === checkpoint.toThreadId;
+
 /**
- * Each checkpoint governs one handoff between its two threads, the nearest one in time. One
- * checkpoint must not cover every later handoff of the same pair.
+ * Each checkpoint governs one handoff between its two threads: the nearest one in time when it is
+ * first seen, and only that one from then on. It never covers a later handoff of the same pair,
+ * even after T3 forgot the one that it governed.
  */
-function ungoverned(
+function matchHandoffs(
   handoffs: ReadonlyArray<HandoffObservation>,
   checkpoints: ReadonlyArray<HandoffCheckpoint>,
-): Array<HandoffObservation> {
+  knownKeys: ReadonlySet<string>,
+) {
   const open = [...handoffs];
-  for (const { environment, fromThreadId, toThreadId, at } of checkpoints) {
-    const [governed] = open
-      .filter(
-        (handoff) =>
-          handoff.environment === environment &&
-          handoff.fromThreadId === fromThreadId &&
-          handoff.toThreadId === toThreadId,
-      )
-      .sort((a, b) => distance(a.at, at) - distance(b.at, at));
-    if (governed !== undefined) open.splice(open.indexOf(governed), 1);
+  for (const checkpoint of checkpoints) {
+    // Compared as it was stored, which is after `redact`.
+    const governed = open.findIndex(
+      (handoff) =>
+        sameThreads(handoff, checkpoint) &&
+        redact(handoff.handoffId) === checkpoint.observedHandoffId,
+    );
+    if (governed !== -1) open.splice(governed, 1);
   }
-  return open;
+  const boundCheckpoints: Array<HandoffCheckpoint> = [];
+  const matched = checkpoints.map((checkpoint) => {
+    if (checkpoint.observedHandoffId !== undefined) return checkpoint;
+    const [nearest] = open
+      .filter((handoff) => sameThreads(handoff, checkpoint) && !knownKeys.has(handoffKey(handoff)))
+      .sort((a, b) => distance(a.at, checkpoint.at) - distance(b.at, checkpoint.at));
+    if (nearest === undefined) return checkpoint;
+    open.splice(open.indexOf(nearest), 1);
+    const bound = { ...checkpoint, observedHandoffId: redact(nearest.handoffId) };
+    boundCheckpoints.push(bound);
+    return bound;
+  });
+  return { ungoverned: open, checkpoints: matched, boundCheckpoints };
 }
 
 function uniqueByKey<T extends { readonly key: string }>(items: ReadonlyArray<T>): Array<T> {
@@ -133,7 +177,7 @@ function uniqueByKey<T extends { readonly key: string }>(items: ReadonlyArray<T>
  * no session that ends, disappears, or hands over ever moves the work or the acceptance of a node.
  */
 export function reconcileObservations(input: ReconciliationInput): Reconciliation {
-  const { observations, checkpoints, knownKeys, now } = input;
+  const { observations, knownKeys, now } = input;
   const byLink = new Map(observations.links.map((item) => [item.linkId, item]));
   const links = input.links.map((link) => observeLink(link, byLink.get(link.id), now));
   const changedLinks = links.flatMap((link, index) => {
@@ -148,13 +192,16 @@ export function reconcileObservations(input: ReconciliationInput): Reconciliatio
         key: keyOf("t3-child-run", run.environment, run.threadId, run.runId),
       })),
   );
-  const ungovernedHandoffs = uniqueByKey(
-    ungoverned(observations.handoffs, checkpoints).map((handoff) => ({
-      ...handoff,
-      key: keyOf("t3-handoff", handoff.environment, handoff.fromThreadId, handoff.handoffId),
-      governance: "ungoverned" as const,
-    })),
+  const { ungoverned, checkpoints, boundCheckpoints } = matchHandoffs(
+    uniqueHandoffs(observations.handoffs),
+    input.checkpoints,
+    knownKeys,
   );
+  const ungovernedHandoffs = ungoverned.map((handoff) => ({
+    ...handoff,
+    key: handoffKey(handoff),
+    governance: "ungoverned" as const,
+  }));
   const newExternalChildRuns = externalChildRuns.filter(({ key }) => !knownKeys.has(key));
   const newUngovernedHandoffs = ungovernedHandoffs.filter(({ key }) => !knownKeys.has(key));
   return {
@@ -164,8 +211,11 @@ export function reconcileObservations(input: ReconciliationInput): Reconciliatio
     newExternalChildRuns,
     ungovernedHandoffs,
     newUngovernedHandoffs,
-    hasChanges:
-      changedLinks.length + newExternalChildRuns.length + newUngovernedHandoffs.length > 0,
+    checkpoints,
+    boundCheckpoints,
+    hasChanges: [changedLinks, newExternalChildRuns, newUngovernedHandoffs, boundCheckpoints].some(
+      (found) => found.length > 0,
+    ),
   };
 }
 
@@ -217,10 +267,11 @@ export function handoffEvidence(
   checkpoint: HandoffCheckpoint,
   digest: DigestPort,
 ): Omit<EvidenceInput, "p" | "node"> {
-  const { id, fromThreadId, toThreadId, at, governance } = checkpoint;
+  const { observedHandoffId: _observed, ...immutable } = checkpoint;
+  const { id, fromThreadId, toThreadId, at, governance } = immutable;
   return {
     ...candidate(
-      checkpoint,
+      immutable,
       {
         title: `Handoff governado · ${fromThreadId} → ${toThreadId}`,
         target: `handoff/${id}`,
@@ -251,7 +302,10 @@ function causeOf(reason: string): InvalidationCause {
   // A group repeats the reason of its child after this prefix, so the prefix decides.
   if (reason.startsWith("Escopo alterado em ")) return "group_scope_change";
   if (SYNC_REASONS.includes(reason)) return "sync_change";
-  if (reason === "Conteúdo alterado: critérios") return "criterion_regression";
+  // A criterion that is no longer met tells more than an edit of the same moment.
+  if (reason === "Critério regredido" || reason.includes("regressão de critério")) {
+    return "criterion_regression";
+  }
   // Submitted evidence is part of what was accepted, as the title and the description are.
   if (reason.startsWith("Conteúdo alterado: ") || EVIDENCE_REASONS.includes(reason)) {
     return "material_edit";

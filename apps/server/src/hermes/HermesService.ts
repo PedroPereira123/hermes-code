@@ -1327,6 +1327,12 @@ const keyOf = (call: Call): IdempotencyKey => ({
 const keyTaken = (tx: HermesStoreTransaction, { idempotencyKey }: Call) =>
   conflicted("idempotency", idempotencyKey, null, tx.project()?.revision ?? null);
 
+/**
+ * Marks the retry record of a message that T3 accepted and that Hermes could not record in time.
+ * There is no answer to repeat, and sending again would put a second message in the thread.
+ */
+const RECONCILED_ACCEPTED = "__hermesReconciledAccepted";
+
 function replayOf(
   tx: HermesStoreTransaction,
   call: Call,
@@ -1334,7 +1340,9 @@ function replayOf(
   const known = tx.idempotency.find(keyOf(call));
   if (known === null) return undefined;
   if (known.requestHash !== call.requestHash) throw keyTaken(tx, call);
-  return { response: JSON.parse(known.result), lineageId: known.lineageId };
+  const response: unknown = JSON.parse(known.result);
+  if (field(response, RECONCILED_ACCEPTED) === true) throw keyTaken(tx, call);
+  return { response, lineageId: known.lineageId };
 }
 
 interface ExistingInput {
@@ -1460,6 +1468,12 @@ export function makeLiveHermesService(
   const flightKey = ({ projectId, subject, operation, key }: IdempotencyKey) =>
     canonicalizeJson({ projectId, subject, operation, key });
   const flightOf = (call: Call) => flightKey(keyOf(call));
+  /** Grows whenever a send starts or ends, so an answer about an earlier moment is recognized. */
+  const dispatchGeneration = new Map<string, number>();
+  const generationOf = (fKey: string) => dispatchGeneration.get(fKey) ?? 0;
+  const bumpDispatchGeneration = (fKey: string): void => {
+    dispatchGeneration.set(fKey, generationOf(fKey) + 1);
+  };
 
   /** Without its project, a message that was sent could no longer be recorded. */
   const refuseWhileDispatching = (
@@ -1814,7 +1828,10 @@ export function makeLiveHermesService(
     });
     // Thrown out here, so that what the refusal recorded is not rolled back.
     if (reserved.refusal !== undefined) throw reserved.refusal;
-    if (reserved.draft !== undefined) inFlightDispatches.set(flightOf(call), projectId);
+    if (reserved.draft !== undefined) {
+      bumpDispatchGeneration(flightOf(call));
+      inFlightDispatches.set(flightOf(call), projectId);
+    }
     return reserved;
   };
 
@@ -1924,7 +1941,13 @@ export function makeLiveHermesService(
         ),
       ),
       Effect.andThen(record),
-      Effect.ensuring(Effect.sync(() => void inFlightDispatches.delete(flightOf(draft.context)))),
+      Effect.ensuring(
+        Effect.sync(() => {
+          const fKey = flightOf(draft.context);
+          bumpDispatchGeneration(fKey);
+          inFlightDispatches.delete(fKey);
+        }),
+      ),
     );
   });
 
@@ -1949,8 +1972,12 @@ export function makeLiveHermesService(
   });
 
   type ReconcileInput = Input<"linksReconcile">;
-  interface AskedDispatch {
+  interface OpenDispatch {
     readonly pending: PendingDispatch;
+    /** The generation of its send when it was read, before T3 was asked. */
+    readonly generation: number;
+  }
+  interface AskedDispatch extends OpenDispatch {
     readonly outcome: BriefingReceipt;
   }
 
@@ -1966,7 +1993,11 @@ export function makeLiveHermesService(
         links: tx.t3Links.list({ projectId }).map(({ record: stored }) => stored),
         dispatches: tx.briefingDispatches
           .list()
-          .filter((pending) => !inFlightDispatches.has(flightKey(pending))),
+          .filter((pending) => !inFlightDispatches.has(flightKey(pending)))
+          .map((pending): OpenDispatch => ({
+            pending,
+            generation: generationOf(flightKey(pending)),
+          })),
       };
     });
   };
@@ -1976,19 +2007,40 @@ export function makeLiveHermesService(
     context: WriteContext,
     asked: ReadonlyArray<AskedDispatch>,
   ): ReadonlyArray<AskedDispatch> => {
-    const { briefingDispatches } = context.tx;
-    // It may have been resumed, or finished, while T3 was asked.
-    const open = asked.filter(
-      ({ pending }) =>
-        !inFlightDispatches.has(flightKey(pending)) &&
-        briefingDispatches.find(pending)?.dispatchKey === pending.dispatchKey,
+    const { briefingDispatches, idempotency } = context.tx;
+    // It may have been resumed, or even finished, while T3 was asked. The answer is stale then.
+    const stillPending = asked.filter(
+      ({ pending }) => briefingDispatches.find(pending)?.dispatchKey === pending.dispatchKey,
     );
-    for (const { pending, outcome } of open) {
+    const isCurrent = ({ pending, generation }: OpenDispatch): boolean => {
+      const fKey = flightKey(pending);
+      return !inFlightDispatches.has(fKey) && generationOf(fKey) === generation;
+    };
+    const settled = stillPending.map((item): AskedDispatch =>
+      isCurrent(item) ? item : { ...item, outcome: "unavailable" },
+    );
+    for (const { pending, outcome } of settled) {
       if (outcome === "unavailable") continue;
       const shown = pending.dispatchKey.slice(0, 12);
       if (outcome === "accepted") {
         log(context, `Briefing reconciliado com recibo do orquestrador · ${shown}`, {
           reason: "O T3 aceitou a mensagem, e o recebimento não foi verificado",
+        });
+        // The message is in the thread, so its key must never send another one.
+        const { projectId, subject, operation, key, requestHash, dispatchKey } = pending;
+        idempotency.record({
+          projectId,
+          subject,
+          operation,
+          key,
+          requestHash,
+          recordedAt: context.now,
+          result: canonicalizeJson({
+            [RECONCILED_ACCEPTED]: true,
+            dispatchKey,
+            reconciledAt: context.now,
+            receivedStatus: "unverified",
+          }),
         });
       } else {
         log(context, `Reserva de briefing interrompido liberada · ${shown}`, {
@@ -1997,7 +2049,7 @@ export function makeLiveHermesService(
       }
       briefingDispatches.release(pending);
     }
-    return open;
+    return settled;
   };
 
   const recordFindings = (
@@ -2033,7 +2085,10 @@ export function makeLiveHermesService(
     }
   };
 
-  /** Writes only links, events, and settled reservations. Nothing moves when nothing changed. */
+  /**
+   * Writes only links, events, settled reservations, and which handoff each checkpoint governs.
+   * Nothing moves when nothing changed.
+   */
   const finishReconciliation = (
     call: Call,
     input: ReconcileInput,
@@ -2058,6 +2113,7 @@ export function makeLiveHermesService(
         now,
       });
       context.state.t3Links = [...found.links];
+      context.state.handoffCheckpoints = [...found.checkpoints];
       recordFindings(context, found);
       const dispatches = settleDispatches(context, asked);
       const settled = dispatches.some(({ outcome }) => outcome !== "unavailable");
@@ -2103,11 +2159,11 @@ export function makeLiveHermesService(
     if (begun.call === undefined) return output("linksReconcile", begun.replay);
     const { call, links, dispatches } = begun;
     const observations = observeT3 === undefined ? NOTHING_SEEN : yield* observeT3.observe(links);
-    const asked = yield* Effect.forEach(dispatches, (pending) =>
+    const asked = yield* Effect.forEach(dispatches, ({ pending, generation }) =>
       (
         observeT3?.briefingReceipt(pending.dispatchKey) ??
         Effect.succeed<BriefingReceipt>("unavailable")
-      ).pipe(Effect.map((outcome): AskedDispatch => ({ pending, outcome }))),
+      ).pipe(Effect.map((outcome): AskedDispatch => ({ pending, generation, outcome }))),
     );
     return yield* attempt("linksReconcile", isWriteFailure, () =>
       output("linksReconcile", finishReconciliation(call, input, observations, asked)),

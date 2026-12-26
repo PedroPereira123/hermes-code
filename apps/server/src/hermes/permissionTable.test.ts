@@ -318,6 +318,9 @@ describe("authorizeHermesOperation", () => {
     expect(create("handoffCheckpoints", { ...handoffFields, deliveryRevision: 9 })).toEqual(
       refused("server_field", "deliveryRevision"),
     );
+    expect(create("handoffCheckpoints", { ...handoffFields, observedHandoffId: "h-1" })).toEqual(
+      refused("server_field", "observedHandoffId"),
+    );
   });
 
   it("refuses a server value nested in a field that the client may write", () => {

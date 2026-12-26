@@ -502,6 +502,8 @@ export const HermesHandoffCheckpoint = Schema.Struct({
   summary: Schema.String,
   governance: Schema.Literal("governed"),
   provenance: Schema.String,
+  /** The handoff of T3 that it governs, which only a reconciliation of the server writes. */
+  observedHandoffId: Text,
   at: IsoDateTime,
   by: Schema.String,
   account: Schema.String,

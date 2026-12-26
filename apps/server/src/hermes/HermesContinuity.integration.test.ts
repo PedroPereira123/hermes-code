@@ -1,6 +1,9 @@
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { describe, expect, it } from "@effect/vitest";
+import { reconcileObservations } from "@t3tools/hermes-core/reconciliation";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 
 import type { HermesSession } from "./authorize.ts";
 import type { HermesService } from "./HermesService.ts";
@@ -17,6 +20,11 @@ import {
   temporaryDirectory,
 } from "./HermesTestSupport.ts";
 import { HermesT3ReadError, makeObserveT3, type ObserveT3 } from "./hermesT3Observer.ts";
+import {
+  BRIEFING_MAX_DISPATCH_ATTEMPTS,
+  makeThreadDispatch,
+  type DispatchToThread,
+} from "./hermesThreadDispatch.ts";
 
 type Json = Record<string, any>;
 type Client = ReturnType<typeof makeClient>;
@@ -34,22 +42,25 @@ interface FakeThread {
 }
 
 /** T3 as its own records would show it, with the messages that Hermes must never take over. */
-function fakeT3(threads: Record<string, FakeThread> = {}) {
+function fakeT3(threads: Record<string, FakeThread> = {}, platform: "win32" | "posix" = "win32") {
   const state = {
     threads,
     paths: new Set(["C:/", "C:/obra/etapa"]),
     receipts: {} as Record<string, "accepted" | "rejected">,
     down: false,
+    /** The questions that fail while every other one gets its answer. */
+    unreadable: new Set<string>(),
   };
   const asked: Array<string> = [];
   const answer = <T>(question: string, work: () => T) =>
     Effect.suspend(() => {
       asked.push(question);
-      return state.down
+      return state.down || state.unreadable.has(question)
         ? Effect.fail(new HermesT3ReadError({ tag: "OrchestratorProjectionError" }))
         : Effect.succeed(work());
     });
   const observer = makeObserveT3({
+    platform,
     environmentId: answer("environment", () => HERE),
     thread: (id) =>
       answer(`thread ${id}`, () => {
@@ -71,7 +82,16 @@ function fakeT3(threads: Record<string, FakeThread> = {}) {
     pathExists: (path) => answer(`path ${path}`, () => state.paths.has(path)),
     receipt: (id) => answer(`receipt ${id}`, () => state.receipts[id] ?? null),
   });
-  return { state, asked, observer };
+  /** The texts that reached a thread. T3 answers a repeated command from its receipt. */
+  const messages: Array<string> = [];
+  const dispatch = makeThreadDispatch((command) =>
+    Effect.sync(() => {
+      if (state.receipts[command.commandId] === "accepted") return;
+      state.receipts[command.commandId] = "accepted";
+      messages.push(command.text);
+    }),
+  );
+  return { state, asked, observer, messages, dispatch };
 }
 
 const reconcileWith = (
@@ -86,6 +106,14 @@ const reconcileWith = (
       service.linksReconcile(from, sent, observer),
   } as HermesService["Service"];
   return call(bound, "linksReconcile", input, session);
+};
+
+const sendWith = (service: HermesService["Service"], input: Json, dispatch: DispatchToThread) => {
+  const bound = {
+    ...service,
+    contextSend: (from: HermesSession, sent: never) => service.contextSend(from, sent, dispatch),
+  } as HermesService["Service"];
+  return call(bound, "contextSend", input);
 };
 
 /** One accepted step and one open step, so any move of either one would show. */
@@ -371,6 +399,52 @@ describe("reconciliation", () => {
     }),
   );
 
+  it.effect("B-05 shows a child run although an orphan link names it under another thread", () =>
+    Effect.gen(function* () {
+      const { link, links, reconcile } = yield* seeded();
+      const t3 = fakeT3({
+        t: { status: "idle", children: ["c"] },
+        c: { status: "running", runs: [{ id: "r", status: "running" }] },
+      });
+      yield* link({ externalId: "t" });
+      yield* link({ targetKind: "child_run", externalId: "r", parentThreadId: "another" });
+      const child = { environment: HERE, threadId: "c", runId: "r", parentThreadId: "t" };
+      for (let round = 0; round < 2; round += 1) {
+        expect(yield* reconcile(t3.observer)).toMatchObject({ externalChildRuns: [child] });
+        expect((yield* links()).map(({ state }: Json) => state)).toEqual(["active", "orphan"]);
+      }
+    }),
+  );
+
+  it.effect("NB-09 keeps the child runs it found when another child cannot be read", () =>
+    Effect.gen(function* () {
+      const { link, reconcile } = yield* seeded();
+      const running = (id: string): FakeThread => ({
+        status: "running",
+        runs: [{ id, status: "running" }],
+      });
+      const t3 = fakeT3({
+        "thread-1": { status: "idle", children: ["c1", "c2", "c3", "c4"] },
+        c1: running("r1"),
+        c2: running("r2"),
+        c3: running("r3"),
+        c4: running("r4"),
+      });
+      t3.state.unreadable = new Set(["thread c2", "runs c3"]);
+      yield* link({});
+      const found = yield* reconcile(t3.observer);
+      expect(found.externalChildRuns.map(({ runId }: Json) => runId)).toEqual(["r1", "r4"]);
+      t3.state.unreadable.clear();
+      const later = yield* reconcile(t3.observer);
+      expect(later.externalChildRuns.map(({ runId }: Json) => runId)).toEqual([
+        "r1",
+        "r2",
+        "r3",
+        "r4",
+      ]);
+    }),
+  );
+
   it.effect("BY-04 tells a missing worktree from one that nobody could look at", () =>
     Effect.gen(function* () {
       const { link, reconcile, links, work, client } = yield* seeded();
@@ -528,6 +602,75 @@ describe("governed handoff", () => {
       const { ungovernedHandoffs } = yield* reconcile(t3.observer);
       expect(ungovernedHandoffs).toMatchObject([{ handoffId: "h-2" }]);
       expect(yield* work()).toEqual(before);
+    }),
+  );
+
+  it.effect("B-04 keeps a checkpoint with its handoff after T3 forgets that one", () =>
+    Effect.gen(function* () {
+      const seed = yield* seeded();
+      const { client, database, link, reconcile, titles, work, manifest, write, handoff } = seed;
+      const moved = (handoffId: string) => ({ id: `run-${handoffId}`, status: "ok", handoffId });
+      const thread: FakeThread = { status: "idle", runs: [moved("H1")] };
+      const t3 = fakeT3({ "thread-1": thread });
+      yield* link({});
+      yield* reconcile(fakeT3({ "thread-1": { status: "idle" } }).observer);
+      const sent = yield* manifest();
+      yield* write(
+        "handoffsCreate",
+        handoff(sent.id, { node: seed.accepted, toThreadId: "thread-1" }),
+      );
+      const before = yield* work();
+      const lineage = dumpRows(database.db).hermes_delivery_lineage;
+      const observed = () =>
+        client
+          .read("handoffsList")
+          .pipe(
+            Effect.map(({ value }) =>
+              value.handoffs.map(({ record }: Json) => record.observedHandoffId),
+            ),
+          );
+
+      expect(yield* reconcile(t3.observer)).toMatchObject({
+        hasChanges: true,
+        ungovernedHandoffs: [],
+      });
+      expect(yield* observed()).toEqual(["H1"]);
+
+      thread.runs = [moved("H1"), moved("H2")];
+      expect((yield* reconcile(t3.observer)).ungovernedHandoffs).toMatchObject([
+        { handoffId: "H2" },
+      ]);
+
+      thread.runs = [moved("H2")];
+      for (let round = 0; round < 2; round += 1) {
+        const later = yield* reconcile(t3.observer);
+        expect(later).toMatchObject({
+          hasChanges: false,
+          ungovernedHandoffs: [{ handoffId: "H2", governance: "ungoverned" }],
+        });
+        expect(yield* observed()).toEqual(["H1"]);
+      }
+      const warning = "Handoff não governado detectado · thread-1";
+      expect((yield* titles()).filter((title: string) => title === warning)).toHaveLength(1);
+      // What T3 shows about a handoff is not part of what a step delivers.
+      expect(yield* work()).toEqual(before);
+      expect(dumpRows(database.db).hermes_delivery_lineage).toEqual(lineage);
+    }),
+  );
+
+  it.effect("NB-10 lets one checkpoint govern a handoff that two runs share", () =>
+    Effect.gen(function* () {
+      const { link, reconcile, manifest, write, handoff } = yield* seeded();
+      const runs = ["run-1", "run-2"].map((id) => ({ id, status: "ok", handoffId: "H1" }));
+      const t3 = fakeT3({ "thread-1": { status: "idle", runs } });
+      yield* link({});
+      const sent = yield* manifest();
+      yield* write("handoffsCreate", handoff(sent.id, { toThreadId: "thread-1" }));
+      expect((yield* reconcile(t3.observer)).ungovernedHandoffs).toEqual([]);
+      expect(yield* reconcile(t3.observer)).toMatchObject({
+        hasChanges: false,
+        ungovernedHandoffs: [],
+      });
     }),
   );
 
@@ -732,6 +875,209 @@ describe("R-01 briefing that a crash left unfinished", () => {
   );
 });
 
+describe("R-01 briefing that T3 may have accepted", () => {
+  const settledTitle = "Briefing reconciliado com recibo do orquestrador";
+  const releasedTitle = "Reserva de briefing interrompido liberada";
+  /** T3 loses the message, which leaves the reservation without a receipt. */
+  const lost: DispatchToThread = () => Effect.void;
+
+  /** A send whose record fails until `heal`, as when the server stops right after the dispatch. */
+  const interrupted = Effect.fn("interrupted")(function* () {
+    const seed = yield* seeded();
+    const { client, database, service, titles } = seed;
+    const selection = {
+      profile: "briefing",
+      scope: { type: "project" },
+      allowedCategories: ["overview"],
+      maxChars: 5000,
+    };
+    const preview = yield* client.read("contextPreview", selection);
+    yield* client.refresh();
+    const input = client.input({
+      ...selection,
+      target: { kind: "t3_thread", threadId: "thread-1" },
+      consent: true,
+      consentSha256: preview.value.presentedSha256,
+    });
+    database.db.exec(
+      "CREATE TEMP TRIGGER falha BEFORE INSERT ON hermes_briefing_manifests BEGIN SELECT RAISE(ABORT, 'falha'); END",
+    );
+    const crash = Effect.fn("crash")(function* (dispatch: DispatchToThread) {
+      expect(yield* sendWith(service, input, dispatch)).toMatchObject({
+        tag: "HermesUnavailableError",
+        error: { reason: "storage_failed" },
+      });
+    });
+    const manifests = () =>
+      client.read("contextManifests").pipe(Effect.map(({ value }) => value.manifests));
+    const count = (title: string) =>
+      titles().pipe(
+        Effect.map((all) => all.filter((item: string) => item.startsWith(title)).length),
+      );
+    /** The first request again, and the same one for the revision that the project has now. */
+    const retries = () => [input, { ...input, expectedRevision: client.position.expectedRevision }];
+    const heal = () => database.db.exec("DROP TRIGGER falha");
+    return { ...seed, input, crash, manifests, count, retries, heal };
+  });
+
+  it.effect("B-02 never sends a second message for a key that T3 already accepted", () =>
+    Effect.gen(function* () {
+      const { service, database, reconcile, crash, manifests, count, retries, heal } =
+        yield* interrupted();
+      const t3 = fakeT3();
+      yield* crash(t3.dispatch);
+      heal();
+      expect(t3.messages).toHaveLength(1);
+      expect(yield* reconcile(t3.observer)).toMatchObject({
+        dispatches: [{ outcome: "accepted" }],
+      });
+      expect(reserved(database)).toEqual([]);
+
+      const rows = dumpRows(database.db);
+      for (const input of retries()) {
+        const refused = yield* sendWith(service, input, t3.dispatch);
+        expect(refused).toMatchObject({
+          tag: "HermesConflictError",
+          error: { collection: "idempotency" },
+        });
+      }
+      expect(t3.messages).toHaveLength(1);
+      expect(yield* manifests()).toEqual([]);
+      expect(dumpRows(database.db)).toEqual(rows);
+      expect(yield* count(settledTitle)).toBe(1);
+    }),
+  );
+
+  it.effect("sends again what T3 never accepted, under the same key", () =>
+    Effect.gen(function* () {
+      const { service, client, reconcile, crash, manifests, retries, heal } = yield* interrupted();
+      const t3 = fakeT3();
+      yield* crash(lost);
+      heal();
+      expect(yield* reconcile(t3.observer)).toMatchObject({
+        dispatches: [{ outcome: "not_found" }],
+      });
+      yield* client.refresh();
+      const again = retries()[1] ?? {};
+      expect((yield* sendWith(service, again, t3.dispatch)).tag).toBe("ok");
+      expect(t3.messages).toHaveLength(1);
+      expect(yield* manifests()).toHaveLength(1);
+    }),
+  );
+
+  it.effect("B-03 keeps the reservation when a resumed send overtook the answer of T3", () =>
+    Effect.gen(function* () {
+      const seed = yield* interrupted();
+      const { service, database, reconcile, crash, manifests, count, retries, heal } = seed;
+      const t3 = fakeT3();
+      yield* crash(lost);
+      const [pending] = reserved(database);
+      const answers: Array<string> = [];
+      const overtaken: ObserveT3 = {
+        ...t3.observer,
+        briefingReceipt: (key) =>
+          Effect.gen(function* () {
+            const answer = yield* t3.observer.briefingReceipt(key);
+            answers.push(answer);
+            // T3 accepts the resumed send now, and its record fails too.
+            yield* crash(t3.dispatch);
+            return answer;
+          }),
+      };
+      expect(yield* reconcile(overtaken)).toMatchObject({
+        hasChanges: false,
+        dispatches: [{ outcome: "unavailable" }],
+      });
+      expect(answers).toEqual(["not_found"]);
+      expect(t3.messages).toHaveLength(1);
+      expect(reserved(database)).toEqual([pending]);
+      expect(yield* count(releasedTitle)).toBe(0);
+
+      heal();
+      expect(yield* reconcile(t3.observer)).toMatchObject({
+        dispatches: [{ outcome: "accepted" }],
+      });
+      expect(reserved(database)).toEqual([]);
+      for (const input of retries()) {
+        expect((yield* sendWith(service, input, t3.dispatch)).tag).toBe("HermesConflictError");
+      }
+      expect(t3.messages).toHaveLength(1);
+      expect(yield* manifests()).toEqual([]);
+      expect(yield* count(releasedTitle)).toBe(0);
+      expect(yield* count(settledTitle)).toBe(1);
+    }),
+  );
+
+  it.effect("B-03 keeps the reservation while a resumed send is still on its way", () =>
+    Effect.gen(function* () {
+      const { service, input, database, reconcile, crash, count, heal } = yield* interrupted();
+      const t3 = fakeT3();
+      yield* crash(lost);
+      heal();
+      const during: Array<unknown> = [];
+      const sending: ObserveT3 = {
+        ...t3.observer,
+        briefingReceipt: (key) =>
+          Effect.gen(function* () {
+            const answer = yield* t3.observer.briefingReceipt(key);
+            const arrived = yield* Deferred.make<void>();
+            const finish = yield* Deferred.make<void>();
+            const slow: DispatchToThread = (briefing) =>
+              Deferred.succeed(arrived, undefined).pipe(
+                Effect.andThen(Deferred.await(finish)),
+                Effect.andThen(t3.dispatch(briefing)),
+              );
+            const sent = yield* Effect.forkDetach(sendWith(service, input, slow));
+            yield* Deferred.await(arrived);
+            during.push({ sent, finish });
+            return answer;
+          }),
+      };
+      expect(yield* reconcile(sending)).toMatchObject({
+        hasChanges: false,
+        dispatches: [{ outcome: "unavailable" }],
+      });
+      expect(reserved(database)).toHaveLength(1);
+      const [{ sent, finish }] = during as [
+        { sent: Fiber.Fiber<{ tag: string }>; finish: Deferred.Deferred<void> },
+      ];
+      yield* Deferred.succeed(finish, undefined);
+      expect((yield* Fiber.join(sent)).tag).toBe("ok");
+      expect(t3.messages).toHaveLength(1);
+      expect(reserved(database)).toEqual([]);
+      expect(yield* count(releasedTitle)).toBe(0);
+    }),
+  );
+
+  it.effect("NB-12 stops after as many rejected commands as the observer reads", () =>
+    Effect.gen(function* () {
+      const commands: Array<string> = [];
+      const dispatch = makeThreadDispatch(({ commandId }) =>
+        Effect.suspend(() => {
+          commands.push(commandId);
+          return commands.length > BRIEFING_MAX_DISPATCH_ATTEMPTS
+            ? Effect.void
+            : Effect.fail({ _tag: "OrchestratorCommandPreviouslyRejectedError" });
+        }),
+      );
+      const briefing = { threadId: "thread-1", dispatchKey: "k", text: "Texto" };
+      expect(yield* Effect.flip(dispatch(briefing))).toMatchObject({
+        _tag: "HermesThreadDispatchError",
+        tag: "MaxDispatchAttemptsExceeded",
+      });
+      expect(commands).toHaveLength(BRIEFING_MAX_DISPATCH_ATTEMPTS);
+
+      const t3 = fakeT3();
+      t3.state.receipts = Object.fromEntries(
+        commands.map((commandId) => [commandId, "rejected"] as const),
+      );
+      t3.state.receipts[`hermes-briefing:k:${BRIEFING_MAX_DISPATCH_ATTEMPTS + 1}`] = "accepted";
+      expect(yield* t3.observer.briefingReceipt("k")).toBe("unavailable");
+      expect(t3.asked).toHaveLength(BRIEFING_MAX_DISPATCH_ATTEMPTS);
+    }),
+  );
+});
+
 describe("backup and restore", () => {
   it.effect("brings the links and checkpoints of one project back, and leaves another alone", () =>
     Effect.gen(function* () {
@@ -790,6 +1136,22 @@ describe("re-approval fatigue", () => {
       });
     }),
   );
+
+  it.effect.each([
+    [{ text: "Conferido por escrito" }, { material_edit: 1, criterion_regression: 0 }],
+    [{ met: false }, { material_edit: 0, criterion_regression: 1 }],
+  ])("NB-11 tells a criterion that was edited from one that was lost: %j", ([change, causes]) =>
+    Effect.gen(function* () {
+      const { client, write, accepted } = yield* seeded();
+      const criterion = { id: "c1", text: "Conferido", met: true, required: true };
+      yield* write("nodesUpdate", {
+        id: accepted,
+        patch: { criteria: [{ ...criterion, ...change }] },
+      });
+      const { value } = yield* client.read("fatigueGet");
+      expect(value).toMatchObject({ invalidationsTotal: 1, invalidationsByCause: causes });
+    }),
+  );
 });
 
 describe("observer of T3", () => {
@@ -833,6 +1195,63 @@ describe("observer of T3", () => {
       const { links } = yield* observer.observe([link(change)]);
       expect(links).toMatchObject([{ linkId: "l1", ...answer }]);
     }),
+  );
+
+  /** Windows takes any two leading separators for another machine, or for a device. */
+  const REMOTE = [
+    "\\\\server.invalid\\share\\work",
+    "//server.invalid/share/work",
+    "/\\server.invalid\\share\\work",
+    "\\/server.invalid\\share\\work",
+    "\\\\?\\UNC\\server.invalid\\share\\work",
+    "//?/UNC/server.invalid/share/work",
+    "\\\\.\\pipe\\work",
+    "//./pipe/work",
+    "C:relative",
+    "relative/work",
+    "",
+  ];
+  const refusedPaths = [
+    ...[...REMOTE, "/etc/work", "\\etc\\work", "C:/wo\0rk"].map((path) => ["win32", path] as const),
+    ...[...REMOTE, "C:\\work", "C:/work", "\\work", "/wo\0rk"].map(
+      (path) => ["posix", path] as const,
+    ),
+  ];
+
+  it.effect.each(refusedPaths)("B-01 on %s, never looks at the path %j", ([platform, path]) =>
+    Effect.gen(function* () {
+      const { observer, asked } = fakeT3({}, platform);
+      const worktree = link({ targetKind: "worktree", externalId: path });
+      const { links } = yield* observer.observe([worktree]);
+      expect(asked.filter((question) => question.startsWith("path"))).toEqual([]);
+      expect(links).toEqual([{ linkId: "l1", presence: "unreachable" }]);
+      const { links: seen } = reconcileObservations({
+        links: [worktree],
+        checkpoints: [],
+        observations: { links, childRuns: [], handoffs: [] },
+        knownKeys: new Set(),
+        now: NOW,
+      });
+      expect(seen).toMatchObject([{ state: "unavailable" }]);
+    }),
+  );
+
+  const localPaths: ReadonlyArray<readonly ["win32" | "posix", string, string]> = [
+    ["win32", "C:\\obra", "present"],
+    ["win32", "C:/apagada", "absent"],
+    ["win32", "Z:\\obra", "unreachable"],
+    ["posix", "/obra", "present"],
+    ["posix", "/apagada", "absent"],
+  ];
+  it.effect.each(localPaths)(
+    "B-01 on %s, finds the local path %j %s",
+    ([platform, path, presence]) =>
+      Effect.gen(function* () {
+        const { observer, state } = fakeT3({}, platform);
+        state.paths = new Set(["C:/", "C:\\obra", "/obra"]);
+        const worktree = link({ targetKind: "worktree", externalId: path });
+        expect((yield* observer.observe([worktree])).links).toMatchObject([{ presence }]);
+      }),
   );
 
   it.effect("never asks about another environment, and says nothing about it", () =>

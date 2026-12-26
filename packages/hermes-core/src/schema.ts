@@ -240,7 +240,7 @@ export const SCHEMA: Readonly<Record<Collection, Fields>> = {
   },
   handoffCheckpoints: {
     ...values("id", "p", "node", "environment", "fromThreadId", "toThreadId", "manifestId"),
-    ...values("manifestSha256", "deliveryRevision", "summary", "provenance"),
+    ...values("manifestSha256", "deliveryRevision", "summary", "provenance", "observedHandoffId"),
     ...values("at", "by", "account"),
     governance: en(STATE_VALUES.governance),
   },

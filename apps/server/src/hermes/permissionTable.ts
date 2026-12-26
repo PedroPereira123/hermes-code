@@ -442,6 +442,8 @@ export const HERMES_PERMISSIONS: Readonly<Record<HermesCollection, CollectionPol
       ...all("fixed", "summary"),
       // Copied from the stored manifest and the stored delivery, never from the client.
       ...all("server", "manifestSha256", "deliveryRevision", "provenance"),
+      // Only a reconciliation writes it, from what T3 answered to the server.
+      ...all("server", "observedHandoffId"),
       governance: transitions(["governed"], never),
       ...all("stamp", "at", "by", "account"),
     },

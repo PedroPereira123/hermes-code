@@ -838,7 +838,7 @@ const stateSummary = (node: HermesNode): string =>
 const canonicalText = (value: string | null | undefined): string | null | undefined =>
   typeof value === "string" ? normalizeText(value) : value;
 
-const criteriaChanged = (
+const criteriaContentChanged = (
   before: ReadonlyArray<Criterion>,
   after: ReadonlyArray<Criterion>,
 ): boolean =>
@@ -848,10 +848,21 @@ const criteriaChanged = (
     return (
       old.id !== now?.id ||
       normalizeText(old.text) !== normalizeText(now.text) ||
-      old.required !== now.required ||
-      (old.met && !now.met)
+      old.required !== now.required
     );
   });
+
+/** Whether a criterion that was met no longer is. One that was removed is a change of content. */
+function criteriaRegressed(
+  before: ReadonlyArray<Criterion>,
+  after: ReadonlyArray<Criterion>,
+): boolean {
+  const afterById = new Map(after.map((criterion) => [criterion.id, criterion]));
+  return before.some((old) => {
+    const now = afterById.get(old.id);
+    return old.met && now !== undefined && !now.met;
+  });
+}
 
 /**
  * Names what changed in the content that an acceptance covers; planning fields do not count. Texts
@@ -863,7 +874,10 @@ function materialChange(before: HermesNode, after: HermesNode): string | null {
   if (canonicalText(before.description) !== canonicalText(after.description)) {
     changed.push("descrição");
   }
-  if (criteriaChanged(before.criteria ?? [], after.criteria ?? [])) changed.push("critérios");
+  const oldCriteria = before.criteria ?? [];
+  const newCriteria = after.criteria ?? [];
+  if (criteriaContentChanged(oldCriteria, newCriteria)) changed.push("critérios");
+  if (criteriaRegressed(oldCriteria, newCriteria)) changed.push("regressão de critério");
   return changed.length > 0 ? `Conteúdo alterado: ${changed.join(", ")}` : null;
 }
 

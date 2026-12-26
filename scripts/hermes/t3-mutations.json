@@ -298,8 +298,8 @@
       "id": "t3-by07-hide-ungoverned-handoffs",
       "target": "packages/hermes-core/src/reconciliation.ts",
       "suite": "hermes-reconciliation",
-      "find": "ungoverned(observations.handoffs, checkpoints).map(",
-      "replace": "ungoverned([], checkpoints).map("
+      "find": "    uniqueHandoffs(observations.handoffs),\n",
+      "replace": "    uniqueHandoffs([]),\n"
     },
     {
       "id": "t3-by07-allow-missing-manifest",
@@ -335,6 +335,41 @@
       "suite": "hermes-web",
       "find": "  allowHundred && value",
       "replace": "  value"
+    },
+    {
+      "id": "t3-b01-allow-mixed-unc-path",
+      "target": "apps/server/src/hermes/hermesT3Observer.ts",
+      "suite": "hermes-continuity",
+      "find": "  if (path.length === 0 || path.includes(\"\\0\") || REMOTE_PATH.test(path)) return false;\n  return (platform === \"win32\" ? WINDOWS_PATH : POSIX_PATH).test(path);",
+      "replace": "  return /^(?:[A-Za-z]:[\\\\/]|\\/(?!\\/))/.test(path);"
+    },
+    {
+      "id": "t3-b02-skip-reconciled-idempotency",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "hermes-continuity",
+      "find": "        idempotency.record({\n",
+      "replace": "        void ({\n"
+    },
+    {
+      "id": "t3-b03-ignore-dispatch-generation",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "hermes-continuity",
+      "find": "      return !inFlightDispatches.has(fKey) && generationOf(fKey) === generation;\n",
+      "replace": "      return !inFlightDispatches.has(fKey);\n"
+    },
+    {
+      "id": "t3-b04-unbind-checkpoint-handoff",
+      "target": "packages/hermes-core/src/reconciliation.ts",
+      "suite": "hermes-reconciliation",
+      "find": "const bound = { ...checkpoint, observedHandoffId: redact(nearest.handoffId) };",
+      "replace": "const bound = { ...checkpoint };"
+    },
+    {
+      "id": "t3-b05-orphan-hides-external-child",
+      "target": "packages/hermes-core/src/reconciliation.ts",
+      "suite": "hermes-reconciliation",
+      "find": "if (link.environment !== run.environment || link.state === \"orphan\") return false;",
+      "replace": "if (link.environment !== run.environment) return false;"
     }
   ]
 }

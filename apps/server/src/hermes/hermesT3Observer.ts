@@ -8,6 +8,8 @@ import type { T3Link } from "@t3tools/hermes-core/types";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import { BRIEFING_MAX_DISPATCH_ATTEMPTS } from "./hermesThreadDispatch.ts";
+
 /** T3 could not answer. It names the error only, because a message may repeat what was read. */
 export class HermesT3ReadError extends Schema.TaggedError<HermesT3ReadError>()(
   "HermesT3ReadError",
@@ -46,6 +48,8 @@ interface RunFacts {
  * these answers has a place for a message.
  */
 interface T3Reader {
+  /** Decides which paths belong to this machine, because each system reads them in its own way. */
+  readonly platform: "win32" | "posix";
   readonly environmentId: Effect.Effect<string, HermesT3ReadError>;
   /** `null` when T3 has no such thread. */
   readonly thread: (threadId: string) => Effect.Effect<ThreadFacts | null, HermesT3ReadError>;
@@ -64,10 +68,16 @@ type Answer = Omit<LinkObservation, "linkId">;
 const UNREACHABLE: Answer = { presence: "unreachable" };
 const ABSENT: Answer = { presence: "absent" };
 
-const LOCAL_PATH = /^(?:[A-Za-z]:[\\/]|\/(?!\/))/;
-const DRIVE = /^[A-Za-z]:[\\/]/;
-/** T3 rejects the same briefing only a few times, so this ends a loop that nothing else would. */
-const MAX_ATTEMPTS = 100;
+/** Windows takes any mix of two leading separators for another machine, or for a device. */
+const REMOTE_PATH = /^[\\/]{2}/;
+const WINDOWS_PATH = /^[A-Za-z]:[\\/]/;
+const POSIX_PATH = /^\/(?![\\/])/;
+
+/** Whether a path names something on this machine, and depends on no current folder or drive. */
+function isLocalPath(path: string, platform: T3Reader["platform"]): boolean {
+  if (path.length === 0 || path.includes("\0") || REMOTE_PATH.test(path)) return false;
+  return (platform === "win32" ? WINDOWS_PATH : POSIX_PATH).test(path);
+}
 
 /** Every link that this server holds the answer about, and `unreachable` for all the others. */
 export const makeObserveT3 = (reader: T3Reader): ObserveT3 => {
@@ -100,10 +110,10 @@ export const makeObserveT3 = (reader: T3Reader): ObserveT3 => {
 
   const worktreeAnswer = Effect.fn("HermesT3Observer.worktreeAnswer")(function* (path: string) {
     // A network path would make this server sign in to a machine that the client chose.
-    if (!LOCAL_PATH.test(path)) return UNREACHABLE;
+    if (!isLocalPath(path, reader.platform)) return UNREACHABLE;
     if (yield* reader.pathExists(path)) return { presence: "present" as const, status: "exists" };
     // A drive that is not there says nothing about the folders on it.
-    const drive = DRIVE.exec(path)?.[0];
+    const drive = reader.platform === "win32" ? path.slice(0, 3) : undefined;
     return drive !== undefined && !(yield* reader.pathExists(drive)) ? UNREACHABLE : ABSENT;
   });
 
@@ -122,15 +132,22 @@ export const makeObserveT3 = (reader: T3Reader): ObserveT3 => {
     environment: string,
     parentThreadId: string,
   ) {
-    const found: Array<ChildRunObservation> = [];
-    for (const threadId of yield* reader.childThreadIds(parentThreadId)) {
+    const runsOf = Effect.fn("HermesT3Observer.runsOfChild")(function* (threadId: string) {
       const child = yield* reader.thread(threadId);
-      if (child === null || child.deleted) continue;
-      for (const { id: runId, status } of yield* reader.runs(threadId)) {
-        found.push({ environment, threadId, runId, parentThreadId, status });
-      }
-    }
-    return found;
+      if (child === null || child.deleted) return [];
+      return (yield* reader.runs(threadId)).map(({ id: runId, status }): ChildRunObservation => ({
+        environment,
+        threadId,
+        runId,
+        parentThreadId,
+        status,
+      }));
+    });
+    // A child that cannot be read hides only its own runs.
+    const found = yield* Effect.forEach(yield* reader.childThreadIds(parentThreadId), (threadId) =>
+      runsOf(threadId).pipe(Effect.catchCause(() => Effect.succeed([]))),
+    );
+    return found.flat();
   });
 
   const handoffsOf = Effect.fn("HermesT3Observer.handoffsOf")(function* (
@@ -186,7 +203,7 @@ export const makeObserveT3 = (reader: T3Reader): ObserveT3 => {
     dispatchKey: string,
     attempt: number,
   ): Effect.Effect<BriefingReceipt, HermesT3ReadError> =>
-    attempt > MAX_ATTEMPTS
+    attempt > BRIEFING_MAX_DISPATCH_ATTEMPTS
       ? Effect.succeed("unavailable")
       : Effect.flatMap(reader.receipt(`hermes-briefing:${dispatchKey}:${attempt}`), (status) => {
           if (status === "rejected") return receiptOf(dispatchKey, attempt + 1);

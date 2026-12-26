@@ -41,6 +41,9 @@ const messageOf = (briefing: ThreadBriefing, attempt: number) =>
     dispatchMode: { type: "start_immediately" },
   }) as const;
 
+/** T3 rejects the same briefing only a few times, so this ends a loop that nothing else would. */
+export const BRIEFING_MAX_DISPATCH_ATTEMPTS = 100;
+
 const PREVIOUSLY_REJECTED = "OrchestratorCommandPreviouslyRejectedError";
 
 /**
@@ -55,15 +58,20 @@ export const makeThreadDispatch = <E extends { readonly _tag: string }>(
     briefing: ThreadBriefing,
     attempt: number,
   ): Effect.Effect<void, HermesThreadDispatchError> =>
-    dispatch(messageOf(briefing, attempt)).pipe(
-      Effect.asVoid,
-      Effect.catchIf(
-        (error) => error._tag === PREVIOUSLY_REJECTED,
-        () => send(briefing, attempt + 1),
-      ),
-      Effect.mapError((error) =>
-        isThreadDispatchError(error) ? error : new HermesThreadDispatchError({ tag: error._tag }),
-      ),
-    );
+    // Whoever looks for the receipt stops here too, so it never misses a message that was sent.
+    attempt > BRIEFING_MAX_DISPATCH_ATTEMPTS
+      ? Effect.fail(new HermesThreadDispatchError({ tag: "MaxDispatchAttemptsExceeded" }))
+      : dispatch(messageOf(briefing, attempt)).pipe(
+          Effect.asVoid,
+          Effect.catchIf(
+            (error) => error._tag === PREVIOUSLY_REJECTED,
+            () => send(briefing, attempt + 1),
+          ),
+          Effect.mapError((error) =>
+            isThreadDispatchError(error)
+              ? error
+              : new HermesThreadDispatchError({ tag: error._tag }),
+          ),
+        );
   return (briefing) => send(briefing, 1);
 };

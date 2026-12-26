@@ -96,11 +96,50 @@ describe("BY-03 child runs that T3 started on its own", () => {
 
   it("accepts a link to the run or to its thread, but only in the same environment", () => {
     const external = (extra: Partial<T3Link>) =>
-      reconcile({ childRuns: [childRun] }, { links: [link("9", extra)] }).externalChildRuns.length;
-    NodeAssert.equal(external({ targetKind: "child_run", externalId: "run-9" }), 0);
+      reconcile(
+        { childRuns: [childRun], links: [{ linkId: "9", presence: "present" }] },
+        { links: [link("9", extra)] },
+      ).externalChildRuns.length;
+    const parentThreadId = "thread-1";
+    NodeAssert.equal(external({ targetKind: "child_run", externalId: "run-9", parentThreadId }), 0);
+    NodeAssert.equal(
+      external({ targetKind: "child_run", externalId: "child-1", parentThreadId }),
+      0,
+    );
+    NodeAssert.equal(
+      external({ targetKind: "run", externalId: "run-9", parentThreadId: "child-1" }),
+      0,
+    );
     NodeAssert.equal(external({ externalId: "child-1" }), 0);
     NodeAssert.equal(external({ externalId: "run-9", environment: "remoto" }), 1);
     NodeAssert.equal(external({ externalId: "run-9", targetKind: "worktree" }), 1);
+  });
+
+  it("B-05 keeps showing a run that a link names only in part", () => {
+    const parent = link("1", { externalId: "thread-1" });
+    const external = (extra: Partial<T3Link>, presence: "present" | "absent" = "present") =>
+      reconcile(
+        {
+          childRuns: [childRun],
+          links: [
+            { linkId: "1", presence: "present" },
+            { linkId: "9", presence },
+          ],
+        },
+        { links: [parent, link("9", extra)] },
+      ).externalChildRuns.map(({ runId }) => runId);
+    const child = { targetKind: "child_run" as const, externalId: "run-9" };
+    // The link that the audit used: T3 does not find it under the parent that it names.
+    NodeAssert.deepEqual(external({ ...child, parentThreadId: "another" }, "absent"), ["run-9"]);
+    NodeAssert.deepEqual(external({ ...child, parentThreadId: "another" }), ["run-9"]);
+    NodeAssert.deepEqual(external(child), ["run-9"]);
+    // An orphan refers to nothing any more, even when every identifier of it matches.
+    NodeAssert.deepEqual(external({ ...child, parentThreadId: "thread-1" }, "absent"), ["run-9"]);
+    NodeAssert.deepEqual(
+      external({ targetKind: "run", externalId: "run-9", parentThreadId: "another" }),
+      ["run-9"],
+    );
+    NodeAssert.deepEqual(external({ externalId: "run-9" }), ["run-9"]);
   });
 
   it("makes a removed child run an orphan and keeps its reference", () => {
@@ -197,6 +236,85 @@ describe("BY-07 handoffs that Hermes did not govern", () => {
   });
 });
 
+describe("B-04 a checkpoint stays with the handoff that it governed", () => {
+  const h1 = { ...handoff, handoffId: "H1", at: "2026-01-02T00:00:00.000Z" };
+  const h2 = { ...handoff, handoffId: "H2", at: "2026-02-02T00:00:00.000Z" };
+  const c1 = checkpoint({ id: "C1", at: "2026-01-01T23:00:00.000Z" });
+  const ungovernedIds = (found: ReturnType<typeof reconcile>) =>
+    found.ungovernedHandoffs.map(({ handoffId }) => handoffId);
+
+  it("never moves on to a later handoff, even after its own disappeared", () => {
+    const first = reconcile({ handoffs: [h1] }, { checkpoints: [c1] });
+    NodeAssert.deepEqual(ungovernedIds(first), []);
+    NodeAssert.deepEqual(first.checkpoints, [{ ...c1, observedHandoffId: "H1" }]);
+    NodeAssert.deepEqual(first.boundCheckpoints, first.checkpoints);
+    NodeAssert.equal(first.hasChanges, true);
+
+    const second = reconcile({ handoffs: [h1, h2] }, { checkpoints: first.checkpoints });
+    NodeAssert.deepEqual(ungovernedIds(second), ["H2"]);
+    const knownKeys = new Set(second.newUngovernedHandoffs.map(({ key }) => key));
+
+    const third = reconcile({ handoffs: [h2] }, { checkpoints: second.checkpoints, knownKeys });
+    NodeAssert.deepEqual(ungovernedIds(third), ["H2"]);
+    NodeAssert.deepEqual(third.checkpoints, first.checkpoints);
+
+    const fourth = reconcile({ handoffs: [h2] }, { checkpoints: third.checkpoints, knownKeys });
+    NodeAssert.deepEqual(ungovernedIds(fourth), ["H2"]);
+    NodeAssert.deepEqual(fourth.boundCheckpoints, []);
+    NodeAssert.equal(fourth.hasChanges, false);
+  });
+
+  it("gives a bound handoff to its own checkpoint first, whatever their order is", () => {
+    const newer = checkpoint({ id: "C2", at: h1.at });
+    const bound = { ...c1, observedHandoffId: "H1" };
+    const found = reconcile({ handoffs: [h1, h2] }, { checkpoints: [newer, bound] });
+    NodeAssert.deepEqual(ungovernedIds(found), []);
+    NodeAssert.deepEqual(found.checkpoints, [{ ...newer, observedHandoffId: "H2" }, bound]);
+    NodeAssert.deepEqual(
+      found.boundCheckpoints.map(({ id }) => id),
+      ["C2"],
+    );
+  });
+
+  it("does not change the checkpoints that it was given", () => {
+    const given = Object.freeze({ ...c1 });
+    reconcile({ handoffs: [h1] }, { checkpoints: [given] });
+    NodeAssert.deepEqual(given, c1);
+  });
+
+  it("NB-10 counts two runs with the same handoff as one handoff", () => {
+    const early = "2026-01-01T23:30:00.000Z";
+    const runs = [h1, { ...h1, at: "sem data" }, { ...h1, at: early }];
+    const governed = reconcile({ handoffs: runs }, { checkpoints: [c1] });
+    NodeAssert.deepEqual(ungovernedIds(governed), []);
+    NodeAssert.deepEqual(
+      reconcile({ handoffs: runs }).ungovernedHandoffs.map(({ handoffId, at }) => [handoffId, at]),
+      [["H1", early]],
+    );
+  });
+
+  it("never binds a new checkpoint retroactively to an already-recorded ungoverned handoff", () => {
+    const seen = reconcile({ handoffs: [h1] });
+    const knownKeys = new Set(seen.newUngovernedHandoffs.map(({ key }) => key));
+    const afterCheckpoint = reconcile({ handoffs: [h1] }, { checkpoints: [c1], knownKeys });
+    NodeAssert.deepEqual(ungovernedIds(afterCheckpoint), ["H1"]);
+    NodeAssert.deepEqual(afterCheckpoint.boundCheckpoints, []);
+    NodeAssert.deepEqual(afterCheckpoint.checkpoints, [c1]);
+    NodeAssert.equal(afterCheckpoint.hasChanges, false);
+
+    const next = reconcile({ handoffs: [h1, h2] }, { checkpoints: [c1], knownKeys });
+    NodeAssert.deepEqual(ungovernedIds(next), ["H1"]);
+    NodeAssert.deepEqual(next.checkpoints, [{ ...c1, observedHandoffId: "H2" }]);
+    NodeAssert.deepEqual(next.boundCheckpoints, next.checkpoints);
+  });
+
+  it("keeps handoffEvidence ref and hash identical before and after binding", () => {
+    const unbound = handoffEvidence(c1, digest);
+    const bound = handoffEvidence({ ...c1, observedHandoffId: "H1" }, digest);
+    NodeAssert.deepEqual(bound, unbound);
+  });
+});
+
 describe("BY-12 repetition changes nothing, and nothing advances the work", () => {
   it("reports no change when the same answers come again", () => {
     const observations: Partial<T3Observations> = {
@@ -253,6 +371,8 @@ describe("the shape of the new records", () => {
   it("accepts both, and has no field for a message or a transcript", () => {
     NodeAssert.deepEqual(schemaIssues("t3Links", link("1")), []);
     NodeAssert.deepEqual(schemaIssues("handoffCheckpoints", checkpoint()), []);
+    const bound = checkpoint({ observedHandoffId: "h-1" });
+    NodeAssert.deepEqual(schemaIssues("handoffCheckpoints", bound), []);
     for (const collection of ["t3Links", "handoffCheckpoints"] as const) {
       const fields = Object.keys(SCHEMA[collection]).join(" ");
       NodeAssert.doesNotMatch(fields, /message|transcript|prompt|text|history|output/i);
@@ -279,6 +399,17 @@ describe("the fatigue of repeated approvals", () => {
     execution: "executed" as const,
   });
 
+  const project = {
+    id: "x",
+    name: "X",
+    type: "Teste",
+    description: "",
+    color: "#000000",
+    code: "X",
+    team: [],
+    origin: "local",
+  };
+
   it("counts every invalidation once, under its cause", () => {
     const s = testState([
       testNode("a", "x", {
@@ -287,6 +418,8 @@ describe("the fatigue of repeated approvals", () => {
         acceptanceHistory: [
           lost("Conteúdo alterado: título"),
           lost("Conteúdo alterado: critérios"),
+          lost("Conteúdo alterado: título, regressão de critério"),
+          lost("Critério regredido"),
           lost("Evidência excluída"),
           lost("Issue reaberta no GitHub"),
           lost("Motivo que ninguém conhece"),
@@ -294,7 +427,7 @@ describe("the fatigue of repeated approvals", () => {
       }),
       testNode("b", "x", {
         approval: "awaiting",
-        acceptanceHistory: [lost("Escopo alterado em A: Conteúdo alterado: critérios")],
+        acceptanceHistory: [lost("Escopo alterado em A: Conteúdo alterado: regressão de critério")],
         reviewStale: { at: FIXED_ISO, reason: "Evidência nova", invalidated: false },
       }),
       testNode("c", "x", { ...EXECUTED, approval: "approved" }),
@@ -308,15 +441,15 @@ describe("the fatigue of repeated approvals", () => {
     const before = structuredClone(s);
     const fatigue = computeReapprovalFatigue(s, deliveries);
     NodeAssert.deepEqual(fatigue, {
-      invalidationsTotal: 6,
+      invalidationsTotal: 8,
       invalidationsByCause: {
-        material_edit: 2,
-        criterion_regression: 1,
+        material_edit: 3,
+        criterion_regression: 2,
         group_scope_change: 1,
         sync_change: 1,
         other: 1,
       },
-      reapprovalCycles: 5,
+      reapprovalCycles: 7,
       nodesWithReapproval: 1,
       staleReviewWarnings: 1,
       maxDeliveriesOnNode: 6,
@@ -325,8 +458,8 @@ describe("the fatigue of repeated approvals", () => {
         {
           node: "a",
           title: "a",
-          invalidations: 5,
-          reapprovals: 5,
+          invalidations: 7,
+          reapprovals: 7,
           deliveries: 6,
           reviewStale: false,
         },
@@ -357,16 +490,6 @@ describe("the fatigue of repeated approvals", () => {
   });
 
   it("knows the reasons that the domain itself writes", () => {
-    const project = {
-      id: "x",
-      name: "X",
-      type: "Teste",
-      description: "",
-      color: "#000000",
-      code: "X",
-      team: [],
-      origin: "local",
-    };
     const s = testState(
       [
         testNode("g", "x", { ...EXECUTED, review: "approved", approval: "approved" }),
@@ -395,6 +518,36 @@ describe("the fatigue of repeated approvals", () => {
       other: 0,
     });
   });
+
+  const criteria = [
+    { id: "c1", text: "Critério", met: true },
+    { id: "c2", text: "Outro", met: true },
+  ];
+  const edits: ReadonlyArray<readonly [string, typeof criteria, number, number]> = [
+    ["a new text", [{ id: "c1", text: "Redigido", met: true }, criteria[1]!], 1, 0],
+    ["another order", criteria.toReversed(), 1, 0],
+    ["a removal", [criteria[0]!], 1, 0],
+    ["a loss", [{ id: "c1", text: "Critério", met: false }, criteria[1]!], 0, 1],
+    ["a new text and a loss", [{ id: "c1", text: "Redigido", met: false }, criteria[1]!], 0, 1],
+  ];
+  it.each(edits)(
+    "NB-11 finds the cause of %s in the criteria",
+    (_name, after, edited, lostOnes) => {
+      const s = testState(
+        [testNode("a", "x", { ...EXECUTED, review: "approved", approval: "approved", criteria })],
+        { projects: [project] },
+      );
+      updateNode(s, "a", { criteria: after }, createTestDeps());
+      NodeAssert.equal(nodeById(s, "a").approval, "awaiting");
+      NodeAssert.deepEqual(computeReapprovalFatigue(s, new Map()).invalidationsByCause, {
+        material_edit: edited,
+        criterion_regression: lostOnes,
+        group_scope_change: 0,
+        sync_change: 0,
+        other: 0,
+      });
+    },
+  );
 
   it("measures an empty project as zero", () => {
     const fatigue = computeReapprovalFatigue(testState([]), new Map());
