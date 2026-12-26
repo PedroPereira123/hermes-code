@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 import {
   assertSupportedSchema,
   readSqliteUserVersion,
+  readSqliteWalUserVersion,
   runHermesMigrations,
   type HermesMigrationOptions,
 } from "./HermesMigrations.ts";
@@ -83,6 +84,7 @@ export interface HermesDatabase {
   close(): boolean;
   createBackup(projectId: string, backupId: string, nowIso: string): BackupManifest;
   verifyBackup(projectId: string, backupId: string): BackupVerification;
+  /** Replaces this project alone. Every other project keeps its data, revision, and lineage. */
   restoreBackupInPlace(
     projectId: string,
     backupId: string,
@@ -103,6 +105,18 @@ const COUNTED_TABLES = {
   links: "hermes_links",
   events: "hermes_events",
 };
+/** What a restore replaces. Events are append-only, so it only adds the ones that are missing. */
+const REPLACED_TABLES = [
+  "hermes_nodes",
+  "hermes_dependencies",
+  "hermes_milestones",
+  "hermes_approvals",
+  "hermes_decisions",
+  "hermes_evidence",
+  "hermes_snapshots",
+  "hermes_links",
+  "hermes_delivery_lineage",
+];
 const SAFE_BACKUP_ID = /^[A-Za-z0-9._-]{1,200}$/;
 
 const decodeManifest = Schema.decodeUnknownOption(
@@ -308,31 +322,36 @@ function projectLinkState(states: ReadonlyArray<HermesLinkState>): HermesLinkSta
   return states.length > 0 && states.every((state) => state === "orphan") ? "orphan" : "active";
 }
 
-/** Safe to repeat: only a changed state is written, and what was last known always stays. */
+/**
+ * Safe to repeat: only a changed state is written, and what was last known always stays. Without a
+ * `projectId` it checks the links of every project.
+ */
 export function reconcileHermesLinks(
   db: NodeSqlite.DatabaseSync,
   reconcile: ReconcileLinks,
   nowIso: string,
+  projectId?: string,
 ): number {
-  const links = db
-    .prepare("SELECT * FROM hermes_links ORDER BY project_id, id")
-    .all()
-    .map((row) => ({
-      projectId: String(row.project_id),
-      id: String(row.id),
-      environment: String(row.environment),
-      externalId: String(row.external_id),
-      provenance: String(row.provenance),
-      state: String(row.state) as HermesLinkState,
-      lastKnownJson: String(row.last_known_json),
-      revision: Number(row.revision),
-    }));
+  const rows =
+    projectId === undefined
+      ? db.prepare("SELECT * FROM hermes_links ORDER BY project_id, id").all()
+      : db.prepare("SELECT * FROM hermes_links WHERE project_id = ? ORDER BY id").all(projectId);
+  const links = rows.map((row) => ({
+    projectId: String(row.project_id),
+    id: String(row.id),
+    environment: String(row.environment),
+    externalId: String(row.external_id),
+    provenance: String(row.provenance),
+    state: String(row.state) as HermesLinkState,
+    lastKnownJson: String(row.last_known_json),
+    revision: Number(row.revision),
+  }));
   // The callback may ask outside, so every answer is in before the write transaction starts.
   const answers = links.map((link) => ({ link, state: reconcile(link) }));
   const byProject = Map.groupBy(answers, ({ link }) => link.projectId);
   return inTransaction(db, () => {
     let changed = 0;
-    for (const [projectId, group] of byProject) {
+    for (const [owner, group] of byProject) {
       const moved = group.filter(({ link, state }) => link.state !== state);
       if (moved.length === 0) continue;
       changed += moved.length;
@@ -340,15 +359,107 @@ export function reconcileHermesLinks(
         .prepare(
           "UPDATE hermes_projects SET revision = revision + 1, link_state = ?, updated_at = ? WHERE id = ? RETURNING revision",
         )
-        .get(projectLinkState(group.map(({ state }) => state)), nowIso, projectId)?.revision;
+        .get(projectLinkState(group.map(({ state }) => state)), nowIso, owner)?.revision;
       for (const { link, state } of moved) {
         db.prepare(
           "UPDATE hermes_links SET state = ?, revision = ?, updated_at = ? WHERE project_id = ? AND id = ?",
-        ).run(state, Number(revision), nowIso, projectId, link.id);
+        ).run(state, Number(revision), nowIso, owner, link.id);
       }
     }
     return changed;
   });
+}
+
+type Row = Record<string, NodeSqlite.SQLOutputValue>;
+
+interface ProjectRows {
+  readonly project: Row;
+  readonly replaced: ReadonlyArray<{ readonly table: string; readonly rows: ReadonlyArray<Row> }>;
+  readonly events: ReadonlyArray<Row>;
+}
+
+/** Reads one project out of a backup that was already verified. */
+function readProjectRows(path: string, projectId: string): ProjectRows {
+  const db = new NodeSqlite.DatabaseSync(path, { readOnly: true });
+  try {
+    const project = db.prepare("SELECT * FROM hermes_projects WHERE id = ?").get(projectId);
+    if (project === undefined) throw new HermesInvalidBackupError({ problems: ["no_project"] });
+    // Lists show records in the order of their rows, and the sequence of an event is its row.
+    const rowsOf = (table: string) =>
+      db.prepare(`SELECT * FROM ${table} WHERE project_id = ? ORDER BY rowid`).all(projectId);
+    return {
+      project,
+      replaced: REPLACED_TABLES.map((table) => ({ table, rows: rowsOf(table) })),
+      events: rowsOf("hermes_events"),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+function insertRow(db: NodeSqlite.DatabaseSync, table: string, row: Row): void {
+  const columns = Object.keys(row);
+  const values = columns.map(() => "?").join(", ");
+  db.prepare(`INSERT INTO ${table} (${columns.join(", ")}) VALUES (${values})`).run(
+    ...Object.values(row),
+  );
+}
+
+/** Puts the rows of one project back under a new lineage, and returns that lineage. */
+function replaceProject(
+  db: NodeSqlite.DatabaseSync,
+  projectId: string,
+  { project, replaced, events }: ProjectRows,
+): string {
+  const lineageId = newLineageId();
+  inTransaction(db, () => {
+    for (const table of [...REPLACED_TABLES, "hermes_idempotency"]) {
+      db.prepare(`DELETE FROM ${table} WHERE project_id = ?`).run(projectId);
+    }
+    db.prepare(
+      `INSERT INTO hermes_projects (id, lineage_id, revision, link_state, data_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET lineage_id = excluded.lineage_id, revision = excluded.revision,
+         link_state = excluded.link_state, data_json = excluded.data_json,
+         created_at = excluded.created_at, updated_at = excluded.updated_at`,
+    ).run(
+      projectId,
+      lineageId,
+      project.revision ?? null,
+      project.link_state ?? null,
+      project.data_json ?? null,
+      project.created_at ?? null,
+      project.updated_at ?? null,
+    );
+    for (const { table, rows } of replaced) for (const row of rows) insertRow(db, table, row);
+    for (const { id, data_json: json } of events) {
+      db.prepare(
+        "INSERT OR IGNORE INTO hermes_events (project_id, id, data_json) VALUES (?, ?, ?)",
+      ).run(projectId, id ?? null, json ?? null);
+    }
+  });
+  return lineageId;
+}
+
+function restoreReport(
+  db: NodeSqlite.DatabaseSync,
+  { backupId, projectId }: BackupManifest,
+  lineageId: string,
+  previousLineageId: string,
+  nowIso: string,
+): RestoreReport {
+  const restored = projectSummary(db, projectId);
+  if (!restored) throw new HermesInvalidBackupError({ problems: ["no_project"] });
+  const { revision, records } = restored;
+  return {
+    backupId,
+    projectId,
+    lineageId,
+    previousLineageId,
+    revision,
+    restoredAt: nowIso,
+    records,
+  };
 }
 
 /** Requests prepared before a restore name the old lineage, so none of them can apply again. */
@@ -396,7 +507,10 @@ function copyVerified(paths: HermesPaths, manifest: BackupManifest): string {
   return staging;
 }
 
-/** The live database must already be closed. A failure after the swap puts it back. */
+/**
+ * Replaces the whole file, with every project in it, which only an offline restore may do. The live
+ * database must already be closed. A failure after the swap puts it back.
+ */
 function swapInBackup(
   paths: HermesPaths,
   manifest: BackupManifest,
@@ -404,7 +518,6 @@ function swapInBackup(
   nowIso: string,
   reconcileLinks: ReconcileLinks | undefined,
 ): { readonly db: NodeSqlite.DatabaseSync; readonly report: RestoreReport } {
-  const { backupId, projectId } = manifest;
   const staging = copyVerified(paths, manifest);
   const saved = NodeFS.existsSync(paths.database) ? savedCopyPath(paths, nowIso) : undefined;
   if (saved !== undefined) copyDatabase(paths.database, saved);
@@ -415,19 +528,7 @@ function swapInBackup(
     try {
       const lineageId = rotateLineage(db, previousLineageId);
       if (reconcileLinks) reconcileHermesLinks(db, reconcileLinks, nowIso);
-      const restored = projectSummary(db, projectId);
-      if (!restored) throw new HermesInvalidBackupError({ problems: ["no_project"] });
-      const { revision, records } = restored;
-      const report = {
-        backupId,
-        projectId,
-        lineageId,
-        previousLineageId,
-        revision,
-        restoredAt: nowIso,
-        records,
-      };
-      return { db, report };
+      return { db, report: restoreReport(db, manifest, lineageId, previousLineageId, nowIso) };
     } catch (cause) {
       return closeAfterFailure(db, cause);
     }
@@ -448,6 +549,8 @@ export function openHermesDatabase(
   let db: NodeSqlite.DatabaseSync;
   try {
     assertSupportedSchema(readSqliteUserVersion(paths.database));
+    // A crash can leave the newest header in the WAL, where the main file does not show it.
+    assertSupportedSchema(readSqliteWalUserVersion(paths.database));
     db = openMigrated(paths, options);
   } catch (cause) {
     lock.release(!isCloseError(cause));
@@ -460,6 +563,15 @@ export function openHermesDatabase(
       closeDatabase(db);
     } catch (cause) {
       lock.release(false);
+      throw cause;
+    }
+  };
+
+  const reopen = () => {
+    try {
+      db = openMigrated(paths, { nowIso: options.nowIso });
+    } catch (cause) {
+      if (isCloseError(cause)) lock.release(false);
       throw cause;
     }
   };
@@ -486,13 +598,25 @@ export function openHermesDatabase(
       const manifest = requireValidBackup(paths, projectId, backupId);
       const previous = projectSummary(db, projectId)?.lineageId ?? manifest.lineageId;
       closeLive();
+      const saved = savedCopyPath(paths, nowIso);
       try {
-        const restored = swapInBackup(paths, manifest, previous, nowIso, reconcileLinks);
-        db = restored.db;
-        return restored.report;
+        copyDatabase(paths.database, saved);
+      } finally {
+        reopen();
+      }
+      const rows = readProjectRows(backupPaths(paths, backupId).database, projectId);
+      const lineageId = replaceProject(db, projectId, rows);
+      try {
+        if (reconcileLinks) reconcileHermesLinks(db, reconcileLinks, nowIso, projectId);
+        return restoreReport(db, manifest, lineageId, previous, nowIso);
       } catch (cause) {
-        if (isCloseError(cause)) lock.release(false);
-        else db = openMigrated(paths, { nowIso });
+        // The project was already replaced, so a failure here puts the saved copy back.
+        closeLive();
+        try {
+          copyDatabase(saved, paths.database);
+        } finally {
+          reopen();
+        }
         throw cause;
       }
     },
@@ -505,6 +629,7 @@ function settleLiveDatabase(paths: HermesPaths, projectId: string): string | und
     const userVersion = readSqliteUserVersion(paths.database);
     if (userVersion === null) return undefined;
     assertSupportedSchema(userVersion);
+    assertSupportedSchema(readSqliteWalUserVersion(paths.database));
   } catch {
     // An unreadable or newer file is saved exactly as it is.
     return undefined;

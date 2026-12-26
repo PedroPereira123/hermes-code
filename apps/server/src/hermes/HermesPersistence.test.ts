@@ -3,20 +3,28 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 
-import { authorizeHermesOperation, isRecordAuthorization } from "./authorize.ts";
+import * as ServerConfig from "../config.ts";
 import { CURRENT_SCHEMA_VERSION, readSqliteUserVersion } from "./HermesMigrations.ts";
 import type { HermesStoreTransaction } from "./HermesRepository.ts";
+import * as HermesRuntime from "./HermesRuntime.ts";
+import { HermesService } from "./HermesService.ts";
 import { restoreBackupOffline, type HermesLinkState } from "./HermesSqlite.ts";
 import {
   NOW,
+  authorization,
   call,
   countEvents,
   dumpRows,
   fingerprint,
+  link,
   makeClient,
   openDatabase,
   openHermes,
@@ -59,18 +67,6 @@ function withSqlite<T>(path: string, work: (db: NodeSqlite.DatabaseSync) => T): 
   }
 }
 
-const authorization = () => {
-  const decided = authorizeHermesOperation({
-    session: operator,
-    collection: "projects",
-    action: "create",
-    projectId: "p1",
-    fields: { name: "Projeto" },
-  });
-  if (!isRecordAuthorization(decided)) throw new Error("The test session must be able to write");
-  return decided;
-};
-
 const project = (id: string) => ({
   id,
   name: "Projeto",
@@ -80,17 +76,6 @@ const project = (id: string) => ({
   code: "",
   team: [],
   origin: "local",
-});
-
-const link = (id: string, githubRef: string) => ({
-  id,
-  p: "p1",
-  node: "n1",
-  githubRef,
-  notionRef: "",
-  doc: "",
-  decision: "",
-  evidence: "",
 });
 
 /** A project with one step and a backup of it, after which a second step was created. */
@@ -206,8 +191,18 @@ describe("migrations", () => {
         NodeFS.copyFileSync(databasePath(live) + suffix, databasePath(crashed) + suffix);
       }
       db.close();
-      expect(readSqliteUserVersion(databasePath(crashed))).toBe(CURRENT_SCHEMA_VERSION);
+      const before = fingerprint(crashed);
       expect(tagOf(() => openDatabase(crashed))).toBe("HermesNewerSchemaError");
+      expect(fingerprint(crashed)).toEqual(before);
+      expect(Object.keys(before)).toEqual(["hermes.sqlite", "hermes.sqlite-wal"]);
+      expect(readSqliteUserVersion(databasePath(crashed))).toBe(CURRENT_SCHEMA_VERSION);
+
+      // Without the commit mark, the crash came before the commit, so the new schema never applied.
+      const wal = NodeFS.readFileSync(`${databasePath(crashed)}-wal`);
+      const frameSize = 24 + wal.readUInt32BE(8);
+      for (let at = 32; at < wal.length; at += frameSize) wal.writeUInt32BE(0, at + 4);
+      NodeFS.writeFileSync(`${databasePath(crashed)}-wal`, wal);
+      expect(openDatabase(crashed).close()).toBe(true);
     }),
   );
 
@@ -278,6 +273,49 @@ describe("writer lock", () => {
   );
 });
 
+describe("test hooks", () => {
+  /** Starts Hermes as the server does, and reports what it answers and how many events it wrote. */
+  const startWith = Effect.fn("startWith")(function* (extra: Record<string, string>) {
+    const base = yield* temporaryDirectory;
+    const config = ServerConfig.layerTest(base, base).pipe(Layer.provide(NodeServices.layer));
+    const outcome = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const context = yield* Layer.build(HermesRuntime.layer.pipe(Layer.provide(config)));
+        return yield* call(Context.get(context, HermesService), "projectsList", {});
+      }),
+    ).pipe(Effect.provideService(HostProcess.Environment, extra));
+    const reason: unknown = outcome.error.reason ?? outcome.tag;
+    const events = () => withSqlite(databasePath(NodePath.join(base, "userdata")), countEvents);
+    return { reason, events };
+  });
+  const ingest = { T3CODE_HERMES_TEST_INGEST_PAUSE_PATH: "no-such-file" };
+  const failure = { T3CODE_HERMES_TEST_FAIL_MIGRATION: "1" };
+  const isolated = { T3CODE_ISOLATED_ENVIRONMENT: "1" };
+  const allowed = { T3CODE_HERMES_ALLOW_TEST_HOOKS: "1" };
+
+  it.effect.each([
+    ["without either permission", {}],
+    ["in an isolated environment alone", isolated],
+    ["outside an isolated environment", allowed],
+  ] as const)("NB-05 ignores both hooks %s", ([, environment]) =>
+    Effect.gen(function* () {
+      const { reason, events } = yield* startWith({ ...ingest, ...failure, ...environment });
+      expect(reason).toBe("ok");
+      expect(events()).toBe(0);
+    }),
+  );
+
+  it.effect("NB-05 runs each hook once both permissions are there", () =>
+    Effect.gen(function* () {
+      const written = yield* startWith({ ...isolated, ...allowed, ...ingest });
+      expect(written.events()).toBe(20);
+      expect((yield* startWith({ ...isolated, ...allowed, ...failure })).reason).toBe(
+        "migration_failed",
+      );
+    }),
+  );
+});
+
 describe("repository", () => {
   it.effect("refuses every write until the stored record was authorized", () =>
     Effect.gen(function* () {
@@ -343,6 +381,31 @@ describe("repository", () => {
         ["p2", null],
       ]);
       expect(dumpRows(database.db).hermes_projects).toHaveLength(2);
+    }),
+  );
+
+  it.effect("NB-04 reads one snapshot, even if another connection commits meanwhile", () =>
+    Effect.gen(function* () {
+      const { repository, service, database } = yield* openHermes();
+      yield* makeClient(service, "p1").create();
+      const revisionOf = (tx: HermesStoreTransaction) => tx.project()?.revision;
+      const seen = repository.read({ projectId: "p1" }, (tx) => {
+        const first = revisionOf(tx);
+        withSqlite(database.paths.database, (db) =>
+          db.exec("UPDATE hermes_projects SET revision = 11"),
+        );
+        return [first, revisionOf(tx), repository.listProjects()[0]?.revision];
+      });
+      expect(seen).toEqual([1, 1, 1]);
+      expect(database.db.isTransaction).toBe(false);
+      expect(repository.read({ projectId: "p1" }, revisionOf)).toBe(11);
+      const failed = tagOf(() =>
+        repository.read({ projectId: "p1" }, () => {
+          throw new Error("late failure");
+        }),
+      );
+      expect(failed).toBe("Error: late failure");
+      expect(database.db.isTransaction).toBe(false);
     }),
   );
 
@@ -564,6 +627,111 @@ describe("backup and restore", () => {
       expect(NodeFS.readdirSync(stateDir).some((name) => name.includes("before-restore"))).toBe(
         false,
       );
+    }),
+  );
+
+  it.effect("B-01 restores one project and leaves every other one alone", () =>
+    Effect.gen(function* () {
+      const { service, repository, database, stateDir, client } = yield* withBackup();
+      const other = makeClient(service, "p2");
+      yield* other.create("Outro projeto");
+      yield* other.write("nodesCreate", { data: { title: "Alheia", parent: "p2" } });
+      const { value: backup } = yield* client.write("backupCreate");
+      yield* client.refresh();
+
+      yield* client.write("nodesCreate", { data: { title: "Terceira", parent: "p1" } });
+      const later = yield* other.write("nodesCreate", { data: { title: "Nova", parent: "p2" } });
+      const patch = { execution: "executed" };
+      yield* other.write("nodesUpdate", { id: later.value.record.id, patch });
+      yield* other.write("snapshotsCreate", { data: { label: "Alheio" } });
+      repository.withTransaction({ projectId: "p2" }, (tx) => {
+        tx.authorize(authorization());
+        const record = link("l1", "dono/repo#1", "p2");
+        tx.links.put({ projectId: "p2", record, expectedRevision: null });
+      });
+      yield* other.refresh();
+      const stale = client.input({ data: { title: "Antiga", parent: "p1" } });
+      const before = dumpRows(database.db);
+      const rowsOf = (rows: ReturnType<typeof dumpRows>, projectId: string) =>
+        Object.entries(rows).flatMap(([table, list]) =>
+          (list as ReadonlyArray<Record<string, unknown>>)
+            .filter((row) => (table === "hermes_projects" ? row.id : row.project_id) === projectId)
+            .map((row) => [table, row]),
+        );
+      const tables = new Set(rowsOf(before, "p2").map(([table]) => table));
+      expect(tables.size).toBeGreaterThanOrEqual(6);
+
+      const backupId = String(backup.backupId);
+      const report = database.restoreBackupInPlace("p1", backupId, LATER, () => "orphan");
+      const after = dumpRows(database.db);
+      expect(rowsOf(after, "p2")).toEqual(rowsOf(before, "p2"));
+      expect(after.hermes_meta).toEqual(before.hermes_meta);
+      expect(after.hermes_events).toEqual(before.hermes_events);
+      expect(report).toMatchObject({
+        previousLineageId: client.position.lineageId,
+        revision: backup.revision,
+        records: { nodes: 2, events: 6 },
+      });
+      const { value } = yield* client.read("roadmapGet");
+      expect(value.nodes).toMatchObject([
+        { record: { title: "Antes" } },
+        { record: { title: "Depois" } },
+      ]);
+      expect(value.lineageId).toBe(report.lineageId);
+      expect(report.lineageId).not.toBe(client.position.lineageId);
+
+      expect((yield* call(service, "nodesCreate", stale)).tag).toBe("HermesLineageError");
+      expect(countEvents(database.db)).toBe(before.hermes_events?.length);
+      const write = yield* other.write("nodesCreate", { data: { title: "Segue", parent: "p2" } });
+      expect(write.tag).toBe("ok");
+
+      const saved = NodeFS.readdirSync(stateDir).filter((name) => name.includes("before-restore"));
+      expect(saved).toEqual(["hermes.sqlite.before-restore-2026-01-03T00-00-00.000Z"]);
+      expect(withSqlite(NodePath.join(stateDir, saved[0] ?? ""), dumpRows)).toEqual(before);
+    }),
+  );
+
+  it.effect("B-01 brings a project and its events back into a database without them", () =>
+    Effect.gen(function* () {
+      const { stateDir, backupId, lineageId } = yield* closedWithBackup();
+      NodeFS.rmSync(databasePath(stateDir));
+      const { service, database } = yield* openHermes(stateDir);
+      yield* makeClient(service, "p2").create();
+      const report = database.restoreBackupInPlace("p1", backupId, LATER);
+      expect(report).toMatchObject({
+        previousLineageId: lineageId,
+        records: { nodes: 1, events: 2 },
+      });
+      const { value } = yield* call(service, "eventsList", { projectId: "p1" });
+      expect(value.events).toMatchObject([
+        { title: "Projeto criado · Projeto de teste" },
+        { title: "Etapa criada · Antes" },
+      ]);
+      expect((yield* call(service, "projectsGet", { projectId: "p2" })).tag).toBe("ok");
+    }),
+  );
+
+  it.effect("B-01 puts everything back when the links cannot be reconciled", () =>
+    Effect.gen(function* () {
+      const { repository, database, client } = yield* withBackup();
+      repository.withTransaction({ projectId: "p1" }, (tx) => {
+        tx.authorize(authorization());
+        const record = link("l1", "dono/repo#1");
+        tx.links.put({ projectId: "p1", record, expectedRevision: null });
+      });
+      yield* client.refresh();
+      const { value } = yield* client.write("backupCreate");
+      yield* client.refresh();
+      const before = dumpRows(database.db);
+      const failure = tagOf(() =>
+        database.restoreBackupInPlace("p1", String(value.backupId), LATER, () => {
+          throw new Error("no answer");
+        }),
+      );
+      expect(failure).toBe("Error: no answer");
+      expect(dumpRows(database.db)).toEqual(before);
+      const data = { title: "Segue", parent: "p1" };
+      expect((yield* client.write("nodesCreate", { data })).tag).toBe("ok");
     }),
   );
 

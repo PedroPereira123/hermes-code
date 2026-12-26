@@ -453,7 +453,10 @@ describe.skipIf(!NodeFS.existsSync(BIN))("built server", () => {
   it.effect.each([
     ["disabled", { HERMES_DISABLED: "1" }],
     ["newer_schema", {}],
-    ["migration_failed", { T3CODE_HERMES_TEST_FAIL_MIGRATION: "1" }],
+    [
+      "migration_failed",
+      { T3CODE_HERMES_ALLOW_TEST_HOOKS: "1", T3CODE_HERMES_TEST_FAIL_MIGRATION: "1" },
+    ],
   ] as const)("NB-01 keeps T3 working while Hermes is unavailable: %s", ([reason, extra]) =>
     Effect.gen(function* () {
       const base = yield* temporaryDirectory;
@@ -504,7 +507,10 @@ describe.skipIf(!NodeFS.existsSync(BIN))("built server", () => {
       );
       const pausePath = NodePath.join(base, "pause");
       NodeFS.writeFileSync(pausePath, "");
-      const extra = { T3CODE_HERMES_TEST_INGEST_PAUSE_PATH: pausePath };
+      const extra = {
+        T3CODE_HERMES_ALLOW_TEST_HOOKS: "1",
+        T3CODE_HERMES_TEST_INGEST_PAUSE_PATH: pausePath,
+      };
 
       const killed = yield* spawnServer(base, extra);
       expect(yield* Effect.promise(() => killed.printed(INGEST_MARKER)), killed.output()).toBe(

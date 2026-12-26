@@ -62,6 +62,26 @@ const modes = {
     report("failed", [{ ...noticed, failureDetails }]);
     return 1;
   },
+  unnamedErrorDetail: () => {
+    const failureDetails = [{ message: "Error: the store is closed" }];
+    report("failed", [{ ...noticed, failureDetails }]);
+    return 1;
+  },
+  unnamedTypeErrorDetail: () => {
+    const failureDetails = [{ message: "TypeError: x is not a function" }];
+    report("failed", [{ ...noticed, failureDetails }]);
+    return 1;
+  },
+  unexplainedDetail: () => {
+    report("failed", [{ ...noticed, failureDetails: [{}, { message: "boom" }] }]);
+    return 1;
+  },
+  assertionDetails: () => {
+    const failureDetails = [{}, { message: "expected 1 to be 2" }];
+    const failureMessages = [...noticed.failureMessages, ...noticed.failureMessages];
+    report("failed", [{ ...noticed, failureMessages, failureDetails }]);
+    return 1;
+  },
   nodeAssert: () => (report("failed", [failed("AssertionError [ERR_ASSERTION]: 1 == 2")]), 1),
   importInTest: () =>
     (report("failed", [failed("Error [ERR_MODULE_NOT_FOUND]: no such file './gone.ts'")]), 1),
@@ -192,6 +212,9 @@ describe("mutation-runner", () => {
     ["errorMentioningAssertion", "crash"],
     ["errorAfterAssertion", "crash"],
     ["nonAssertionDetail", "crash"],
+    ["unnamedErrorDetail", "crash"],
+    ["unnamedTypeErrorDetail", "crash"],
+    ["unexplainedDetail", "crash"],
     ["importInTest", "compile_error"],
     ["importInFile", "compile_error"],
     ["importInLog", "compile_error"],
@@ -221,8 +244,8 @@ describe("mutation-runner", () => {
     },
   );
 
-  it("counts a failure of node:assert as an assertion", () => {
-    const { status, summary } = run([mutation("nodeAssert")]);
+  it.each(["nodeAssert", "assertionDetails"])("counts %s as an assertion", (mode) => {
+    const { status, summary } = run([mutation(mode)]);
     expect(status).toBe(0);
     expect(summary).toMatchObject({ status: "PASS", total: 1, killed: 1 });
   });

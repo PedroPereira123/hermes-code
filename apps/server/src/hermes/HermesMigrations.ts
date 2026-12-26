@@ -60,6 +60,49 @@ export function readSqliteUserVersion(dbPath: string): number | null {
   return header.readUInt32BE(USER_VERSION_OFFSET);
 }
 
+const WAL_HEADER_BYTES = 32;
+const WAL_FRAME_HEADER_BYTES = 24;
+const WAL_MAGICS = [0x377f0682, 0x377f0683];
+
+/**
+ * Reads the version that the newest committed header in the WAL holds, or `null` without one. It
+ * reads plain bytes, because opening the database would create side files and recover the WAL.
+ */
+export function readSqliteWalUserVersion(dbPath: string): number | null {
+  const walPath = `${dbPath}-wal`;
+  if (!NodeFS.existsSync(walPath)) return null;
+  const file = NodeFS.openSync(walPath, "r");
+  try {
+    const header = Buffer.alloc(WAL_HEADER_BYTES);
+    if (NodeFS.readSync(file, header, 0, WAL_HEADER_BYTES, 0) < WAL_HEADER_BYTES) return null;
+    const pageSize = header.readUInt32BE(8);
+    const validPageSize =
+      pageSize >= 512 && pageSize <= 65_536 && (pageSize & (pageSize - 1)) === 0;
+    if (!WAL_MAGICS.includes(header.readUInt32BE(0)) || !validPageSize) return null;
+
+    const salts = header.subarray(16, 24);
+    const { size } = NodeFS.fstatSync(file);
+    const frameSize = WAL_FRAME_HEADER_BYTES + pageSize;
+    const frame = Buffer.alloc(WAL_FRAME_HEADER_BYTES + HEADER_BYTES);
+    let written: number | null = null;
+    let committed: number | null = null;
+    for (let at = WAL_HEADER_BYTES; at + frameSize <= size; at += frameSize) {
+      if (NodeFS.readSync(file, frame, 0, frame.length, at) < frame.length) break;
+      // Frames of an earlier WAL generation keep their old salts, and SQLite stops there as well.
+      if (!frame.subarray(8, 16).equals(salts)) break;
+      const page = frame.subarray(WAL_FRAME_HEADER_BYTES);
+      if (frame.readUInt32BE(0) === 1 && page.toString("latin1", 0, MAGIC.length) === MAGIC) {
+        written = page.readUInt32BE(USER_VERSION_OFFSET);
+      }
+      // Only the last frame of a transaction holds a database size. SQLite drops what follows it.
+      if (frame.readUInt32BE(4) !== 0) committed = written;
+    }
+    return committed;
+  } finally {
+    NodeFS.closeSync(file);
+  }
+}
+
 export function assertSupportedSchema(userVersion: number | null): void {
   if (userVersion !== null && userVersion > CURRENT_SCHEMA_VERSION) {
     throw new HermesNewerSchemaError({ found: userVersion, supported: CURRENT_SCHEMA_VERSION });
@@ -204,7 +247,7 @@ export function runHermesMigrations(
   db: NodeSqlite.DatabaseSync,
   { nowIso, failAtMigration }: HermesMigrationOptions,
 ): void {
-  // After a crash, the newest header may still be in the WAL, where the first check cannot see it.
+  // The files were checked before they were opened. This asks SQLite itself, as a second defense.
   const userVersion = Number(db.prepare("PRAGMA user_version").get()?.user_version);
   assertSupportedSchema(userVersion);
   const applied = appliedVersions(db);

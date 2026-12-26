@@ -73,7 +73,11 @@ import type {
   RecordCollection,
   StoredProject,
 } from "./HermesRepository.ts";
-import { HermesBackupNotFoundError, type HermesDatabase } from "./HermesSqlite.ts";
+import {
+  HermesBackupNotFoundError,
+  type HermesDatabase,
+  type ReconcileLinks,
+} from "./HermesSqlite.ts";
 import type { HermesCollection } from "./permissionTable.ts";
 
 type HermesMethod = keyof typeof HERMES_WS_METHODS;
@@ -1082,11 +1086,20 @@ const project = (stored: StoredProject) => ({
 
 const EVENTS_PAGE = 100;
 
+interface LiveHermesOptions {
+  /** Checks the links of a restored project against their targets. */
+  readonly reconcileLinks?: ReconcileLinks | undefined;
+}
+
+/** Nothing here can ask a target, so every link keeps the state in which it was last seen. */
+const keepLinkState: ReconcileLinks = (link) => link.state;
+
 /** The Hermes project service over its own database. */
 export function makeLiveHermesService(
   database: HermesDatabase,
   repository: HermesRepository,
   clock: ClockPort,
+  { reconcileLinks = keepLinkState }: LiveHermesOptions = {},
 ): HermesService["Service"] {
   const beginCall = (
     method: WriteMethod,
@@ -1279,8 +1292,8 @@ export function makeLiveHermesService(
         reason: `backup_refused: ${problems.join(", ")}`,
       });
     }
-    const report = database.restoreBackupInPlace(projectId, backupId, now);
-    // The restored copy has a new lineage and no retry keys, so this entry starts them again.
+    const report = database.restoreBackupInPlace(projectId, backupId, now, reconcileLinks);
+    // The restored project has a new lineage and no retry keys, so this entry starts them again.
     return recordBackupAct(call, input, `Backup restaurado · ${backupId}`, (revision) => ({
       ...report,
       revision,

@@ -12,10 +12,14 @@ import type { HERMES_WS_METHODS } from "@t3tools/contracts/hermesRpc";
 import type { ClockPort } from "@t3tools/hermes-core/ports";
 import * as Effect from "effect/Effect";
 
-import type { HermesSession } from "./authorize.ts";
+import {
+  authorizeHermesOperation,
+  isRecordAuthorization,
+  type HermesSession,
+} from "./authorize.ts";
 import { makeHermesRepository } from "./HermesRepository.ts";
 import { makeLiveHermesService, type HermesService } from "./HermesService.ts";
-import { openHermesDatabase } from "./HermesSqlite.ts";
+import { openHermesDatabase, type ReconcileLinks } from "./HermesSqlite.ts";
 
 export const NOW = "2026-01-02T03:04:05.000Z";
 const NOW_MS = 1_767_323_045_000;
@@ -26,6 +30,30 @@ export const operator: HermesSession = {
   method: "bearer-access-token",
   scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
 };
+
+/** Lets a test write what no method creates yet, such as a link. */
+export const authorization = () => {
+  const decided = authorizeHermesOperation({
+    session: operator,
+    collection: "projects",
+    action: "create",
+    projectId: "p1",
+    fields: { name: "Projeto" },
+  });
+  if (!isRecordAuthorization(decided)) throw new Error("The test session must be able to write");
+  return decided;
+};
+
+export const link = (id: string, githubRef: string, p = "p1") => ({
+  id,
+  p,
+  node: "n1",
+  githubRef,
+  notionRef: "",
+  doc: "",
+  decision: "",
+  evidence: "",
+});
 
 /** Assembled here so that no file in the repository holds anything shaped like a credential. */
 export const SECRETS = {
@@ -90,14 +118,17 @@ export const tryLockInOtherProcess = (stateDir: string): string =>
 export const openDatabase = (stateDir: string, options: { failAtMigration?: number } = {}) =>
   openHermesDatabase(stateDir, { nowIso: NOW, ...options });
 
-export const openHermes = Effect.fn("openHermes")(function* (stateDir?: string) {
+export const openHermes = Effect.fn("openHermes")(function* (
+  stateDir?: string,
+  options: { readonly reconcileLinks?: ReconcileLinks } = {},
+) {
   const directory = stateDir ?? (yield* temporaryDirectory);
   const database = yield* Effect.acquireRelease(
     Effect.sync(() => openDatabase(directory)),
     (opened) => Effect.sync(() => void opened.close()),
   );
   const repository = makeHermesRepository(database, clock);
-  const service = makeLiveHermesService(database, repository, clock);
+  const service = makeLiveHermesService(database, repository, clock, options);
   return { stateDir: directory, database, repository, service };
 });
 

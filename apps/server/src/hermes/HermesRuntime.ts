@@ -26,8 +26,9 @@ const INGEST_EVENTS = 20;
 const INGEST_PAUSE_AT = 5;
 
 /**
- * Test only, and reached only when `T3CODE_HERMES_TEST_INGEST_PAUSE_PATH` is set. While that file
- * exists, the server stops inside the transaction of the fifth event, so a test can kill it there.
+ * Test only, and reached only when test hooks are allowed and `T3CODE_HERMES_TEST_INGEST_PAUSE_PATH`
+ * is set. While that file exists, the server stops inside the transaction of the fifth event, so a
+ * test can kill it there.
  */
 function ingestForCrashTest(repository: HermesRepository, pausePath: string, at: string): void {
   const events = Array.from({ length: INGEST_EVENTS }, (_, index) => ({
@@ -74,8 +75,11 @@ export const layer = Layer.unwrap(
       nowMs,
       nowIso: () => DateTime.formatIso(DateTime.makeUnsafe(nowMs())),
     };
-    const failMigration = env.T3CODE_HERMES_TEST_FAIL_MIGRATION === "1";
-    const pausePath = env.T3CODE_HERMES_TEST_INGEST_PAUSE_PATH;
+    // Both must be set, so a variable left over in a real environment never writes test data.
+    const testHooks =
+      env.T3CODE_ISOLATED_ENVIRONMENT === "1" && env.T3CODE_HERMES_ALLOW_TEST_HOOKS === "1";
+    const failMigration = testHooks && env.T3CODE_HERMES_TEST_FAIL_MIGRATION === "1";
+    const pausePath = testHooks ? env.T3CODE_HERMES_TEST_INGEST_PAUSE_PATH : undefined;
 
     const opened = yield* Effect.acquireRelease(
       Effect.sync(() => {

@@ -10,12 +10,15 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 
+import type { HermesLinkState } from "./HermesSqlite.ts";
 import {
   NOW,
   SECRETS,
+  authorization,
   call,
   countEvents,
   dumpRows,
+  link,
   makeClient,
   moduleUrl,
   openHermes,
@@ -542,6 +545,207 @@ describe("retries", () => {
         error: { reason: "forbidden_transition" },
       });
       expect(countEvents(database.db)).toBe(events);
+    }),
+  );
+});
+
+describe("retries under other conditions", () => {
+  it.effect("NB-03 does not answer one subject with what another one received", () =>
+    Effect.gen(function* () {
+      const { service, database } = yield* openHermes();
+      const client = makeClient(service, "p1");
+      yield* client.create();
+      const input = client.input({ data: { title: "Compartilhada", parent: "p1" } });
+      const first = yield* call(service, "nodesCreate", input);
+      expect(first.tag).toBe("ok");
+      const settled = dumpRows(database.db);
+
+      const second = { ...operator, subject: "outro-operador" };
+      expect(yield* call(service, "nodesCreate", input, second)).toMatchObject({
+        tag: "HermesConflictError",
+        error: { collection: "projects" },
+      });
+      const denied = yield* call(service, "nodesCreate", input, {
+        ...second,
+        scopes: readOnly.scopes,
+      });
+      expect(denied).toMatchObject({
+        tag: "HermesAuthorizationError",
+        error: { reason: "missing_scope" },
+      });
+      expect(dumpRows(database.db)).toEqual(settled);
+
+      const current = { ...input, expectedRevision: first.value.revision };
+      const own = yield* call(service, "nodesCreate", current, second);
+      expect(own.tag).toBe("ok");
+      expect(recordId(own)).not.toBe(recordId(first));
+      const kept = database.db
+        .prepare("SELECT subject FROM hermes_idempotency WHERE idempotency_key = ? ORDER BY rowid")
+        .all(input.idempotencyKey);
+      expect(kept.map(({ subject }) => subject)).toEqual([operator.subject, second.subject]);
+      expect(yield* call(service, "nodesCreate", input)).toEqual(first);
+      expect(yield* call(service, "nodesCreate", current, second)).toEqual(own);
+    }),
+  );
+
+  it.effect("NB-03 repeats an answer from before GitHub took the step over, and no change", () =>
+    Effect.gen(function* () {
+      const { service, mine, database } = yield* twoProjects();
+      const input = mine.client.input({ id: mine.node, patch: { title: "Antes do GitHub" } });
+      const first = yield* call(service, "nodesUpdate", input);
+      expect(first.tag).toBe("ok");
+      yield* mine.client.refresh();
+      database.db
+        .prepare(
+          `UPDATE hermes_nodes SET data_json = json_set(data_json, '$.title', 'Do GitHub',
+             '$.external', json('{"connectionId":"con-1"}')) WHERE id = ?`,
+        )
+        .run(mine.node);
+      const imported = dumpRows(database.db);
+
+      expect(yield* call(service, "nodesUpdate", input)).toEqual(first);
+      expect(dumpRows(database.db)).toEqual(imported);
+      const { id, patch } = input;
+      expect(yield* mine.client.write("nodesUpdate", { id, patch })).toMatchObject({
+        tag: "HermesAuthorizationError",
+        error: { reason: "locked_by_origin", path: "title" },
+      });
+      expect(dumpRows(database.db)).toEqual(imported);
+    }),
+  );
+});
+
+describe("restore", () => {
+  it.effect("B-01 restores one project while the other one keeps working", () =>
+    Effect.gen(function* () {
+      const { service, mine, foreign, database, stateDir } = yield* twoProjects();
+      const { client } = mine;
+      const original = yield* client.read("roadmapGet");
+      const { value: backup } = yield* client.write("backupCreate");
+      yield* client.refresh();
+      const old = { ...client.position };
+      yield* client.write("nodesUpdate", { id: mine.node, patch: { title: "Mudada" } });
+      yield* client.write("evidenceDelete", { id: mine.evidence });
+      yield* foreign.client.write("nodesUpdate", {
+        id: foreign.node,
+        patch: { title: "Alheia mudada" },
+      });
+      const stale = client.input({ data: { title: "Antiga", parent: "p1" } });
+      const untouched = yield* foreign.client.read("roadmapGet");
+      const events = dumpRows(database.db).hermes_events ?? [];
+
+      const { backupId } = backup;
+      const restored = yield* client.write("backupRestore", { backupId });
+      expect(restored).toMatchObject({ tag: "ok", value: { previousLineageId: old.lineageId } });
+      const { value: roadmap } = yield* client.read("roadmapGet");
+      const { lineageId, revision, ...content } = original.value;
+      expect(roadmap).toMatchObject(content);
+      expect(roadmap.lineageId).toBe(restored.value.lineageId);
+      expect(roadmap.lineageId).not.toBe(lineageId);
+      expect(roadmap.revision).toBe(restored.value.revision);
+      expect(roadmap.revision).toBeGreaterThan(revision);
+
+      const kept = dumpRows(database.db).hermes_events ?? [];
+      expect(kept.slice(0, events.length)).toEqual(events);
+      expect(kept).toHaveLength(events.length + 1);
+      const { value: page } = yield* client.read("eventsList", { limit: 200 });
+      expect(restored.value.records.events).toBe(page.events.length);
+      expect((yield* call(service, "nodesCreate", stale)).tag).toBe("HermesLineageError");
+      const renewed = { ...stale, idempotencyKey: "nova", expectedRevision: roadmap.revision };
+      expect((yield* call(service, "nodesCreate", renewed)).tag).toBe("HermesLineageError");
+      expect(countEvents(database.db)).toBe(kept.length);
+
+      expect(yield* foreign.client.read("roadmapGet")).toEqual(untouched);
+      const position = { ...foreign.client.position };
+      const data = { title: "Segue", parent: "p2" };
+      expect(yield* foreign.client.write("nodesCreate", { data })).toMatchObject({
+        tag: "ok",
+        value: { lineageId: position.lineageId, revision: position.expectedRevision + 1 },
+      });
+      const saved = NodeFS.readdirSync(stateDir).filter((name) => name.includes("before-restore"));
+      expect(saved).toHaveLength(1);
+    }),
+  );
+
+  const putLinks = (
+    { repository }: Pick<Seeded, "repository">,
+    projectId: string,
+    refs: ReadonlyArray<string>,
+  ) =>
+    repository.withTransaction({ projectId }, (tx) => {
+      tx.authorize(authorization());
+      for (const [index, ref] of refs.entries()) {
+        const record = link(`l${index + 1}`, ref, projectId);
+        tx.links.put({ projectId, record, expectedRevision: null });
+      }
+    });
+
+  it.effect("NB-02 checks the links of the restored project, and only those", () =>
+    Effect.gen(function* () {
+      const states = new Map<string, HermesLinkState>([
+        ["dono/repo#1", "orphan"],
+        ["dono/repo#2", "unavailable"],
+      ]);
+      const asked = new Set<string>();
+      const hermes = yield* openHermes(undefined, {
+        reconcileLinks({ projectId, externalId }) {
+          asked.add(projectId);
+          return states.get(externalId) ?? "active";
+        },
+      });
+      const { service, database } = hermes;
+      const client = makeClient(service, "p1");
+      yield* client.create();
+      yield* makeClient(service, "p2").create();
+      putLinks(hermes, "p1", ["dono/repo#1", "dono/repo#2", "dono/repo#3"]);
+      putLinks(hermes, "p2", ["dono/repo#1"]);
+      const links = () =>
+        database.db
+          .prepare(
+            "SELECT project_id, id, state, last_known_json FROM hermes_links ORDER BY project_id, id",
+          )
+          .all();
+      const known = links();
+      yield* client.refresh();
+      const { backupId } = (yield* client.write("backupCreate")).value;
+      yield* client.refresh();
+
+      const input = client.input({ backupId });
+      const first = yield* call(service, "backupRestore", input);
+      expect(first.tag).toBe("ok");
+      const expected = ["orphan", "unavailable", "active", "active"];
+      expect(links()).toEqual(known.map((row, index) => ({ ...row, state: expected[index] })));
+      expect([...asked]).toEqual(["p1"]);
+      expect((yield* client.read("projectsGet")).value.linkState).toBe("unavailable");
+
+      yield* client.refresh();
+      const settled = links();
+      expect((yield* client.write("backupRestore", { backupId })).tag).toBe("ok");
+      expect(links()).toEqual(settled);
+
+      // The first request names the lineage that its own restore ended, so it cannot run again.
+      const rows = dumpRows(database.db);
+      expect((yield* call(service, "backupRestore", input)).tag).toBe("HermesLineageError");
+      expect(dumpRows(database.db)).toEqual(rows);
+    }),
+  );
+
+  it.effect("NB-02 keeps an unavailable link as it was when nothing can check it", () =>
+    Effect.gen(function* () {
+      const hermes = yield* openHermes();
+      const { service, repository, database } = hermes;
+      const client = makeClient(service, "p1");
+      yield* client.create();
+      putLinks(hermes, "p1", ["dono/repo#1"]);
+      repository.reconcileLinks(() => "unavailable");
+      const links = () => dumpRows(database.db).hermes_links;
+      const before = links();
+      yield* client.refresh();
+      const { backupId } = (yield* client.write("backupCreate")).value;
+      yield* client.refresh();
+      expect((yield* client.write("backupRestore", { backupId })).tag).toBe("ok");
+      expect(before).toMatchObject([{ state: "unavailable" }]);
+      expect(links()).toEqual(before);
     }),
   );
 });

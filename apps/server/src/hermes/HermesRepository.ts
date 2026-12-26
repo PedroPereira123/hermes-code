@@ -90,7 +90,7 @@ interface IngestionResult {
 
 export interface HermesRepository extends HermesRepositoryPort {
   withTransaction<T>(scope: ProjectScope, work: (transaction: HermesStoreTransaction) => T): T;
-  /** Reads without a write lock. The transaction it hands over refuses every write. */
+  /** Reads one snapshot without a write lock. The transaction it hands over refuses every write. */
   read<T>(scope: ProjectScope, work: (transaction: HermesStoreTransaction) => T): T;
   listProjects(): ReadonlyArray<StoredProject>;
   /** Returns how many links changed. Repeating it with the same answers changes none. */
@@ -479,6 +479,18 @@ export function makeHermesRepository(database: HermesDatabase, clock: ClockPort)
     }
   };
 
+  /** Every query of `work` sees the same commit, even if another connection writes meanwhile. */
+  const inSnapshot = <T>(work: (db: NodeSqlite.DatabaseSync) => T): T => {
+    const { db } = database;
+    if (db.isTransaction) return work(db);
+    db.exec("BEGIN");
+    try {
+      return work(db);
+    } finally {
+      if (db.isTransaction) db.exec("COMMIT");
+    }
+  };
+
   const ingest = (
     db: NodeSqlite.DatabaseSync,
     streamId: string,
@@ -512,9 +524,19 @@ export function makeHermesRepository(database: HermesDatabase, clock: ClockPort)
           end();
         }
       }),
-    read: (scope, work) => work(makeTransaction(database.db, scope, clock).transaction),
+    read: (scope, work) =>
+      inSnapshot((db) => {
+        const { transaction, end } = makeTransaction(db, scope, clock);
+        try {
+          return work(transaction);
+        } finally {
+          end();
+        }
+      }),
     listProjects: () =>
-      database.db.prepare("SELECT * FROM hermes_projects ORDER BY rowid").all().map(storedProject),
+      inSnapshot((db) =>
+        db.prepare("SELECT * FROM hermes_projects ORDER BY rowid").all().map(storedProject),
+      ),
     reconcileLinks: (reconcile) => reconcileHermesLinks(database.db, reconcile, clock.nowIso()),
     // It writes only events and the cursor. No ingested event can move execution, review, or
     // approval, because nothing here touches those records.

@@ -13,6 +13,9 @@ const COMPILE_ERROR =
   /SyntaxError|Transform failed|PARSE_ERROR|Failed to parse|Failed to resolve import|ERR_MODULE_NOT_FOUND|Cannot find (?:module|package)|does not provide an export/i;
 const TEST_TIMEOUT = /(?:Test|Hook) timed out in/;
 const ASSERTION_HEADER = /^\s*(?:AssertionError(?:\s+\[ERR_ASSERTION\])?|ExpectError)(?::|\s*$)/;
+/** Reporters may drop the name and the code, and then only the text tells what was thrown. */
+const NON_ASSERTION_ERROR_HEADER =
+  /^\s*(?:(?!AssertionError\b|ExpectError\b)(?:[A-Z]\w*)?Error|DOMException)(?:\s+\[\w+\])?:/;
 /** How long a killed suite may take to exit before the runner stops waiting for it. */
 const KILL_GRACE_MS = 5_000;
 const isWindows = NodePath.sep === "\\";
@@ -207,24 +210,23 @@ const isAssertionDetail = (detail) =>
   detail?.name === "ExpectError" ||
   detail?.code === "ERR_ASSERTION";
 
+const isForeignDetail = (detail) =>
+  ((detail?.name !== undefined || detail?.code !== undefined) && !isAssertionDetail(detail)) ||
+  (typeof detail?.message === "string" && NON_ASSERTION_ERROR_HEADER.test(detail.message));
+const showsAssertion = (detail) =>
+  isAssertionDetail(detail) ||
+  (typeof detail?.message === "string" && isAssertionMessage(detail.message));
+
 /** Every failure on the test must itself be an assertion failure, not a runtime or mixed error. */
 const isAssertionFailure = (test) => {
   const messages = messagesOf(test);
   const details = detailsOf(test);
   if (messages.length === 0 && details.length === 0) return false;
   if (messages.length > 0 && !messages.every(isAssertionMessage)) return false;
-  if (details.length > 0) {
-    if (messages.length === 0) return details.every(isAssertionDetail);
-    if (
-      details.some(
-        (detail) =>
-          (detail?.name !== undefined || detail?.code !== undefined) && !isAssertionDetail(detail),
-      )
-    ) {
-      return false;
-    }
-  }
-  return true;
+  if (details.some(isForeignDetail)) return false;
+  if (messages.length === 0) return details.every(isAssertionDetail);
+  // A detail beyond the messages has no message to vouch for it, so it must show its own.
+  return details.length <= messages.length || details.every(showsAssertion);
 };
 
 /** The order matters: a process that died early may still have left a convincing report. */
