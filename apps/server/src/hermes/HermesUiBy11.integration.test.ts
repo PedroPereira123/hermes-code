@@ -497,10 +497,20 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
             viewport: { width: 1440, height: 900 },
           });
           await context.addCookies(cookies);
+          // T3 Code defaults its UI language setting to "en"; mirror a user who picked pt-BR.
+          await context.addInitScript((expectedOrigin: string) => {
+            if (window.location.origin === expectedOrigin) {
+              window.localStorage.setItem(
+                "t3code:client-settings:v1",
+                JSON.stringify({ language: "pt-BR" }),
+              );
+            }
+          }, origin);
           const page = await context.newPage();
           await page.goto(`${origin}/hermes`);
           const banner = page.getByTestId(BANNER);
           await banner.waitFor();
+          await banner.getByText(/Não armazene segredos reais/).waitFor();
           expect(await banner.textContent()).toContain("Não armazene segredos reais");
 
           await openProject(page, PARTIAL_PROJECT);
