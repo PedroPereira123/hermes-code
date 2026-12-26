@@ -612,19 +612,25 @@ jobs:
             if (result !== "success") problems.push(`job ${job}: ${result}`);
           }
           // Only the known fields are copied, so nothing else can enter the evidence through here.
-          const metricNumbers = ["writes", "p50Ms", "p95Ms", "maxMs", "rssMb"];
+          const metricChecks = {
+            writes: ({ writes }) => Number.isInteger(writes) && writes >= 200,
+            p50Ms: ({ p50Ms }) => Number.isFinite(p50Ms) && p50Ms >= 0,
+            p95Ms: ({ p50Ms, p95Ms }) => Number.isFinite(p95Ms) && p95Ms >= p50Ms,
+            maxMs: ({ p95Ms, maxMs }) => Number.isFinite(maxMs) && maxMs >= p95Ms,
+            rssMb: ({ rssMb }) => Number.isFinite(rssMb) && rssMb > 0,
+            p95AlertOver50ms: ({ p95Ms, p95AlertOver50ms }) => p95AlertOver50ms === (p95Ms > 50),
+          };
           for (const os of ["ubuntu-latest", "windows-2025"]) {
             const file = `hermes-load-metrics-${os}.json`;
             try {
               const source = `t2-download/t2-summary-hermes-server-${os}/hermes-load-metrics.json`;
               const metrics = JSON.parse(fs.readFileSync(source, "utf8"));
-              const invalid = metricNumbers.filter((key) => !Number.isFinite(metrics[key]));
-              if (typeof metrics.p95AlertOver50ms !== "boolean") invalid.push("p95AlertOver50ms");
+              const invalid = Object.keys(metricChecks).filter((key) => !metricChecks[key](metrics));
               if (invalid.length > 0) {
                 problems.push(`${file}: invalid ${invalid.join(", ")}`);
                 continue;
               }
-              const kept = [...metricNumbers, "p95AlertOver50ms"].map((key) => [key, metrics[key]]);
+              const kept = Object.keys(metricChecks).map((key) => [key, metrics[key]]);
               fs.writeFileSync(`t2-evidence/${file}`, JSON.stringify(Object.fromEntries(kept), null, 2) + "\n");
             } catch {
               problems.push(`${file}: missing or unreadable`);

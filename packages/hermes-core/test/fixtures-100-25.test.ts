@@ -6,6 +6,7 @@ import { addEvidence, createApproval, decideApproval } from "../src/ops.ts";
 import { progressOf } from "../src/progress.ts";
 import { isComplete } from "../src/states.ts";
 import type { HermesNode } from "../src/types.ts";
+import { validate } from "../src/validate.ts";
 import { EXECUTED, nodeById, testNode, testState } from "./support/state.ts";
 import { FIXED_ISO, createTestDeps } from "./support/testPorts.ts";
 
@@ -146,6 +147,7 @@ describe("execution and completion are separate measures", () => {
     NodeAssert.equal(nodeById(s, "g").approval, "approved");
     NodeAssert.equal(progressOf(s, "g").formalState, "complete");
     NodeAssert.equal(progressOf(s, "top").complete, true);
+    NodeAssert.deepEqual(validate(s, ["x"]), []);
     NodeAssert.equal(
       nextActions(s, "x", Date.parse(FIXED_ISO)).groups.ready.some(
         (item) => item.node.id === "after",
@@ -178,6 +180,8 @@ describe("execution and completion are separate measures", () => {
     decideApproval(s, parentReq.id, "Aprovar", "Ainda cedo", deps);
     NodeAssert.equal(nodeById(s, "parent").approval, "awaiting");
     NodeAssert.equal(progressOf(s, "parent").formalState, "open");
+    NodeAssert.equal(parentReq.status, "Aguardando aprovação");
+    NodeAssert.equal(parentReq.history?.length, 0);
 
     const subReq = createApproval(
       s,
@@ -207,6 +211,7 @@ describe("execution and completion are separate measures", () => {
     decideApproval(s, parentRetry.id, "Aprovar", "Agora completo", deps);
     NodeAssert.equal(nodeById(s, "parent").approval, "approved");
     NodeAssert.equal(progressOf(s, "parent").formalState, "complete");
+    NodeAssert.deepEqual(validate(s, ["x"]), []);
   });
 
   it("incidental evidence warns without invalidating an accepted node", () => {

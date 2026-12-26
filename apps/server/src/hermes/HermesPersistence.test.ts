@@ -12,7 +12,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as ServerConfig from "../config.ts";
-import { CURRENT_SCHEMA_VERSION, readSqliteUserVersion } from "./HermesMigrations.ts";
+import {
+  CURRENT_SCHEMA_VERSION,
+  readSqliteUserVersion,
+  readSqliteWalUserVersion,
+} from "./HermesMigrations.ts";
 import type { HermesStoreTransaction } from "./HermesRepository.ts";
 import * as HermesRuntime from "./HermesRuntime.ts";
 import { HermesService } from "./HermesService.ts";
@@ -107,6 +111,36 @@ function editManifest(path: string, change: Record<string, unknown>): void {
   NodeFS.writeFileSync(path, JSON.stringify({ ...manifest, ...change }));
 }
 
+const WAL_HEADER = 32;
+const frameSizeOf = (wal: Buffer) => 24 + wal.readUInt32BE(8);
+
+/** Signs a changed WAL again, in either word order, the way SQLite would have written it. */
+function sealWal(wal: Buffer, bigEndian = false): Buffer {
+  let s1 = 0;
+  let s2 = 0;
+  const word = (at: number) => (bigEndian ? wal.readUInt32BE(at) : wal.readUInt32LE(at));
+  const add = (from: number, to: number) => {
+    for (let at = from; at < to; at += 8) {
+      s1 = (s1 + word(at) + s2) >>> 0;
+      s2 = (s2 + word(at + 4) + s1) >>> 0;
+    }
+  };
+  const sign = (at: number) => {
+    wal.writeUInt32BE(s1, at);
+    wal.writeUInt32BE(s2, at + 4);
+  };
+  wal.writeUInt32BE(bigEndian ? 0x377f0683 : 0x377f0682, 0);
+  add(0, 24);
+  sign(24);
+  const frameSize = frameSizeOf(wal);
+  for (let at = WAL_HEADER; at + frameSize <= wal.length; at += frameSize) {
+    add(at, at + 8);
+    add(at + 24, at + frameSize);
+    sign(at + 16);
+  }
+  return wal;
+}
+
 describe("migrations", () => {
   it.effect("HC3-E1 creates the schema once and leaves the T3 database alone", () =>
     Effect.gen(function* () {
@@ -199,10 +233,67 @@ describe("migrations", () => {
 
       // Without the commit mark, the crash came before the commit, so the new schema never applied.
       const wal = NodeFS.readFileSync(`${databasePath(crashed)}-wal`);
-      const frameSize = 24 + wal.readUInt32BE(8);
-      for (let at = 32; at < wal.length; at += frameSize) wal.writeUInt32BE(0, at + 4);
-      NodeFS.writeFileSync(`${databasePath(crashed)}-wal`, wal);
+      const frameSize = frameSizeOf(wal);
+      for (let at = WAL_HEADER; at < wal.length; at += frameSize) wal.writeUInt32BE(0, at + 4);
+      NodeFS.writeFileSync(`${databasePath(crashed)}-wal`, sealWal(wal));
       expect(openDatabase(crashed).close()).toBe(true);
+    }),
+  );
+
+  const flip = (wal: Buffer, at: number) => {
+    wal.writeUInt8(wal.readUInt8(at) ^ 0xff, at);
+    return wal;
+  };
+  const WAL_CASES: ReadonlyArray<
+    readonly [name: string, change: (wal: Buffer) => Buffer, version: number | null]
+  > = [
+    ["as SQLite wrote it", (wal) => wal, 99],
+    ["signed again", (wal) => sealWal(wal), 99],
+    ["signed in the other word order", (wal) => sealWal(wal, true), 99],
+    ["with a damaged header checksum", (wal) => flip(wal, 24), null],
+    ["with a damaged header", (wal) => flip(wal, 12), null],
+    ["with a damaged first page", (wal) => flip(wal, WAL_HEADER + 24 + 200), null],
+    ["with a damaged first frame checksum", (wal) => flip(wal, WAL_HEADER + 16), null],
+    ["with a damaged last page", (wal) => flip(wal, wal.length - 1), 1],
+    [
+      "with a last frame that another checksum continues",
+      (wal) => {
+        const alone = sealWal(
+          Buffer.concat([wal.subarray(0, 32), wal.subarray(-frameSizeOf(wal))]),
+        );
+        return Buffer.concat([wal.subarray(0, -frameSizeOf(wal)), alone.subarray(32)]);
+      },
+      1,
+    ],
+  ];
+
+  it.effect.each(WAL_CASES)("NB-02 reads a WAL %s as SQLite does", ([, change, version]) =>
+    Effect.gen(function* () {
+      const live = yield* temporaryDirectory;
+      const crashed = yield* temporaryDirectory;
+      const witness = yield* temporaryDirectory;
+      openDatabase(live).close();
+      const main = NodeFS.readFileSync(databasePath(live));
+      const wal = withSqlite(databasePath(live), (db) => {
+        db.exec("CREATE TABLE extra (id)");
+        db.exec("PRAGMA user_version = 99");
+        return change(NodeFS.readFileSync(`${databasePath(live)}-wal`));
+      });
+      for (const directory of [crashed, witness]) {
+        NodeFS.writeFileSync(databasePath(directory), main);
+        NodeFS.writeFileSync(`${databasePath(directory)}-wal`, wal);
+      }
+      expect(readSqliteWalUserVersion(databasePath(crashed))).toBe(version);
+      const recovered = withSqlite(databasePath(witness), (db) =>
+        Number(db.prepare("PRAGMA user_version").get()?.user_version),
+      );
+      expect(recovered).toBe(version ?? CURRENT_SCHEMA_VERSION);
+
+      const before = fingerprint(crashed);
+      if (version === 99) {
+        expect(tagOf(() => openDatabase(crashed))).toBe("HermesNewerSchemaError");
+        expect(fingerprint(crashed)).toEqual(before);
+      } else expect(openDatabase(crashed).close()).toBe(true);
     }),
   );
 
@@ -785,6 +876,71 @@ describe("backup and restore", () => {
     }),
   );
 
+  it.effect("B-03 undoes the whole restore when its audit fails", () =>
+    Effect.gen(function* () {
+      const { repository, database, client } = yield* withBackup();
+      repository.withTransaction({ projectId: "p1" }, (tx) => {
+        tx.authorize(authorization());
+        const record = link("l1", "dono/repo#1");
+        tx.links.put({ projectId: "p1", record, expectedRevision: null });
+      });
+      yield* client.refresh();
+      const { value } = yield* client.write("backupCreate");
+      yield* client.refresh();
+      const before = dumpRows(database.db);
+      const restore = (audit: Parameters<typeof database.restoreBackupInPlace>[4]) =>
+        database.restoreBackupInPlace("p1", String(value.backupId), LATER, () => "orphan", audit);
+      const seen: Array<unknown> = [];
+      const stop = () => {
+        const [stored] = dumpRows(database.db).hermes_projects ?? [];
+        seen.push(database.db.isTransaction, stored);
+        throw new Error("no audit");
+      };
+      const record = () => expect.unreachable("The audit must not run");
+      expect(tagOf(() => restore({ onBeforeAudit: stop, record }))).toBe("Error: no audit");
+      expect(tagOf(() => restore({ record: stop }))).toBe("Error: no audit");
+      const [inTransaction, stored] = seen;
+      expect(inTransaction).toBe(true);
+      expect(stored).not.toMatchObject({ lineage_id: client.position.lineageId });
+      expect(dumpRows(database.db)).toEqual(before);
+      expect(tagOf(() => repository.joinTransaction({ projectId: "p1" }, () => "x"))).toBe(
+        "HermesUnauthorizedWriteError",
+      );
+      const data = { title: "Segue", parent: "p1" };
+      expect((yield* client.write("nodesCreate", { data })).tag).toBe("ok");
+    }),
+  );
+
+  it.effect("NB-04 reports the links of an offline restore", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* temporaryDirectory;
+      const backupId = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { repository, client } = yield* withBackup(stateDir);
+          repository.withTransaction({ projectId: "p1" }, (tx) => {
+            tx.authorize(authorization());
+            for (const id of ["l1", "l2", "l3"]) {
+              const record = link(id, `dono/repo#${id.slice(1)}`);
+              tx.links.put({ projectId: "p1", record, expectedRevision: null });
+            }
+          });
+          yield* client.refresh();
+          return String((yield* client.write("backupCreate")).value.backupId);
+        }),
+      );
+      const states: Record<string, HermesLinkState> = { l1: "orphan", l2: "unavailable" };
+      const reconcileLinks = ({ id }: { readonly id: string }) => states[id] ?? "active";
+      expect(restoreBackupOffline(stateDir, backupId, LATER, { reconcileLinks })).toMatchObject({
+        linkReport: { active: 1, orphan: 1, unavailable: 1 },
+      });
+      expect(restoreBackupOffline(stateDir, backupId, LATER).linkReport).toEqual({
+        active: 3,
+        orphan: 0,
+        unavailable: 0,
+      });
+    }),
+  );
+
   it.effect("reconciles links after a restore and keeps what was last known", () =>
     Effect.gen(function* () {
       const { repository, database, client } = yield* withBackup();
@@ -795,8 +951,12 @@ describe("backup and restore", () => {
       });
       yield* client.refresh();
       const backup = yield* client.write("backupCreate");
+      const asked: Array<boolean> = [];
       const restore = (state: HermesLinkState) =>
-        database.restoreBackupInPlace("p1", String(backup.value.backupId), LATER, () => state);
+        database.restoreBackupInPlace("p1", String(backup.value.backupId), LATER, () => {
+          asked.push(database.db.isTransaction);
+          return state;
+        });
       const links = () =>
         database.db.prepare("SELECT id, state, last_known_json FROM hermes_links").all();
 
@@ -805,8 +965,12 @@ describe("backup and restore", () => {
       expect(unavailable).toMatchObject([{ id: "l1", state: "unavailable" }]);
       restore("unavailable");
       expect(links()).toEqual(unavailable);
-      restore("orphan");
+      const none = { active: 0, orphan: 0, unavailable: 0 };
+      expect(restore("orphan").linkReport).toEqual({ ...none, orphan: 1 });
       expect(links()).toMatchObject([{ id: "l1", state: "orphan" }]);
+      expect(restore("active").linkReport).toEqual({ ...none, active: 1 });
+      // Asking may take long or fail, so it never happens while a write transaction is open.
+      expect(asked).toEqual([false, false, false, false]);
       expect(tryLockInOtherProcess(database.paths.backups.replace(/hermes-backups$/, ""))).toBe(
         "HERMES_WRITER_BUSY",
       );

@@ -305,6 +305,33 @@ describe("authorizeHermesOperation", () => {
     );
   });
 
+  it.each(["not_required", "awaiting", "approved", "rejected"])(
+    "never moves the approval of a step from %s to a verdict, or away from an approval",
+    (from) => {
+      const move = (to: string, current?: object) =>
+        authorize({
+          collection: "nodes",
+          action: "update",
+          fields: { approval: to },
+          ...(current && { current: { id: "n1", p: "p1", ...current } }),
+        });
+      for (const to of ["approved", "rejected"]) {
+        expect(move(to)).toEqual(refused("forbidden_transition", "approval"));
+        if (to === from) continue;
+        expect(move(to, { approval: from })).toEqual(refused("forbidden_transition", "approval"));
+      }
+      expect(move("awaiting", { approval: from }).allowed).toBe(from !== "approved");
+      expect(move("not_required", { approval: from }).allowed).toBe(from === "not_required");
+    },
+  );
+
+  it("allows not_required only when creating a step or keeping it as not_required", () => {
+    const create = (approval: string) =>
+      authorize({ collection: "nodes", action: "create", fields: { approval } });
+    expect(create("not_required").allowed).toBe(true);
+    expect(create("awaiting").allowed).toBe(true);
+  });
+
   it("refuses an imported verification before the record is even loaded", () => {
     const fields = { verification: "imported" };
     expect(authorize({ collection: "evidence", action: "verify", fields })).toEqual(

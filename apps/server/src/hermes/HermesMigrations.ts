@@ -62,11 +62,30 @@ export function readSqliteUserVersion(dbPath: string): number | null {
 
 const WAL_HEADER_BYTES = 32;
 const WAL_FRAME_HEADER_BYTES = 24;
-const WAL_MAGICS = [0x377f0682, 0x377f0683];
+const WAL_MAGIC_LITTLE_ENDIAN = 0x377f0682;
+const WAL_MAGIC_BIG_ENDIAN = 0x377f0683;
+
+type WalChecksum = readonly [first: number, second: number];
+
+/** The checksum of SQLite, which continues from the one before. The magic names the word order. */
+function walChecksum(bytes: Buffer, bigEndian: boolean, [first, second]: WalChecksum): WalChecksum {
+  let s1 = first;
+  let s2 = second;
+  for (let at = 0; at < bytes.length; at += 8) {
+    s1 = (s1 + (bigEndian ? bytes.readUInt32BE(at) : bytes.readUInt32LE(at)) + s2) >>> 0;
+    s2 = (s2 + (bigEndian ? bytes.readUInt32BE(at + 4) : bytes.readUInt32LE(at + 4)) + s1) >>> 0;
+  }
+  return [s1, s2];
+}
+
+/** Whatever the word order of the sum, the sum itself is stored in big-endian. */
+const holdsChecksum = (bytes: Buffer, at: number, [first, second]: WalChecksum): boolean =>
+  bytes.readUInt32BE(at) === first && bytes.readUInt32BE(at + 4) === second;
 
 /**
  * Reads the version that the newest committed header in the WAL holds, or `null` without one. It
- * reads plain bytes, because opening the database would create side files and recover the WAL.
+ * reads plain bytes, because opening the database would create side files and recover the WAL. Like
+ * that recovery, it stops at the first frame whose checksum does not hold.
  */
 export function readSqliteWalUserVersion(dbPath: string): number | null {
   const walPath = `${dbPath}-wal`;
@@ -78,12 +97,16 @@ export function readSqliteWalUserVersion(dbPath: string): number | null {
     const pageSize = header.readUInt32BE(8);
     const validPageSize =
       pageSize >= 512 && pageSize <= 65_536 && (pageSize & (pageSize - 1)) === 0;
-    if (!WAL_MAGICS.includes(header.readUInt32BE(0)) || !validPageSize) return null;
+    const magic = header.readUInt32BE(0);
+    const bigEndian = magic === WAL_MAGIC_BIG_ENDIAN;
+    if ((!bigEndian && magic !== WAL_MAGIC_LITTLE_ENDIAN) || !validPageSize) return null;
+    let checksum = walChecksum(header.subarray(0, 24), bigEndian, [0, 0]);
+    if (!holdsChecksum(header, 24, checksum)) return null;
 
     const salts = header.subarray(16, 24);
     const { size } = NodeFS.fstatSync(file);
     const frameSize = WAL_FRAME_HEADER_BYTES + pageSize;
-    const frame = Buffer.alloc(WAL_FRAME_HEADER_BYTES + HEADER_BYTES);
+    const frame = Buffer.alloc(frameSize);
     let written: number | null = null;
     let committed: number | null = null;
     for (let at = WAL_HEADER_BYTES; at + frameSize <= size; at += frameSize) {
@@ -91,6 +114,9 @@ export function readSqliteWalUserVersion(dbPath: string): number | null {
       // Frames of an earlier WAL generation keep their old salts, and SQLite stops there as well.
       if (!frame.subarray(8, 16).equals(salts)) break;
       const page = frame.subarray(WAL_FRAME_HEADER_BYTES);
+      checksum = walChecksum(frame.subarray(0, 8), bigEndian, checksum);
+      checksum = walChecksum(page, bigEndian, checksum);
+      if (!holdsChecksum(frame, 16, checksum)) break;
       if (frame.readUInt32BE(0) === 1 && page.toString("latin1", 0, MAGIC.length) === MAGIC) {
         written = page.readUInt32BE(USER_VERSION_OFFSET);
       }

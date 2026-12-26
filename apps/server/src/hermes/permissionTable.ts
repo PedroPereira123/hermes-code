@@ -170,7 +170,14 @@ export const HERMES_PERMISSIONS: Readonly<Record<HermesCollection, CollectionPol
       ...all("server", "blocked.source"),
       execution: transitions(EXECUTION, always),
       review: transitions(REVIEW, always),
-      approval: transitions(APPROVAL, always),
+      // Only a verdict on a request approves or rejects a delivery, or moves an approved one.
+      approval: transitions(
+        APPROVAL,
+        (from, to) =>
+          to === "awaiting"
+            ? from !== "approved"
+            : to === "not_required" && (from === null || from === "not_required"),
+      ),
       requiresReview: transitions([true, false], always),
       ...within("server", "reviewStale", "at", "reason", "invalidated"),
       ...eachOf("server", "acceptanceHistory", "at", "reason", "review", "approval", "execution"),
@@ -261,8 +268,8 @@ export const HERMES_PERMISSIONS: Readonly<Record<HermesCollection, CollectionPol
           : (from === "Aguardando aprovação" || from === "Revisão solicitada") &&
             to !== "Aguardando aprovação",
       ),
-      ...all("server", "created", "evidenceIds"),
-      ...eachOf("server", "history", "from", "to", "reason"),
+      ...all("server", "created", "evidenceIds", "deliveryContentHash", "deliveryRevision"),
+      ...eachOf("server", "history", "from", "to", "reason", "deliveryRevision"),
       ...all("stamp", "history[].at", "history[].by", "history[].account", "account"),
     },
     locks: [],

@@ -4,6 +4,7 @@ import { describe, it } from "vite-plus/test";
 import { nextActions } from "../src/actions.ts";
 import {
   addEvidence,
+  canApproveDelivery,
   createApproval,
   createDecision,
   decideApproval,
@@ -369,6 +370,155 @@ describe("cross-project isolation and mixed patches", () => {
     const result = applyImport(s, snap, createTestDeps(), mapping);
     const importedNode = s.nodes.find((n) => n.p === result.projectId && n.title === first.title);
     NodeAssert.equal(importedNode?.due ?? null, null);
+  });
+});
+
+const DELIVERY = {
+  p: "x",
+  node: "leaf",
+  kind: "Aprovação de entrega",
+  title: "Aceite",
+  justification: "Pronto",
+};
+
+/** A state with one open request for `leaf`, and what must stay equal when a verdict is refused. */
+function requested(leaf: Partial<HermesNode>, others: Array<HermesNode> = []) {
+  const deps = createTestDeps();
+  const node = testNode("leaf", "x", { ...EXECUTED, approval: "awaiting", ...leaf });
+  const s = testState([node, ...others], { projects: [PROJECT] });
+  const request = createApproval(s, DELIVERY, deps);
+  return { s, deps, request, before: structuredClone(s) };
+}
+
+describe("B-01: a verdict holds for one revision of the delivery", () => {
+  it.each(["Aprovar", "Rejeitar", "Solicitar revisão"])("refuses to %s another one", (verdict) => {
+    for (const [asked, current] of [
+      ["rev-a", "rev-b"],
+      ["rev-a", null],
+      [undefined, "rev-b"],
+      [null, null],
+    ] as const) {
+      const { s, deps, request } = requested({});
+      request.deliveryRevision = asked;
+      const before = structuredClone(s);
+      const decide = () =>
+        decideApproval(s, request.id, verdict, "Conferido", deps, {
+          requireEligible: true,
+          currentDeliveryRevision: current,
+        });
+      NodeAssert.throws(decide, /A entrega mudou/);
+      NodeAssert.deepEqual(s, before);
+    }
+  });
+
+  it("records the revision that was decided", () => {
+    const { s, deps, request } = requested({});
+    request.deliveryRevision = "rev-a";
+    decideApproval(s, request.id, "Aprovar", "Conferido", deps, {
+      requireEligible: true,
+      currentDeliveryRevision: "rev-a",
+    });
+    NodeAssert.equal(nodeById(s, "leaf").approval, "approved");
+    NodeAssert.equal(request.history?.at(-1)?.deliveryRevision, "rev-a");
+  });
+
+  it("does not ask for a revision where the request is not about a delivery", () => {
+    const { s, deps } = requested({});
+    const risk = createApproval(s, { ...DELIVERY, kind: "Aceite de risco" }, deps);
+    decideApproval(s, risk.id, "Aprovar", "Aceito", deps, { currentDeliveryRevision: "rev-a" });
+    NodeAssert.equal(risk.status, "Aprovada");
+  });
+});
+
+describe("B-02: only a delivery that is ready can be approved", () => {
+  const child = (id: string, extra: Partial<HermesNode> = {}) =>
+    testNode(id, "leaf", { ...EXECUTED, ...extra });
+  const pending = { ...required, met: false };
+  const refused: Array<[name: string, leaf: Partial<HermesNode>, others?: Array<HermesNode>]> = [
+    ["not executed", { execution: "in_progress", progress: 50 }],
+    ["blocked", { blocked: { reason: "Falta acesso" } }],
+    ["with a required criterion pending", { criteria: [pending] }],
+    ["without the review it requires", { requiresReview: true }],
+    ["sent back for changes", { review: "changes_requested" }],
+    ["a group with a step that waits", {}, [child("a"), child("b", { approval: "awaiting" })]],
+    ["a group with only cancelled steps", {}, [child("a", { execution: "cancelled" })]],
+    ["a cancelled group", { execution: "cancelled" }, [child("a")]],
+    ["a blocked group", { blocked: { reason: "Falta acesso" } }, [child("a")]],
+    ["a group with its own criterion pending", { criteria: [pending] }, [child("a")]],
+    ["a group without the review it requires", { requiresReview: true }, [child("a")]],
+  ];
+
+  it.each(refused)("refuses a delivery that is %s, and changes nothing", (_name, leaf, others) => {
+    const { s, deps, request, before } = requested(leaf, others);
+    NodeAssert.equal(canApproveDelivery(s, nodeById(s, "leaf")), false);
+    NodeAssert.throws(
+      () => decideApproval(s, request.id, "Aprovar", "Sim", deps, { requireEligible: true }),
+      /ainda não pode ser aprovada/,
+    );
+    NodeAssert.deepEqual(s, before);
+    NodeAssert.equal(decideApproval(s, request.id, "Aprovar", "Sim", deps), request);
+    NodeAssert.deepEqual(s, before);
+  });
+
+  it.each(refused)("still lets a delivery that is %s be rejected", (_name, leaf, others) => {
+    const { s, deps, request } = requested(leaf, others);
+    decideApproval(s, request.id, "Rejeitar", "Não", deps, { requireEligible: true });
+    NodeAssert.equal(nodeById(s, "leaf").approval, "rejected");
+  });
+
+  it("completes what it approves", () => {
+    const met: Partial<HermesNode> = {
+      requiresReview: true,
+      review: "approved",
+      criteria: [required, optional],
+    };
+    const cancelled = child("b", { execution: "cancelled" });
+    for (const others of [[], [child("a"), cancelled]]) {
+      const { s, deps, request } = requested(met, others);
+      decideApproval(s, request.id, "Aprovar", "Sim", deps, { requireEligible: true });
+      NodeAssert.equal(progressOf(s, "leaf").complete, true);
+    }
+  });
+});
+
+describe("B-04: criteria are unique, and evidence names one that exists", () => {
+  const codes = (criteria: Array<Criterion>, criterion: string | null) => {
+    const s = testState([testNode("leaf", "x", { criteria })], { projects: [PROJECT] });
+    const input = { p: "x", node: "leaf", type: "Commit", title: "Prova", author: "Equipe" };
+    addEvidence(s, { ...input, criterion }, createTestDeps());
+    return validate(s, ["x"]).map((issue) => issue.code);
+  };
+
+  it("finds a repeated criterion and evidence without its criterion", () => {
+    NodeAssert.deepEqual(codes([required, optional], "c1"), []);
+    NodeAssert.deepEqual(codes([required, optional], null), []);
+    NodeAssert.deepEqual(codes([required, { ...optional, id: "c1" }], "c1"), ["duplicate-id"]);
+    NodeAssert.deepEqual(codes([optional], "c1"), ["missing-ref"]);
+  });
+});
+
+describe("B-05: a verdict that is not an approval takes the signature back", () => {
+  it.each([
+    ["Rejeitar", "Rejeitada"],
+    ["Solicitar revisão", "Proposta"],
+  ])("%s leaves the decision %s and unsigned", (verdict, status) => {
+    const { s, deps } = requested({});
+    const decision = createDecision(s, { p: "x", node: "leaf", title: "Decisão" }, deps);
+    const ask = () =>
+      createApproval(s, { ...DELIVERY, kind: "Decisão arquitetural", decision: decision.id }, deps);
+    const first = ask();
+    decideApproval(s, first.id, "Aprovar", "Sim", deps);
+    Object.assign(decision, { approverAccount: "conta" });
+    NodeAssert.deepEqual([decision.approver, !!decision.effective], ["Diretor", true]);
+    const kept = structuredClone({ first, events: s.events });
+
+    decideApproval(s, ask().id, verdict, "Mudou", deps);
+    NodeAssert.deepEqual(
+      [decision.status, decision.approver, decision.effective, "approverAccount" in decision],
+      [status, null, null, false],
+    );
+    NodeAssert.deepEqual(first, kept.first);
+    NodeAssert.deepEqual(s.events.slice(-kept.events.length), kept.events);
   });
 });
 

@@ -281,6 +281,8 @@ export interface ApprovalHistoryEntry {
   from: ApprovalStatus;
   to: ApprovalStatus;
   reason: string;
+  /** The delivery that this verdict is about. */
+  deliveryRevision?: Maybe<string>;
 }
 
 export interface ApprovalRequest {
@@ -303,6 +305,9 @@ export interface ApprovalRequest {
   evidenceIds: Array<string>;
   docs: Array<string>;
   history?: Array<ApprovalHistoryEntry> | undefined;
+  /** Only on a delivery approval: the content that was submitted, and the one it holds for. */
+  deliveryContentHash?: Maybe<string>;
+  deliveryRevision?: Maybe<string>;
 }
 
 export interface Dependency {

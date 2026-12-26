@@ -169,13 +169,31 @@ function duplicateIssues(s: StateView<"nodes">, add: AddIssue): void {
   }
 }
 
-function nodeStateIssues(raw: HermesNode, add: AddIssue): void {
+/** Evidence names a criterion by its ID inside the node, so two equal ones would be ambiguous. */
+function criterionIssues(
+  s: StateView<"nodes">,
+  nodes: ReadonlyMap<string, HermesNode>,
+  add: AddIssue,
+) {
+  for (const { id, criteria = [] } of s.nodes) {
+    if (new Set(criteria.map((criterion) => criterion.id)).size < criteria.length) {
+      add("duplicate-id", id, "Critério repetido na etapa");
+    }
+  }
+  for (const { id, node, criterion } of s.evidence ?? []) {
+    if (!present(criterion)) continue;
+    if (nodes.get(node)?.criteria?.some((known) => known.id === criterion)) continue;
+    add("missing-ref", id, `Evidência cita critério inexistente: ${criterion}`);
+  }
+}
+
+function nodeStateIssues(raw: HermesNode, hasChildren: boolean, add: AddIssue): void {
   const node = normalizeNode(raw);
   if (!EXECUTION[node.execution] || !REVIEW[node.review] || !APPROVAL[node.approval]) {
     add("invalid-state", node.id, "Estado desconhecido");
   }
   const accepted = node.review === "approved" || node.approval === "approved";
-  if (node.execution !== "executed" && node.execution !== "cancelled" && accepted) {
+  if (!hasChildren && node.execution !== "executed" && node.execution !== "cancelled" && accepted) {
     add("invalid-state", node.id, "Aceite sem execução concluída");
   }
   if (node.execution === "not_started" && (node.progress ?? 0) > 0) {
@@ -209,6 +227,7 @@ export function validate(
     external.add(key);
   }
   const inHierarchyCycle = new Set<string>();
+  const parents = new Set(s.nodes.map((node) => node.parent));
   for (const raw of s.nodes) {
     const parent = nodes.get(raw.parent);
     if (!parent && raw.parent !== raw.p) {
@@ -221,7 +240,7 @@ export function validate(
     if (!(Number.isFinite(raw.weight) && raw.weight > 0)) {
       add("invalid-weight", raw.id, "Peso deve ser maior que zero");
     }
-    nodeStateIssues(raw, add);
+    nodeStateIssues(raw, parents.has(raw.id), add);
     const path = new Set<string>();
     for (let node: HermesNode | undefined = raw; node; node = nodes.get(node.parent)) {
       if (path.has(node.id)) {
@@ -277,6 +296,7 @@ export function validate(
       add("missing-ref", evidence.id, "Documento de evidência inexistente");
     }
   }
+  criterionIssues(s, nodes, add);
   issues.push(...supervisionIssues(s));
   return issues;
 }

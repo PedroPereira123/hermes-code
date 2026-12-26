@@ -169,7 +169,8 @@ const HermesRpcInputs = {
       ),
       execution: Schema.optionalKey(HermesExecution),
       review: Schema.optionalKey(HermesReview),
-      approval: Schema.optionalKey(HermesApproval),
+      // Only a verdict on a request approves or rejects a delivery.
+      approval: Schema.optionalKey(Schema.Literals(["not_required", "awaiting"])),
       blocked: Schema.optionalKey(Schema.NullOr(Schema.Struct({ reason: TrimmedNonEmptyString }))),
     }),
   }),

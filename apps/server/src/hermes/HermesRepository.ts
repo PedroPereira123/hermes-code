@@ -64,8 +64,6 @@ export interface HermesStoreTransaction extends HermesTransaction {
   project(): StoredProject | null;
   /** The revision this transaction gives to everything it writes. */
   nextRevision(): number;
-  /** Tells a reference to another project apart from one that points nowhere. */
-  existsInAnotherProject(collection: RecordCollection | "projects", id: string): boolean;
   readonly idempotency: {
     find(key: IdempotencyKey): StoredIdempotencyRecord | null;
     record(entry: IdempotencyRecord): void;
@@ -90,6 +88,8 @@ interface IngestionResult {
 
 export interface HermesRepository extends HermesRepositoryPort {
   withTransaction<T>(scope: ProjectScope, work: (transaction: HermesStoreTransaction) => T): T;
+  /** Works inside the transaction that a restore already holds open, and commits with it. */
+  joinTransaction<T>(scope: ProjectScope, work: (transaction: HermesStoreTransaction) => T): T;
   /** Reads one snapshot without a write lock. The transaction it hands over refuses every write. */
   read<T>(scope: ProjectScope, work: (transaction: HermesStoreTransaction) => T): T;
   listProjects(): ReadonlyArray<StoredProject>;
@@ -430,19 +430,6 @@ function makeTransaction(
     },
     project,
     nextRevision,
-    existsInAnotherProject(collection, id) {
-      if (collection === "projects") {
-        return (
-          id !== projectId &&
-          db.prepare("SELECT 1 FROM hermes_projects WHERE id = ?").get(id) !== undefined
-        );
-      }
-      return (
-        db
-          .prepare(`SELECT 1 FROM ${RECORD_TABLES[collection]} WHERE id = ? AND project_id <> ?`)
-          .get(id, projectId) !== undefined
-      );
-    },
     projects,
     nodes: entities(RECORD_TABLES.nodes),
     dependencies,
@@ -466,6 +453,19 @@ function makeTransaction(
 }
 
 export function makeHermesRepository(database: HermesDatabase, clock: ClockPort): HermesRepository {
+  const inScope = <T>(
+    db: NodeSqlite.DatabaseSync,
+    scope: ProjectScope,
+    work: (transaction: HermesStoreTransaction) => T,
+  ): T => {
+    const { transaction, end } = makeTransaction(db, scope, clock);
+    try {
+      return work(transaction);
+    } finally {
+      end();
+    }
+  };
+
   const atomically = <T>(work: (db: NodeSqlite.DatabaseSync) => T): T => {
     const { db } = database;
     db.exec("BEGIN IMMEDIATE");
@@ -515,24 +515,14 @@ export function makeHermesRepository(database: HermesDatabase, clock: ClockPort)
   };
 
   return {
-    withTransaction: (scope, work) =>
-      atomically((db) => {
-        const { transaction, end } = makeTransaction(db, scope, clock);
-        try {
-          return work(transaction);
-        } finally {
-          end();
-        }
-      }),
-    read: (scope, work) =>
-      inSnapshot((db) => {
-        const { transaction, end } = makeTransaction(db, scope, clock);
-        try {
-          return work(transaction);
-        } finally {
-          end();
-        }
-      }),
+    withTransaction: (scope, work) => atomically((db) => inScope(db, scope, work)),
+    joinTransaction(scope, work) {
+      const { db } = database;
+      // Outside a transaction, each statement would commit on its own.
+      if (!db.isTransaction) throw new HermesUnauthorizedWriteError();
+      return inScope(db, scope, work);
+    },
+    read: (scope, work) => inSnapshot((db) => inScope(db, scope, work)),
     listProjects: () =>
       inSnapshot((db) =>
         db.prepare("SELECT * FROM hermes_projects ORDER BY rowid").all().map(storedProject),

@@ -113,11 +113,12 @@ export const SCHEMA: Readonly<Record<Collection, Fields>> = {
   approvals: {
     ...values("id", "p", "node", "kind", "title", "decision", "reason", "gate", "priority"),
     ...values("impact", "created", "proposal", "justification", "consequences", "account"),
+    ...values("deliveryContentHash", "deliveryRevision"),
     status: en(STATE_VALUES.approvalStatus),
     alternatives: scalars,
     evidenceIds: scalars,
     docs: scalars,
-    history: arr(obj(values("at", "by", "from", "to", "reason", "account"))),
+    history: arr(obj(values("at", "by", "from", "to", "reason", "account", "deliveryRevision"))),
   },
   dependencies: values(
     "from",

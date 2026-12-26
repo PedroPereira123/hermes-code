@@ -120,7 +120,10 @@ export const openDatabase = (stateDir: string, options: { failAtMigration?: numb
 
 export const openHermes = Effect.fn("openHermes")(function* (
   stateDir?: string,
-  options: { readonly reconcileLinks?: ReconcileLinks } = {},
+  options: {
+    readonly reconcileLinks?: ReconcileLinks;
+    readonly onBeforeRestoreAudit?: () => void;
+  } = {},
 ) {
   const directory = stateDir ?? (yield* temporaryDirectory);
   const database = yield* Effect.acquireRelease(

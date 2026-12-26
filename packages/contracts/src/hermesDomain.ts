@@ -183,10 +183,14 @@ export const HermesApprovalRequest = Schema.Struct({
         to: HermesApprovalStatus,
         reason: Schema.String,
         account: Text,
+        deliveryRevision: maybe(Schema.String),
       }),
     ),
   ),
   account: Text,
+  /** Only on a delivery approval. The verdict holds for this revision of the delivery alone. */
+  deliveryContentHash: maybe(Schema.String),
+  deliveryRevision: maybe(Schema.String),
 });
 
 export const HermesDecisionRelation = Schema.Struct({ type: Schema.String, target: HermesId });
@@ -360,6 +364,13 @@ export const HermesRestoreReport = Schema.Struct({
   revision: NonNegativeInt,
   restoredAt: IsoDateTime,
   records: Schema.Record(Schema.String, NonNegativeInt),
+  /**
+   * How many links the restored project has in each state. A link whose target could not be asked
+   * is never an orphan: it counts as `unavailable`, or in the state in which it was last seen.
+   */
+  linkReport: Schema.optionalKey(
+    Schema.Struct({ active: NonNegativeInt, orphan: NonNegativeInt, unavailable: NonNegativeInt }),
+  ),
 });
 
 const HermesDenialReason = Schema.Literals([

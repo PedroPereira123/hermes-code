@@ -1,8 +1,9 @@
 import type { DomainDeps } from "./ports.ts";
-import { ancestors, childIndex, progressOf } from "./progress.ts";
+import { ancestors, childIndex, nodeIndex, progressOf, type NodeState } from "./progress.ts";
 import {
   editableFields,
   isComplete,
+  isReviewSettled,
   normalizeNode,
   resetAcceptance,
   setExecution,
@@ -128,7 +129,25 @@ export const OPEN_APPROVAL: ReadonlyArray<ApprovalStatus> = [
   "Aguardando aprovação",
   "Revisão solicitada",
 ];
-const DELIVERY_APPROVAL = "Aprovação de entrega";
+export const DELIVERY_APPROVAL = "Aprovação de entrega";
+
+/**
+ * Whether the approval is the only thing that `node` still needs to be complete. A group follows
+ * `progressOf`: cancelled and inactive children do not count, and one of the others must exist.
+ */
+export function canApproveDelivery(s: NodeState, node: HermesNode): boolean {
+  if (node.blocked || !isReviewSettled(node)) return false;
+  const index = childIndex(s.nodes);
+  const children = index.get(node.id);
+  if (children === undefined) return node.execution === "executed";
+  const byId = nodeIndex(s.nodes);
+  const work = children
+    .map((kid) => progressOf(s, kid.id, index, byId))
+    .filter((metrics) => metrics.count > 0);
+  return (
+    node.execution !== "cancelled" && work.length > 0 && work.every((metrics) => metrics.complete)
+  );
+}
 
 function applyVerdictToDecision(
   s: HermesState,
@@ -141,7 +160,13 @@ function applyVerdictToDecision(
   } else decision.status = "Proposta";
   decision.reason = approval.reason;
   decision.date = at.slice(0, 10);
-  if (approval.status !== "Aprovada") return;
+  if (approval.status !== "Aprovada") {
+    // The earlier approval stays in the history and in the events, but it no longer holds.
+    decision.approver = null;
+    decision.effective = null;
+    Reflect.deleteProperty(decision, "approverAccount");
+    return;
+  }
   decision.approver = "Diretor";
   decision.effective = decision.date;
   const old =
@@ -152,12 +177,21 @@ function applyVerdictToDecision(
   }
 }
 
+export interface DecideOptions {
+  /** Refuses to approve a delivery that is not ready, instead of leaving the request open. */
+  readonly requireEligible?: boolean | undefined;
+  /** The delivery as it is now. When given, a verdict on any other revision is refused. */
+  readonly currentDeliveryRevision?: string | null | undefined;
+}
+
+/** Everything is checked before the first change, so a refused verdict leaves nothing behind. */
 export function decideApproval(
   s: HermesState,
   approvalId: string,
   verdict: string,
   reason: string,
   deps: DomainDeps,
+  options: DecideOptions = {},
 ): ApprovalRequest {
   const approval = s.approvals.find((a) => a.id === approvalId);
   if (!approval) throw new Error("Solicitação inexistente");
@@ -171,8 +205,21 @@ export function decideApproval(
   const hasForeign = s.decisions.some((d) => d.id === approval.decision && d.p !== approval.p);
   if (approval.decision && hasForeign) throw new Error("Decisão fora deste projeto.");
   const node = s.nodes.find((n) => n.id === approval.node && n.p === approval.p);
-  if (approval.kind === DELIVERY_APPROVAL && !node) {
+  // Only a delivery approval touches the node; scope and architecture verdicts do not.
+  const delivery = approval.kind === DELIVERY_APPROVAL ? node : undefined;
+  if (approval.kind === DELIVERY_APPROVAL && !delivery) {
     throw new Error("Etapa fora deste projeto.");
+  }
+  const { deliveryRevision } = approval;
+  const { requireEligible, currentDeliveryRevision } = options;
+  if (delivery && currentDeliveryRevision !== undefined) {
+    if (!deliveryRevision || deliveryRevision !== currentDeliveryRevision) {
+      throw new Error("A entrega mudou depois da solicitação.");
+    }
+  }
+  if (delivery && status === "Aprovada" && !canApproveDelivery(s, delivery)) {
+    if (requireEligible) throw new Error("A entrega ainda não pode ser aprovada.");
+    return approval;
   }
   const before = approval.status;
   const at = deps.clock.nowIso();
@@ -184,30 +231,18 @@ export function decideApproval(
     from: before,
     to: status,
     reason: approval.reason,
+    ...(deliveryRevision ? { deliveryRevision } : {}),
   });
   if (decision) applyVerdictToDecision(s, decision, approval, at);
-  // Only a delivery approval touches the node; scope and architecture verdicts do not.
-  if (node && approval.kind === DELIVERY_APPROVAL) {
-    const index = childIndex(s.nodes);
-    const children = index.get(node.id);
-    const canApprove =
-      children === undefined
-        ? node.execution === "executed"
-        : children.length > 0 &&
-          !node.blocked &&
-          children.some((kid) => progressOf(s, kid.id, index).count > 0) &&
-          children.every((kid) => {
-            const metrics = progressOf(s, kid.id, index);
-            return metrics.count === 0 || metrics.complete;
-          });
-    if (status === "Aprovada" && canApprove) {
-      node.approval = "approved";
-      node.reviewStale = null;
+  if (delivery) {
+    if (status === "Aprovada") {
+      delivery.approval = "approved";
+      delivery.reviewStale = null;
     }
-    if (status === "Rejeitada") node.approval = "rejected";
+    if (status === "Rejeitada") delivery.approval = "rejected";
     if (status === "Revisão solicitada") {
-      node.review = "changes_requested";
-      node.approval = "awaiting";
+      delivery.review = "changes_requested";
+      delivery.approval = "awaiting";
     }
   }
   logEvent(

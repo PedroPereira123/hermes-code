@@ -305,6 +305,18 @@ describe("Hermes RPC inputs are strict", () => {
     expect(decodes(HERMES_WS_METHODS.nodesCreate, { ...projectWrite, data })).toBe("Failure");
   });
 
+  it.effect.each(["approved", "rejected"])("a change of a step cannot set %s", (approval) =>
+    Effect.gen(function* () {
+      const input = { ...existing, patch: { approval } };
+      expect(decodes(HERMES_WS_METHODS.nodesUpdate, input)).toBe("Failure");
+      expect(yield* callService(HERMES_WS_METHODS.nodesUpdate, input)).toMatchObject({
+        _tag: "HermesAuthorizationError",
+        reason: "forbidden_transition",
+        path: "approval",
+      });
+    }),
+  );
+
   it("creates a project without a revision or a lineage, which it does not have yet", () => {
     const input = { ...project, idempotencyKey: "k1", data: projectData };
     expect(decodes(HERMES_WS_METHODS.projectsCreate, input)).toBe("Success");

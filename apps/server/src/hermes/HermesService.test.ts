@@ -1,9 +1,11 @@
 // oxlint-disable effecttsgo/node-builtin-import -- These tests read the stored rows, the backup files, and the sources.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { HERMES_WS_METHODS } from "@t3tools/contracts/hermesRpc";
+import { deliveryContentHash } from "@t3tools/hermes-core/canonical";
 import type { HermesEvent } from "@t3tools/hermes-core/types";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -238,57 +240,54 @@ describe("every method", () => {
 });
 
 describe("negative matrix", () => {
-  const CROSS_PROJECT: ReadonlyArray<
-    readonly [name: string, method: Method, build: (seeded: Seeded) => Json, expected: string]
+  type Names = Pick<Seeded, "mine"> & {
+    readonly foreign: Omit<Seeded["foreign"], "client"> & {
+      readonly client: Pick<Seeded["foreign"]["client"], "projectId">;
+    };
+  };
+  const FOREIGN: ReadonlyArray<
+    readonly [name: string, method: Method, build: (names: Names) => Json]
   > = [
     [
       "node update",
       "nodesUpdate",
       ({ foreign }) => ({ id: foreign.node, patch: { title: "Tomada" } }),
-      "cross_project",
     ],
-    ["node deletion", "nodesDelete", ({ foreign }) => ({ id: foreign.node }), "cross_project"],
+    ["node deletion", "nodesDelete", ({ foreign }) => ({ id: foreign.node })],
     [
       "parent on creation",
       "nodesCreate",
       ({ foreign }) => ({ data: { title: "X", parent: foreign.node } }),
-      "cross_project",
     ],
     [
       "parent that is another project",
       "nodesCreate",
-      () => ({ data: { title: "X", parent: "p2" } }),
-      "cross_project",
+      ({ foreign }) => ({ data: { title: "X", parent: foreign.client.projectId } }),
     ],
     [
       "parent on update",
       "nodesUpdate",
       ({ mine, foreign }) => ({ id: mine.node, patch: { parent: foreign.node } }),
-      "cross_project",
     ],
     [
       "dependency source",
       "dependenciesCreate",
       ({ mine, foreign }) => ({ from: foreign.node, to: mine.node }),
-      "cross_project",
     ],
     [
       "dependency target",
       "dependenciesCreate",
       ({ mine, foreign }) => ({ from: mine.node, to: foreign.node }),
-      "cross_project",
     ],
     [
       "decision node",
       "decisionsCreate",
       ({ foreign }) => ({ data: { title: "X", node: foreign.node } }),
-      "cross_project",
     ],
     [
       "replaced decision",
       "decisionsUpdate",
       ({ mine, foreign }) => ({ id: mine.decision, patch: { replaces: foreign.decision } }),
-      "cross_project",
     ],
     [
       "decision of an approval",
@@ -302,13 +301,11 @@ describe("negative matrix", () => {
           decision: foreign.decision,
         },
       }),
-      "cross_project",
     ],
     [
       "approval verdict",
       "approvalsDecide",
       ({ foreign }) => ({ id: foreign.approval, verdict: "Aprovar", reason: "Sim" }),
-      "cross_project",
     ],
     [
       "evidence node",
@@ -316,20 +313,43 @@ describe("negative matrix", () => {
       ({ foreign }) => ({
         data: { node: foreign.node, type: "Commit", title: "X", author: "Y" },
       }),
-      "cross_project",
     ],
-    [
-      "evidence verification",
-      "evidenceVerify",
-      ({ foreign }) => ({ id: foreign.evidence }),
-      "cross_project",
-    ],
+    ["evidence verification", "evidenceVerify", ({ foreign }) => ({ id: foreign.evidence })],
     [
       "milestone member",
       "milestonesUpdate",
       ({ mine, foreign }) => ({ id: mine.milestone, patch: { members: [foreign.node] } }),
-      "cross_project",
     ],
+  ];
+
+  it.effect.each(FOREIGN)(
+    "NB-01 answers for a record of another project as for one that does not exist: %s",
+    ([, method, build]) =>
+      Effect.gen(function* () {
+        const { mine, foreign, database } = yield* twoProjects();
+        const before = dumpRows(database.db);
+        const missing = {
+          node: "node-nenhum",
+          other: "node-nenhum",
+          decision: "dec-nenhuma",
+          evidence: "evd-nenhuma",
+          milestone: "ms-nenhum",
+          approval: "ap-nenhuma",
+          client: { projectId: "p-nenhum" },
+        };
+        const taken = yield* mine.client.write(method, build({ mine, foreign }));
+        const absent = yield* mine.client.write(method, build({ mine, foreign: missing }));
+        expect(absent.tag).toBe("HermesNotFoundError");
+        expect(taken.tag).toBe(absent.tag);
+        expect(Object.keys(taken.error).toSorted()).toEqual(Object.keys(absent.error).toSorted());
+        expect(taken.error.collection).toBe(absent.error.collection);
+        expect(dumpRows(database.db)).toEqual(before);
+      }),
+  );
+
+  const BAD_REFERENCES: ReadonlyArray<
+    readonly [name: string, method: Method, build: (seeded: Seeded) => Json, expected: string]
+  > = [
     [
       "criterion of another project",
       "evidenceCreate",
@@ -380,13 +400,29 @@ describe("negative matrix", () => {
     ],
   ];
 
-  it.effect.each(CROSS_PROJECT)("refuses a bad reference: %s", ([, method, build, expected]) =>
+  it.effect.each(BAD_REFERENCES)("refuses a bad reference: %s", ([, method, build, expected]) =>
     Effect.gen(function* () {
       const seeded = yield* twoProjects();
       const before = dumpRows(seeded.database.db);
-      const { tag, error } = yield* seeded.mine.client.write(method, build(seeded));
-      expect(tag === "HermesAuthorizationError" ? error.reason : tag).toBe(expected);
+      expect((yield* seeded.mine.client.write(method, build(seeded))).tag).toBe(expected);
       expect(dumpRows(seeded.database.db)).toEqual(before);
+    }),
+  );
+
+  it.effect("NB-01 does not tell that a backup belongs to another project", () =>
+    Effect.gen(function* () {
+      const { mine, foreign } = yield* twoProjects();
+      const { backupId } = (yield* foreign.client.write("backupCreate")).value;
+      for (const id of [backupId, "bkp-nenhum"]) {
+        const refusal = { tag: "HermesNotFoundError", error: { collection: "backups", id } };
+        expect(yield* mine.client.read("backupVerify", { backupId: id })).toMatchObject(refusal);
+        expect(yield* mine.client.write("backupRestore", { backupId: id })).toMatchObject(refusal);
+      }
+      const { node } = foreign;
+      expect(yield* mine.client.read("nodesGet", { id: node })).toMatchObject({
+        tag: "HermesNotFoundError",
+        error: { collection: "nodes", id: node },
+      });
     }),
   );
 
@@ -712,7 +748,10 @@ describe("restore", () => {
 
       const input = client.input({ backupId });
       const first = yield* call(service, "backupRestore", input);
-      expect(first.tag).toBe("ok");
+      expect(first).toMatchObject({
+        tag: "ok",
+        value: { linkReport: { active: 1, orphan: 1, unavailable: 1 } },
+      });
       const expected = ["orphan", "unavailable", "active", "active"];
       expect(links()).toEqual(known.map((row, index) => ({ ...row, state: expected[index] })));
       expect([...asked]).toEqual(["p1"]);
@@ -743,9 +782,68 @@ describe("restore", () => {
       yield* client.refresh();
       const { backupId } = (yield* client.write("backupCreate")).value;
       yield* client.refresh();
-      expect((yield* client.write("backupRestore", { backupId })).tag).toBe("ok");
+      expect(yield* client.write("backupRestore", { backupId })).toMatchObject({
+        tag: "ok",
+        value: { linkReport: { active: 0, orphan: 0, unavailable: 1 } },
+      });
       expect(before).toMatchObject([{ state: "unavailable" }]);
       expect(links()).toEqual(before);
+    }),
+  );
+
+  const REFUSE_RETRY_RECORD = `CREATE TRIGGER quebra BEFORE INSERT ON hermes_idempotency
+    WHEN NEW.operation = 'hermes.backup.restore' BEGIN SELECT RAISE(ABORT, 'falha'); END`;
+
+  it.effect.each([
+    ["before the event", true, ""],
+    ["at the retry record, after the event", false, REFUSE_RETRY_RECORD],
+  ] as const)("B-03 leaves everything as it was when a restore fails %s", ([, throws, trigger]) =>
+    Effect.gen(function* () {
+      let failing = true;
+      const hermes = yield* openHermes(undefined, {
+        reconcileLinks: () => "orphan",
+        onBeforeRestoreAudit() {
+          if (throws && failing) throw new Error("falha");
+        },
+      });
+      const { service, database } = hermes;
+      const client = makeClient(service, "p1");
+      yield* client.create();
+      yield* client.write("nodesCreate", { data: { title: "Antes", parent: "p1" } });
+      putLinks(hermes, "p1", ["dono/repo#1"]);
+      yield* client.refresh();
+      const { backupId } = (yield* client.write("backupCreate")).value;
+      yield* client.refresh();
+      yield* client.write("nodesCreate", { data: { title: "Depois", parent: "p1" } });
+      database.db.exec(trigger);
+
+      const before = dumpRows(database.db);
+      const input = client.input({ backupId });
+      expect(yield* call(service, "backupRestore", input)).toMatchObject({
+        tag: "HermesUnavailableError",
+        error: { reason: "storage_failed" },
+      });
+      expect(database.db.isTransaction).toBe(false);
+      expect(dumpRows(database.db)).toEqual(before);
+      const data = { title: "Segue", parent: "p1" };
+      expect(yield* client.write("nodesCreate", { data })).toMatchObject({
+        tag: "ok",
+        value: { lineageId: input.lineageId, revision: input.expectedRevision + 1 },
+      });
+
+      failing = false;
+      if (trigger) database.db.exec("DROP TRIGGER quebra");
+      const events = countEvents(database.db);
+      const restored = yield* client.write("backupRestore", { backupId });
+      expect(restored).toMatchObject({
+        tag: "ok",
+        value: { linkReport: { active: 0, orphan: 1, unavailable: 0 }, records: { nodes: 1 } },
+      });
+      expect(countEvents(database.db)).toBe(events + 1);
+      const [kept, ...others] = dumpRows(database.db).hermes_idempotency as ReadonlyArray<Json>;
+      expect(others).toEqual([]);
+      expect(kept).toMatchObject({ lineage_id: restored.value.lineageId });
+      expect(JSON.parse(kept?.response_json)).toEqual(restored.value);
     }),
   );
 });
@@ -929,6 +1027,295 @@ describe("acceptance", () => {
         expect((yield* decisions())[1]).toMatchObject({ approver: null, effective: null });
       }),
   );
+
+  it.effect.each([
+    ["Rejeitar", "Rejeitada"],
+    ["Solicitar revisão", "Proposta"],
+  ] as const)("B-05 %s takes the approval of a decision back", ([verdict, status]) =>
+    Effect.gen(function* () {
+      const { mine } = yield* twoProjects();
+      const { client, node, decision } = mine;
+      const decide = Effect.fn("decide")(function* (answer: string) {
+        const kind = "Decisão arquitetural";
+        const request = yield* client.write("approvalsCreate", {
+          data: { node, kind, title: "X", justification: "Y", decision },
+        });
+        const id = recordId(request);
+        yield* client.write("approvalsDecide", { id, verdict: answer, reason: "Motivo" });
+        const { value } = yield* client.read("roadmapGet");
+        const { value: page } = yield* client.read("eventsList", { limit: 200 });
+        return {
+          decision: value.decisions[0].record as Json,
+          request: value.approvals.find(({ record }: Json) => record.id === id).record as Json,
+          approvals: value.approvals.map(({ record }: Json) => record) as ReadonlyArray<Json>,
+          events: page.events as ReadonlyArray<Json>,
+        };
+      });
+      const approved = yield* decide("Aprovar");
+      expect(approved.decision).toMatchObject({
+        status: "Aprovada",
+        approver: AUTHORSHIP,
+        approverAccount: "desktop-bootstrap",
+        effective: NOW.slice(0, 10),
+      });
+      const withdrawn = yield* decide(verdict);
+      expect(withdrawn.decision).toMatchObject({ status, approver: null, effective: null });
+      expect(withdrawn.decision).not.toHaveProperty("approverAccount");
+      expect(withdrawn.approvals).toContainEqual(approved.request);
+      expect(withdrawn.events.slice(0, approved.events.length)).toEqual(approved.events);
+    }),
+  );
+});
+
+describe("delivery approvals", () => {
+  const scope = { projectId: "p1" };
+  const digest = {
+    sha256Hex: (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex"),
+  };
+
+  const openProject = Effect.fn("openProject")(function* () {
+    const { service, repository, database } = yield* openHermes();
+    const client = makeClient(service, "p1");
+    yield* client.create();
+    const add = (title: string, parent = "p1", extra: Json = {}) =>
+      client.write("nodesCreate", { data: { title, parent, ...extra } }).pipe(Effect.map(recordId));
+    const update = (id: string, patch: Json) => client.write("nodesUpdate", { id, patch });
+    const request = (node: string) =>
+      client
+        .write("approvalsCreate", {
+          data: { node, kind: "Aprovação de entrega", title: "Aceite", justification: "Pronto" },
+        })
+        .pipe(Effect.map(({ value }) => value.record as Json));
+    const decide = (id: string, verdict = "Aprovar") =>
+      client.write("approvalsDecide", { id, verdict, reason: "Conferido" });
+    const node = (id: string) =>
+      repository.read(scope, (tx) => tx.nodes.get({ ...scope, id })?.record);
+    const approval = (id: string) =>
+      repository.read(scope, (tx) => tx.approvals.get({ ...scope, id })?.record);
+    const latest = (id: string) => repository.read(scope, (tx) => tx.lineage.latest(scope, id));
+    const rows = () => dumpRows(database.db);
+    return { client, database, add, update, request, decide, node, approval, latest, rows };
+  });
+
+  it.effect("B-01 approves only the delivery that was submitted with the request", () =>
+    Effect.gen(function* () {
+      const project = yield* openProject();
+      const { add, update, request, decide, node, approval, latest, rows } = project;
+      const id = yield* add("Entrega A");
+      yield* update(id, { execution: "executed" });
+      const old = yield* request(id);
+      expect(old).toMatchObject({
+        deliveryRevision: latest(id)?.deliveryRevision,
+        deliveryContentHash: latest(id)?.deliveryContentHash,
+      });
+      yield* update(id, { title: "Entrega B" });
+
+      const before = rows();
+      for (const verdict of ["Aprovar", "Rejeitar", "Solicitar revisão"]) {
+        expect(yield* decide(old.id, verdict)).toMatchObject({
+          tag: "HermesConflictError",
+          error: { collection: "approvals", id: old.id },
+        });
+      }
+      expect(rows()).toEqual(before);
+      expect(node(id)?.approval).toBe("awaiting");
+      expect(approval(old.id)).toMatchObject({ status: "Aguardando aprovação", history: [] });
+
+      const renewed = yield* request(id);
+      expect(renewed.deliveryRevision).not.toBe(old.deliveryRevision);
+      expect((yield* decide(renewed.id)).tag).toBe("ok");
+      expect(node(id)?.approval).toBe("approved");
+      const { deliveryRevision } = renewed;
+      expect(deliveryRevision).toBe(latest(id)?.deliveryRevision);
+      expect(approval(renewed.id)).toMatchObject({
+        status: "Aprovada",
+        deliveryRevision,
+        history: [{ to: "Aprovada", deliveryRevision }],
+      });
+    }),
+  );
+
+  it.effect("B-01 follows the content of a group into its steps, and its evidence", () =>
+    Effect.gen(function* () {
+      const { client, add, update, request, decide, node } = yield* openProject();
+      const group = yield* add("Grupo");
+      const step = yield* add("Folha", group);
+      yield* update(step, { execution: "executed" });
+      const first = yield* request(group);
+      yield* update(step, { title: "Folha revista" });
+      expect((yield* decide(first.id)).tag).toBe("HermesConflictError");
+      // Returning to the original title advances the sequence instead of reviving the old request.
+      yield* update(step, { title: "Folha" });
+      expect((yield* decide(first.id)).tag).toBe("HermesConflictError");
+      const second = yield* request(group);
+      yield* client.write("evidenceCreate", {
+        data: { node: step, type: "Commit", title: "Prova", author: "Equipe" },
+      });
+      expect((yield* decide(second.id)).tag).toBe("HermesConflictError");
+      const third = yield* request(group);
+      yield* update(step, { priority: 1 });
+      expect((yield* decide(third.id)).tag).toBe("ok");
+      expect(node(group)?.approval).toBe("approved");
+    }),
+  );
+
+  it.effect("B-01 refuses a request that names no revision", () =>
+    Effect.gen(function* () {
+      const { database, add, update, request, decide, rows } = yield* openProject();
+      const id = yield* add("Entrega");
+      yield* update(id, { execution: "executed" });
+      const { id: approvalId } = yield* request(id);
+      database.db.exec(
+        "UPDATE hermes_approvals SET data_json = json_remove(data_json, '$.deliveryRevision')",
+      );
+      const before = rows();
+      expect((yield* decide(approvalId)).tag).toBe("HermesConflictError");
+      expect(rows()).toEqual(before);
+    }),
+  );
+
+  it.effect("B-02 a group with a step that waits is approved by no patch and by no verdict", () =>
+    Effect.gen(function* () {
+      const { client, add, update, request, decide, node, rows } = yield* openProject();
+      const group = yield* add("Grupo");
+      const inner = yield* add("Subgrupo", group);
+      const step = yield* add("Folha", inner);
+      yield* update(step, { execution: "executed" });
+      yield* update(inner, { approval: "awaiting" });
+      yield* update(group, { execution: "executed", approval: "awaiting" });
+      const early = yield* request(group);
+
+      const before = rows();
+      for (const approval of ["approved", "rejected", "not_required"]) {
+        expect(yield* update(group, { approval })).toMatchObject({
+          tag: "HermesAuthorizationError",
+          error: { reason: "forbidden_transition", path: "approval" },
+        });
+      }
+      expect((yield* decide(early.id)).tag).toBe("HermesValidationError");
+      expect(rows()).toEqual(before);
+
+      yield* decide((yield* request(inner)).id);
+      expect(node(inner)?.approval).toBe("approved");
+      const waiting = yield* client.read("nodesGet", { id: group });
+      expect(waiting.value.progress).toMatchObject({
+        completion: 100,
+        formalState: "awaiting_approval",
+        complete: false,
+      });
+      expect((yield* decide(early.id)).tag).toBe("ok");
+      const { value } = yield* client.read("nodesGet", { id: group });
+      expect(value.progress.complete).toBe(true);
+      for (const approval of ["not_required", "awaiting"]) {
+        expect((yield* update(group, { approval })).error.reason).toBe("forbidden_transition");
+      }
+
+      const rejectedLeaf = yield* add("Rejeitada");
+      yield* update(rejectedLeaf, { execution: "executed" });
+      const rejectedReq = yield* request(rejectedLeaf);
+      expect((yield* decide(rejectedReq.id, "Rejeitar")).tag).toBe("ok");
+      expect(node(rejectedLeaf)?.approval).toBe("rejected");
+      expect(yield* update(rejectedLeaf, { approval: "not_required" })).toMatchObject({
+        tag: "HermesAuthorizationError",
+        error: { reason: "forbidden_transition", path: "approval" },
+      });
+    }),
+  );
+
+  const criterion = (id: string) => ({ id, text: "Conferido", met: true });
+
+  it.effect("B-04 hashes the content as it is stored, without its secrets", () =>
+    Effect.gen(function* () {
+      const { add, update, request, decide, node, approval, latest } = yield* openProject();
+      const { github, bearer } = SECRETS;
+      const group = yield* add("Grupo");
+      const id = yield* add(`Entrega ${github}`, group, {
+        description: `  ${bearer}  `,
+        criteria: [{ ...criterion("c1"), text: github }],
+      });
+      yield* update(id, { execution: "executed" });
+      const asked = yield* request(id);
+      const stored = node(id);
+      expect(stored?.title).toBe("Entrega [segredo removido]");
+      const { title = "", description, criteria = [] } = stored ?? {};
+      const content = {
+        title,
+        description,
+        criteria: criteria.map(({ id: name, text, required }) => ({ id: name, text, required })),
+        evidenceIds: [],
+      };
+      const hash = deliveryContentHash(content, digest);
+      expect(asked.deliveryContentHash).toBe(hash);
+      expect(approval(asked.id)?.deliveryContentHash).toBe(hash);
+      expect(latest(id)?.deliveryContentHash).toBe(hash);
+      expect((yield* decide(asked.id)).tag).toBe("ok");
+
+      const whole = yield* request(group);
+      const children = [{ id, deliveryContentHash: hash }];
+      expect(whole.deliveryContentHash).toBe(
+        deliveryContentHash(
+          { title: "Grupo", description: "", criteria: [], evidenceIds: [], children },
+          digest,
+        ),
+      );
+    }),
+  );
+
+  it.effect("B-04 refuses a repeated criterion, and one that evidence still names", () =>
+    Effect.gen(function* () {
+      const { client, add, update, rows } = yield* openProject();
+      const id = yield* add("Entrega", "p1", { criteria: [criterion("c1"), criterion("c2")] });
+      const proof = { node: id, type: "Commit", title: "Prova", author: "Equipe", criterion: "c1" };
+      yield* client.write("evidenceCreate", { data: proof });
+      const before = rows();
+      const twice = [criterion("c1"), criterion("c1")];
+      const outcomes = [
+        yield* update(id, { criteria: twice }),
+        yield* client.write("nodesCreate", { data: { title: "X", parent: "p1", criteria: twice } }),
+        yield* update(id, { criteria: [criterion("c2")] }),
+      ];
+      expect(outcomes.map(({ tag }) => tag)).toEqual(outcomes.map(() => "HermesValidationError"));
+      expect(rows()).toEqual(before);
+      expect((yield* update(id, { criteria: [criterion("c1")] })).tag).toBe("ok");
+    }),
+  );
+
+  it.effect("B-04 refuses every identifier that would be stored with something hidden", () =>
+    Effect.gen(function* () {
+      const { client, add, rows } = yield* openProject();
+      const id = yield* add("Entrega", "p1", { criteria: [criterion("c1")] });
+      const { github: secret } = SECRETS;
+      const relations = [{ type: "relaciona", target: secret }];
+      const proof = { node: id, type: "Commit", title: "X", author: "Y" };
+      const ask = { node: id, kind: "Aceite de risco", title: "X", justification: "Y" };
+      const before = rows();
+      const attempts: ReadonlyArray<readonly [Method, Json]> = [
+        ["nodesCreate", { data: { title: "X", parent: "p1", criteria: [criterion(secret)] } }],
+        ["nodesUpdate", { id, patch: { criteria: [criterion("c1"), criterion(secret)] } }],
+        ["nodesUpdate", { id, patch: { agent: secret } }],
+        ["nodesUpdate", { id, patch: { parent: secret } }],
+        ["nodesDelete", { id: secret }],
+        ["dependenciesCreate", { from: secret, to: id }],
+        ["dependenciesCreate", { from: id, to: secret }],
+        ["milestonesCreate", { data: { title: "X", members: [id, secret] } }],
+        ["evidenceCreate", { data: { ...proof, criterion: secret } }],
+        ["evidenceCreate", { data: { ...proof, node: secret } }],
+        ["evidenceCreate", { data: { ...proof, doc: secret } }],
+        ["approvalsCreate", { data: { ...ask, decision: secret } }],
+        ["approvalsCreate", { data: { ...ask, docs: [secret] } }],
+        ["decisionsCreate", { data: { title: "X", node: id, replaces: secret } }],
+        ["decisionsCreate", { data: { title: "X", node: id, relations } }],
+        ["backupRestore", { backupId: secret }],
+      ];
+      for (const [method, input] of attempts) {
+        expect([method, (yield* client.write(method, input)).tag]).toEqual([
+          method,
+          "HermesValidationError",
+        ]);
+      }
+      expect(rows()).toEqual(before);
+    }),
+  );
 });
 
 describe("secrets", () => {
@@ -988,8 +1375,8 @@ describe("secrets", () => {
         }),
       ];
       expect(outcomes.map(({ tag }) => tag)).toEqual([
-        "HermesNotFoundError",
-        "HermesNotFoundError",
+        "HermesValidationError",
+        "HermesValidationError",
         "HermesValidationError",
         "HermesValidationError",
         "HermesLineageError",

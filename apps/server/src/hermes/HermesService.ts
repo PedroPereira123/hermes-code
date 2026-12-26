@@ -20,6 +20,7 @@ import {
   deliveryRevision,
 } from "@t3tools/hermes-core/canonical";
 import {
+  DELIVERY_APPROVAL,
   addEvidence,
   checkpoint,
   createApproval,
@@ -385,6 +386,32 @@ const notFound = (collection: string, id: string) =>
   new HermesNotFoundError({ collection, id: redact(id) });
 const invalid = (call: Operating) => new HermesValidationError({ operation: operationOf(call) });
 
+const IDENTIFIER_FIELDS: ReadonlyArray<string> = [
+  "agent",
+  "backupId",
+  "criterion",
+  "decision",
+  "doc",
+  "docs",
+  "from",
+  "id",
+  "idempotencyKey",
+  "members",
+  "node",
+  "parent",
+  "projectId",
+  "replaces",
+  "target",
+  "to",
+];
+
+/** Every identifier that a request names, at any depth. The items of a list share its name. */
+function identifiersIn(value: unknown, name = ""): ReadonlyArray<string> {
+  if (typeof value === "string") return IDENTIFIER_FIELDS.includes(name) ? [value] : [];
+  if (Array.isArray(value)) return value.flatMap((item) => identifiersIn(item, name));
+  return Object.entries(record(value) ?? {}).flatMap(([key, item]) => identifiersIn(item, key));
+}
+
 /** The domain refuses with plain errors, whose text may repeat what the client sent. */
 function domain<T>(call: Operating, work: () => T): T {
   try {
@@ -420,32 +447,22 @@ function authorizeRecord(
   });
 }
 
-function missingReference(
-  { tx, method }: Operating & Pick<WriteContext, "tx">,
-  collection: RecordCollection | "projects",
-  id: string,
-): HermesAuthorizationError | HermesNotFoundError {
-  if (!tx.existsInAnotherProject(collection, id)) return notFound(collection, id);
-  const { collection: target, action } = OPERATIONS[method];
-  return new HermesAuthorizationError({ reason: "cross_project", collection: target, action });
-}
-
+/**
+ * `list` holds the records of one project. One that belongs to another project gets the same
+ * answer as one that does not exist, so nobody can find out here what other projects hold.
+ */
 function requireRecord<T extends { readonly id: string }>(
-  context: Pick<WriteContext, "tx" | "method">,
   collection: RecordCollection,
   list: ReadonlyArray<T>,
   id: string,
 ): T {
   const found = list.find((item) => item.id === id);
-  if (found === undefined) throw missingReference(context, collection, id);
+  if (found === undefined) throw notFound(collection, id);
   return found;
 }
 
-function requireParent(context: WriteContext, parent: string): void {
-  if (parent === context.projectId) return;
-  if (context.state.nodes.some((node) => node.id === parent)) return;
-  const isProject = context.tx.existsInAnotherProject("projects", parent);
-  throw missingReference(context, isProject ? "projects" : "nodes", parent);
+function requireParent({ projectId, state }: WriteContext, parent: string): void {
+  if (parent !== projectId) requireRecord("nodes", state.nodes, parent);
 }
 
 /** Hermes stores no documents yet, so a reference to one could only be broken. */
@@ -488,10 +505,19 @@ const copy = <T>(value: unknown): T => structuredClone(value) as T;
 const texts = (list: ReadonlyArray<string> | undefined): Array<string> =>
   (list ?? []).map((item) => item.trim()).filter(Boolean);
 
-function signApproval(
+/** Signs a decision that was just approved, or takes the signature back when it no longer holds. */
+function applyDecisionApprovalStamps(
   decision: Decision,
   { state, authorization, session, now }: WriteContext,
 ): void {
+  if (decision.status === "Substituída") return;
+  if (decision.status !== "Aprovada") {
+    // The earlier approval stays in the history and in the events.
+    decision.approver = null;
+    decision.effective = null;
+    Reflect.deleteProperty(decision, "approverAccount");
+    return;
+  }
   decision.approver = authorization.authorship;
   Reflect.set(decision, "approverAccount", session.subject);
   decision.effective = now.slice(0, 10);
@@ -507,7 +533,7 @@ function checkMilestone(
   value: { readonly node?: string | null; readonly members?: ReadonlyArray<string> },
 ): void {
   for (const id of [value.node, ...(value.members ?? [])]) {
-    if (id !== null && id !== undefined) requireRecord(context, "nodes", context.state.nodes, id);
+    if (id !== null && id !== undefined) requireRecord("nodes", context.state.nodes, id);
   }
 }
 
@@ -516,11 +542,11 @@ function checkDecision(
   value: Pick<Input<"decisionsUpdate">["patch"], "node" | "doc" | "replaces" | "relations">,
 ): void {
   const { state } = context;
-  if (value.node !== undefined) requireRecord(context, "nodes", state.nodes, value.node);
+  if (value.node !== undefined) requireRecord("nodes", state.nodes, value.node);
   refuseDocuments([value.doc]);
   for (const id of [value.replaces, ...(value.relations ?? []).map(({ target }) => target)]) {
     if (id !== null && id !== undefined) {
-      requireRecord(context, "decisions", state.decisions, id);
+      requireRecord("decisions", state.decisions, id);
     }
   }
 }
@@ -596,10 +622,10 @@ const HANDLERS: {
     },
   },
   nodesUpdate: {
-    current: (context, { id }) => requireRecord(context, "nodes", context.state.nodes, id),
+    current: (context, { id }) => requireRecord("nodes", context.state.nodes, id),
     apply(context, { id, patch: changes }) {
       const { state } = context;
-      const node = requireRecord(context, "nodes", state.nodes, id);
+      const node = requireRecord("nodes", state.nodes, id);
       const moved = changes.parent !== undefined && changes.parent !== node.parent;
       if (changes.parent !== undefined) requireParent(context, changes.parent);
       if (moved) invalidateGroups(context, node, "Etapa movida para outro grupo");
@@ -609,10 +635,10 @@ const HANDLERS: {
     },
   },
   nodesDelete: {
-    current: (context, { id }) => requireRecord(context, "nodes", context.state.nodes, id),
+    current: (context, { id }) => requireRecord("nodes", context.state.nodes, id),
     apply(context, { id }) {
       const { state } = context;
-      const node = requireRecord(context, "nodes", state.nodes, id);
+      const node = requireRecord("nodes", state.nodes, id);
       const used =
         state.nodes.some((item) => item.parent === id) ||
         state.evidence.some((item) => item.node === id) ||
@@ -631,7 +657,7 @@ const HANDLERS: {
   dependenciesCreate: {
     apply(context, { from, to }) {
       const { state, projectId } = context;
-      for (const id of [from, to]) requireRecord(context, "nodes", state.nodes, id);
+      for (const id of [from, to]) requireRecord("nodes", state.nodes, id);
       const known = state.dependencies.some(
         (item) => item.from === from && item.to === to && item.source !== "github",
       );
@@ -677,11 +703,10 @@ const HANDLERS: {
     },
   },
   milestonesUpdate: {
-    current: (context, { id }) =>
-      requireRecord(context, "milestones", context.state.milestones, id),
+    current: (context, { id }) => requireRecord("milestones", context.state.milestones, id),
     apply(context, { id, patch: changes }) {
       checkMilestone(context, changes);
-      const milestone = requireRecord(context, "milestones", context.state.milestones, id);
+      const milestone = requireRecord("milestones", context.state.milestones, id);
       const before = milestone.approval;
       Object.assign(milestone, copy<Partial<Milestone>>(changes));
       const moved = milestone.approval !== before;
@@ -695,10 +720,9 @@ const HANDLERS: {
     },
   },
   milestonesDelete: {
-    current: (context, { id }) =>
-      requireRecord(context, "milestones", context.state.milestones, id),
+    current: (context, { id }) => requireRecord("milestones", context.state.milestones, id),
     apply(context, { id }) {
-      const milestone = requireRecord(context, "milestones", context.state.milestones, id);
+      const milestone = requireRecord("milestones", context.state.milestones, id);
       removeFrom(context.state.milestones, milestone);
       log(context, `Marco excluído · ${milestone.title}`, { entity: id });
       return undefined;
@@ -707,9 +731,9 @@ const HANDLERS: {
   approvalsCreate: {
     apply(context, { data: values }) {
       const { state, projectId, deps } = context;
-      requireRecord(context, "nodes", state.nodes, values.node);
+      requireRecord("nodes", state.nodes, values.node);
       if (values.decision !== undefined) {
-        requireRecord(context, "decisions", state.decisions, values.decision);
+        requireRecord("decisions", state.decisions, values.decision);
       }
       const { alternatives, docs = [], ...rest } = values;
       refuseDocuments(docs);
@@ -720,18 +744,35 @@ const HANDLERS: {
       approval.evidenceIds = state.evidence
         .filter((item) => item.node === approval.node && item.submitted !== false)
         .map((item) => item.id);
+      if (approval.kind === DELIVERY_APPROVAL) {
+        const delivery = submittedDelivery(context, approval.node);
+        approval.deliveryContentHash = delivery.deliveryContentHash;
+        approval.deliveryRevision = delivery.deliveryRevision;
+      }
       stamp(approval, context);
       return approval;
     },
   },
   approvalsDecide: {
-    current: (context, { id }) => requireRecord(context, "approvals", context.state.approvals, id),
+    current: (context, { id }) => requireRecord("approvals", context.state.approvals, id),
     apply(context, { id, verdict, reason }) {
-      const { state, deps } = context;
-      const approval = domain(context, () => decideApproval(state, id, verdict, reason, deps));
+      const { state, deps, tx } = context;
+      const request = requireRecord("approvals", state.approvals, id);
+      const currentDeliveryRevision =
+        request.kind === DELIVERY_APPROVAL
+          ? submittedDelivery(context, request.node).deliveryRevision
+          : undefined;
+      // The verdict would be about content that nobody submitted with this request.
+      if (currentDeliveryRevision && request.deliveryRevision !== currentDeliveryRevision) {
+        throw conflicted("approvals", id, null, tx.project()?.revision ?? null);
+      }
+      const options = { requireEligible: true, currentDeliveryRevision };
+      const approval = domain(context, () =>
+        decideApproval(state, id, verdict, reason, deps, options),
+      );
       stamp(approval, context);
       const decision = state.decisions.find((item) => item.id === approval.decision);
-      if (decision && approval.status === "Aprovada") signApproval(decision, context);
+      if (decision) applyDecisionApprovalStamps(decision, context);
       return approval;
     },
   },
@@ -760,10 +801,10 @@ const HANDLERS: {
     },
   },
   decisionsUpdate: {
-    current: (context, { id }) => requireRecord(context, "decisions", context.state.decisions, id),
+    current: (context, { id }) => requireRecord("decisions", context.state.decisions, id),
     apply(context, { id, patch: changes }) {
       checkDecision(context, changes);
-      const decision = requireRecord(context, "decisions", context.state.decisions, id);
+      const decision = requireRecord("decisions", context.state.decisions, id);
       if (changes.replaces === id) throw invalid(context);
       const before = decision.status;
       Object.assign(decision, copy<Partial<Decision>>(changes));
@@ -773,13 +814,7 @@ const HANDLERS: {
       const moved = decision.status !== before;
       if (moved) {
         decision.date = context.now.slice(0, 10);
-        if (decision.status === "Aprovada") signApproval(decision, context);
-        else if (decision.status !== "Substituída") {
-          // The earlier approval stays in the events, but it no longer holds.
-          decision.approver = null;
-          decision.effective = null;
-          Reflect.deleteProperty(decision, "approverAccount");
-        }
+        applyDecisionApprovalStamps(decision, context);
       }
       log(context, `Decisão atualizada · ${decision.title}`, {
         node: decision.node,
@@ -793,7 +828,7 @@ const HANDLERS: {
   evidenceCreate: {
     apply(context, { data: values }) {
       const { state, projectId, deps } = context;
-      const node = requireRecord(context, "nodes", state.nodes, values.node);
+      const node = requireRecord("nodes", state.nodes, values.node);
       refuseDocuments([values.doc]);
       const { criterion = null } = values;
       if (criterion !== null && !node.criteria?.some((item) => item.id === criterion)) {
@@ -811,7 +846,7 @@ const HANDLERS: {
     },
   },
   evidenceVerify: {
-    current: (context, { id }) => requireRecord(context, "evidence", context.state.evidence, id),
+    current: (context, { id }) => requireRecord("evidence", context.state.evidence, id),
     apply(context, { id }) {
       const { state, deps, authorization } = context;
       const evidence = domain(context, () =>
@@ -822,10 +857,10 @@ const HANDLERS: {
     },
   },
   evidenceDelete: {
-    current: (context, { id }) => requireRecord(context, "evidence", context.state.evidence, id),
+    current: (context, { id }) => requireRecord("evidence", context.state.evidence, id),
     apply(context, { id }) {
       const { state, deps } = context;
-      const evidence = requireRecord(context, "evidence", state.evidence, id);
+      const evidence = requireRecord("evidence", state.evidence, id);
       removeFrom(state.evidence, evidence);
       log(context, `Evidência excluída · ${evidence.title}`, { node: evidence.node, entity: id });
       const node = state.nodes.find((item) => item.id === evidence.node);
@@ -887,33 +922,43 @@ function contentHash(state: HermesState, node: HermesNode): string {
   );
 }
 
-const isSubmitted = (node: HermesNode): boolean =>
+const isSubmitted = (state: HermesState, node: HermesNode): boolean =>
   node.execution === "executed" ||
   node.review !== "not_requested" ||
-  node.approval !== "not_required";
+  node.approval !== "not_required" ||
+  state.approvals.some((a) => a.node === node.id && a.kind === DELIVERY_APPROVAL);
+
+/** What `node` delivers now: the last recorded revision, or the next one if its content changed. */
+function currentDelivery({ tx, state, projectId, now }: WriteContext, node: HermesNode) {
+  const hash = contentHash(state, node);
+  const latest = tx.lineage.latest({ projectId }, node.id);
+  if (latest?.deliveryContentHash === hash) return { delivery: latest, isNew: false };
+  const entry = {
+    projectId,
+    nodeId: node.id,
+    sequence: (latest?.sequence ?? 0) + 1,
+    deliveryContentHash: hash,
+  };
+  const revision = deliveryRevision(entry, digest);
+  return { delivery: { ...entry, deliveryRevision: revision, recordedAt: now }, isNew: true };
+}
+
+/** The delivery that a request is about, computed from the content exactly as it is stored. */
+function submittedDelivery(context: WriteContext, nodeId: string) {
+  const stored = { ...context, state: withoutSecrets(context.state) };
+  return currentDelivery(stored, requireRecord("nodes", stored.state.nodes, nodeId)).delivery;
+}
 
 /** A submitted node gets a new delivery revision only when the content it delivers changed. */
 function recordDeliveries(context: WriteContext, touched: ReadonlySet<string>): void {
-  const { tx, state, projectId, now } = context;
+  const { tx, state } = context;
   const affected = new Map(
     [...touched].flatMap((id) => ancestors(state, id)).map((node) => [node.id, node]),
   );
   for (const node of affected.values()) {
-    if (!isSubmitted(node)) continue;
-    const hash = contentHash(state, node);
-    const latest = tx.lineage.latest({ projectId }, node.id);
-    if (latest?.deliveryContentHash === hash) continue;
-    const entry = {
-      projectId,
-      nodeId: node.id,
-      sequence: (latest?.sequence ?? 0) + 1,
-      deliveryContentHash: hash,
-    };
-    tx.lineage.append({
-      ...entry,
-      deliveryRevision: deliveryRevision(entry, digest),
-      recordedAt: now,
-    });
+    if (!isSubmitted(state, node)) continue;
+    const { delivery, isNew } = currentDelivery(context, node);
+    if (isNew) tx.lineage.append(delivery);
   }
 }
 
@@ -964,7 +1009,10 @@ function baselineOf(tx: HermesStoreTransaction, projectId: string): Baseline {
 /** Everything that leaves this function was cleared of secrets, whatever field it came from. */
 const withoutSecrets = <T>(value: T): T => redactDeep(value);
 
-/** Writes the difference between the loaded state and the changed one, and nothing else. */
+/**
+ * Writes the difference between the loaded state and the changed one, and nothing else. The state
+ * must already be free of secrets, so that what was checked and hashed is what gets stored.
+ */
 function persistRecords(context: WriteContext, baseline: Baseline): Set<string> {
   const { tx, state, projectId } = context;
   const touched = new Set<string>();
@@ -978,7 +1026,7 @@ function persistRecords(context: WriteContext, baseline: Baseline): Set<string> 
       touched.add("node" in item && item.node !== null ? item.node : item.id);
       const written = repository.put({
         projectId,
-        record: withoutSecrets(item),
+        record: item,
         expectedRevision: before?.revision ?? null,
       });
       expectWritten(collection, item.id, written);
@@ -1087,6 +1135,8 @@ const project = (stored: StoredProject) => ({
 const EVENTS_PAGE = 100;
 
 interface LiveHermesOptions {
+  /** Only for tests: runs inside a restore, right before its event and its retry record. */
+  readonly onBeforeRestoreAudit?: (() => void) | undefined;
   /** Checks the links of a restored project against their targets. */
   readonly reconcileLinks?: ReconcileLinks | undefined;
 }
@@ -1099,7 +1149,7 @@ export function makeLiveHermesService(
   database: HermesDatabase,
   repository: HermesRepository,
   clock: ClockPort,
-  { reconcileLinks = keepLinkState }: LiveHermesOptions = {},
+  { reconcileLinks = keepLinkState, onBeforeRestoreAudit }: LiveHermesOptions = {},
 ): HermesService["Service"] {
   const beginCall = (
     method: WriteMethod,
@@ -1107,8 +1157,8 @@ export function makeLiveHermesService(
     input: { readonly projectId: string; readonly idempotencyKey: string },
   ): Call => {
     const { projectId, idempotencyKey } = input;
-    // Both are stored as keys, where hiding a secret would merge different records.
-    if ([projectId, idempotencyKey].some((key) => redact(key) !== key)) throw invalid({ method });
+    // Hiding a secret inside an identifier would merge different records, or break a reference.
+    if (identifiersIn(input).some((id) => redact(id) !== id)) throw invalid({ method });
     const now = clock.nowIso();
     const nowMs = clock.nowMs();
     return {
@@ -1186,19 +1236,20 @@ export function makeLiveHermesService(
       const state = loadState(tx, stored);
       const current = handler.current?.({ ...call, tx, state }, input);
       const authorization = authorizeRecord(call, input, current && { ...current });
-      const context: WriteContext = { ...call, tx, state, authorization };
+      const loaded: WriteContext = { ...call, tx, state, authorization };
       tx.authorize(authorization);
-      const answer = handler.apply(context, input);
-      if (state.projects.length > 0) checkState(context);
+      const answer = handler.apply(loaded, input);
+      // Everything below checks, hashes, and stores this one copy, which holds no secrets.
+      const context: WriteContext = { ...loaded, state: withoutSecrets(state) };
+      const [changed] = context.state.projects;
+      if (changed !== undefined) checkState(context);
 
       const revision = tx.nextRevision();
-      const [changed] = state.projects;
       if (changed !== undefined) {
-        const record = withoutSecrets(changed);
         expectWritten(
           "projects",
           projectId,
-          tx.projects.put({ projectId, record, expectedRevision: revision }),
+          tx.projects.put({ projectId, record: changed, expectedRevision: revision }),
         );
         recordDeliveries(context, persistRecords(context, baseline));
       }
@@ -1218,30 +1269,30 @@ export function makeLiveHermesService(
     });
   };
 
-  /** Records a backup or a restore after it happened, because neither fits in a transaction. */
-  const recordBackupAct = (
+  /** Writes the event and the retry record of a backup or a restore, in the given transaction. */
+  const recordBackupAct = <T>(
+    tx: HermesStoreTransaction,
     call: Call,
     input: unknown,
     title: string,
-    respond: (revision: number) => unknown,
-  ): unknown =>
-    repository.withTransaction({ projectId: call.projectId }, (tx) => {
-      const stored = tx.project();
-      if (stored === null) throw notFound("projects", call.projectId);
-      const authorization = authorizeRecord(call, input, { ...stored.record });
-      tx.authorize(authorization);
-      const context: WriteContext = {
-        ...call,
-        tx,
-        state: emptyState(stored.record),
-        authorization,
-      };
-      log(context, title);
-      const response = respond(tx.nextRevision());
-      appendEvents(context);
-      remember(context, response);
-      return response;
-    });
+    respond: (revision: number) => T,
+  ): T => {
+    const stored = tx.project();
+    if (stored === null) throw notFound("projects", call.projectId);
+    const authorization = authorizeRecord(call, input, { ...stored.record });
+    tx.authorize(authorization);
+    const context: WriteContext = {
+      ...call,
+      tx,
+      state: emptyState(stored.record),
+      authorization,
+    };
+    log(context, title);
+    const response = respond(tx.nextRevision());
+    appendEvents(context);
+    remember(context, response);
+    return response;
+  };
 
   const admitBackupAct = (call: Call, input: ExistingInput) =>
     repository.withTransaction({ projectId: call.projectId }, (tx) => {
@@ -1258,24 +1309,21 @@ export function makeLiveHermesService(
     if (admitted.project === undefined) return admitted.replay;
     const manifest = database.createBackup(call.projectId, ids.nextId("bkp"), call.now);
     const title = `Backup criado · ${manifest.backupId}`;
-    return recordBackupAct(call, input, title, () => manifest);
+    // A copy of the file cannot be made inside a transaction, so it is recorded once it exists.
+    return repository.withTransaction({ projectId: call.projectId }, (tx) =>
+      recordBackupAct(tx, call, input, title, () => manifest),
+    );
   };
 
-  const verifiedBackup = (
-    method: "backupVerify" | "backupRestore",
-    projectId: string,
-    backupId: string,
-  ) => {
+  const verifiedBackup = (projectId: string, backupId: string) => {
     let verification: ReturnType<HermesDatabase["verifyBackup"]>;
     try {
       verification = database.verifyBackup(projectId, backupId);
     } catch (cause) {
       throw isMissingBackup(cause) ? notFound("backups", backupId) : cause;
     }
-    if (verification.manifest.projectId !== projectId) {
-      const { collection, action } = OPERATIONS[method];
-      throw new HermesAuthorizationError({ reason: "cross_project", collection, action });
-    }
+    // The same answer as for one that does not exist.
+    if (verification.manifest.projectId !== projectId) throw notFound("backups", backupId);
     return verification;
   };
 
@@ -1285,20 +1333,26 @@ export function makeLiveHermesService(
     const { backupId } = input;
     const admitted = admitBackupAct(call, input);
     if (admitted.project === undefined) return admitted.replay;
-    const { valid, problems } = verifiedBackup("backupRestore", projectId, backupId);
+    const { valid, problems } = verifiedBackup(projectId, backupId);
     if (!valid) {
       throw new HermesUnavailableError({
         operation: operationOf(call),
         reason: `backup_refused: ${problems.join(", ")}`,
       });
     }
-    const report = database.restoreBackupInPlace(projectId, backupId, now, reconcileLinks);
-    // The restored project has a new lineage and no retry keys, so this entry starts them again.
-    return recordBackupAct(call, input, `Backup restaurado · ${backupId}`, (revision) => ({
-      ...report,
-      revision,
-      records: { ...report.records, events: (report.records.events ?? 0) + 1 },
-    }));
+    const title = `Backup restaurado · ${backupId}`;
+    return database.restoreBackupInPlace(projectId, backupId, now, reconcileLinks, {
+      onBeforeAudit: onBeforeRestoreAudit,
+      // The restored project has a new lineage and no retry keys, so this entry starts them again.
+      record: (report) =>
+        repository.joinTransaction({ projectId }, (tx) =>
+          recordBackupAct(tx, call, input, title, (revision) => ({
+            ...report,
+            revision,
+            records: { ...report.records, events: (report.records.events ?? 0) + 1 },
+          })),
+        ),
+    });
   };
 
   const readProject = <T>(
@@ -1392,7 +1446,7 @@ export function makeLiveHermesService(
     nodesGet: read("nodesGet", ({ projectId, id }) =>
       readProject(projectId, (tx) => {
         const node = tx.nodes.get({ projectId, id });
-        if (node === null) throw missingReference({ tx, method: "nodesGet" }, "nodes", id);
+        if (node === null) throw notFound("nodes", id);
         const nodes = tx.nodes.list({ projectId }).map(({ record: item }) => item);
         return { ...node, progress: progressOf({ nodes }, id) };
       }),
@@ -1415,7 +1469,7 @@ export function makeLiveHermesService(
       readProject(projectId, (tx) => ({ snapshots: tx.snapshots.list({ projectId }) })),
     ),
     backupVerify: read("backupVerify", ({ projectId, backupId }) =>
-      readProject(projectId, () => verifiedBackup("backupVerify", projectId, backupId)),
+      readProject(projectId, () => verifiedBackup(projectId, backupId)),
     ),
     projectsCreate: write("projectsCreate", createProject),
     projectsUpdate: existing("projectsUpdate"),
