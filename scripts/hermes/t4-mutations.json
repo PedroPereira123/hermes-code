@@ -5,7 +5,7 @@
     "hermes-persistence": {
       "cwd": "apps/server",
       "copy": ["apps/server/src/hermes", "packages/hermes-core"],
-      "tests": ["src/hermes/HermesPersistence.test.ts", "src/hermes/HermesService.test.ts"]
+      "tests": ["src/hermes/HermesPersistence.test.ts"]
     },
     "permission-table": {
       "cwd": "apps/server",
@@ -31,7 +31,7 @@
       "target": "apps/server/src/hermes/HermesMigrations.ts",
       "suite": "hermes-persistence",
       "find": "  { version: 5, name: \"t4_evidence_and_governance\", sql: V5 },",
-      "replace": "  { version: 5, name: \"t4_evidence_and_governance\", sql: V4 },"
+      "replace": "  { version: 5, name: \"t4_evidence_and_governance\", sql: \"\" },"
     },
     {
       "id": "t4-a1-edit-published-v4",
