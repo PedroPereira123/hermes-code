@@ -498,14 +498,10 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
           });
           await context.addCookies(cookies);
           // T3 Code defaults its UI language setting to "en"; mirror a user who picked pt-BR.
-          await context.addInitScript((expectedOrigin: string) => {
-            if (window.location.origin === expectedOrigin) {
-              window.localStorage.setItem(
-                "t3code:client-settings:v1",
-                JSON.stringify({ language: "pt-BR" }),
-              );
-            }
-          }, origin);
+          const ptBrSettings = JSON.stringify({ language: "pt-BR" });
+          await context.addInitScript(
+            `if (window.location.origin === ${JSON.stringify(origin)}) window.localStorage.setItem("t3code:client-settings:v1", ${JSON.stringify(ptBrSettings)});`,
+          );
           const page = await context.newPage();
           await page.goto(`${origin}/hermes`);
           const banner = page.getByTestId(BANNER);
