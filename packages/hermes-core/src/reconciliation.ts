@@ -95,15 +95,15 @@ function observeLink(link: T3Link, observation: LinkObservation | undefined, now
   return { ...link, state, lastObservedAt: now, lastObservedStatus: status };
 }
 
-/** A link hides a run only when it names exactly that run, and when its target is still there. */
+/** A link hides a child run only when it is an active child_run link naming that exact run under its parent thread. */
 function isLinked(links: ReadonlyArray<T3Link>, run: ChildRunObservation): boolean {
   return links.some((link) => {
     if (link.environment !== run.environment || link.state === "orphan") return false;
-    const { targetKind, externalId, parentThreadId } = link;
-    if (targetKind === "thread") return externalId === run.threadId;
-    if (targetKind === "run") return externalId === run.runId && parentThreadId === run.threadId;
-    if (targetKind !== "child_run" || parentThreadId !== run.parentThreadId) return false;
-    return externalId === run.runId || externalId === run.threadId;
+    return (
+      link.targetKind === "child_run" &&
+      link.parentThreadId === run.parentThreadId &&
+      link.externalId === run.runId
+    );
   });
 }
 

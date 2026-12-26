@@ -370,6 +370,27 @@
       "suite": "hermes-reconciliation",
       "find": "if (link.environment !== run.environment || link.state === \"orphan\") return false;",
       "replace": "if (link.environment !== run.environment) return false;"
+    },
+    {
+      "id": "t3-b05-generic-link-hides-child-run",
+      "target": "packages/hermes-core/src/reconciliation.ts",
+      "suite": "hermes-reconciliation",
+      "find": "    return (\n      link.targetKind === \"child_run\" &&\n      link.parentThreadId === run.parentThreadId &&\n      link.externalId === run.runId\n    );",
+      "replace": "    if (link.targetKind === \"thread\" && link.externalId === run.threadId) return true;\n    return (\n      link.targetKind === \"child_run\" &&\n      link.parentThreadId === run.parentThreadId &&\n      link.externalId === run.runId\n    );"
+    },
+    {
+      "id": "t3-b06-abandon-releases-pending-dispatch",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "hermes-continuity",
+      "find": "    tx.nextRevision();\n    appendEvents(context);\n  };\n\n  /** Stores that a message is about to leave",
+      "replace": "    tx.nextRevision();\n    appendEvents(context);\n    tx.briefingDispatches.release(keyOf(context));\n  };\n\n  /** Stores that a message is about to leave"
+    },
+    {
+      "id": "t3-b06-resumed-failure-releases-dispatch",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "hermes-continuity",
+      "find": "    const release = resumed\n      ? Effect.void\n      : attempt(\"contextSend\", isWriteFailure, () => settleSend(draft, () => undefined));",
+      "replace": "    const release = attempt(\"contextSend\", isWriteFailure, () => settleSend(draft, () => undefined));"
     }
   ]
 }

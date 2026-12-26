@@ -643,6 +643,33 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
           await direct.waitForURL(`${origin}/hermes`, { waitUntil: "commit" });
           expect(await adoptPopup(direct, port)).toBe("closed");
           expect(direct.isClosed()).toBe(true);
+
+          // 6b (NB-14): a popup opened at "about:blank" (as when adoption runs before initial
+          // navigation commits) is guarded, and navigating it to the panel is refused.
+          const [blank] = await Promise.all([
+            opener.waitForEvent("popup"),
+            opener.evaluate("void (window.__blankPopup = window.open('about:blank'))"),
+          ]);
+          expect(blank.url()).toBe("about:blank");
+          expect(await adoptPopup(blank, port)).toBe("guarded");
+          await expectRefused(blank, origin, () =>
+            opener.evaluate(
+              `void (window.__blankPopup.location = ${JSON.stringify(`${origin}/hermes`)})`,
+            ),
+          );
+          await blank.close();
+
+          // 6c (NB-14): if a popup already landed on the panel before the guard attached,
+          // installPreviewOriginGuard evicts it back to "about:blank".
+          const [evicted] = await Promise.all([
+            opener.waitForEvent("popup"),
+            opener.evaluate(`void window.open(${JSON.stringify(`${origin}/hermes`)})`),
+          ]);
+          await evicted.waitForURL(`${origin}/hermes`, { waitUntil: "commit" });
+          await guard(evicted, port);
+          await evicted.waitForURL("about:blank", { waitUntil: "commit" });
+          await expectOutside(evicted, origin);
+          await evicted.close();
           const [later] = await Promise.all([
             opener.waitForEvent("popup"),
             opener.evaluate(

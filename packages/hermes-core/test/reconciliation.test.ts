@@ -94,33 +94,13 @@ describe("BY-03 child runs that T3 started on its own", () => {
     NodeAssert.deepEqual(again.newExternalChildRuns, []);
   });
 
-  it("accepts a link to the run or to its thread, but only in the same environment", () => {
-    const external = (extra: Partial<T3Link>) =>
-      reconcile(
-        { childRuns: [childRun], links: [{ linkId: "9", presence: "present" }] },
-        { links: [link("9", extra)] },
-      ).externalChildRuns.length;
-    const parentThreadId = "thread-1";
-    NodeAssert.equal(external({ targetKind: "child_run", externalId: "run-9", parentThreadId }), 0);
-    NodeAssert.equal(
-      external({ targetKind: "child_run", externalId: "child-1", parentThreadId }),
-      0,
-    );
-    NodeAssert.equal(
-      external({ targetKind: "run", externalId: "run-9", parentThreadId: "child-1" }),
-      0,
-    );
-    NodeAssert.equal(external({ externalId: "child-1" }), 0);
-    NodeAssert.equal(external({ externalId: "run-9", environment: "remoto" }), 1);
-    NodeAssert.equal(external({ externalId: "run-9", targetKind: "worktree" }), 1);
-  });
-
-  it("B-05 keeps showing a run that a link names only in part", () => {
+  it("B-05 hides a child run only for an active exact child_run link under its parent thread", () => {
+    const secondChildRun = { ...childRun, runId: "run-10" };
     const parent = link("1", { externalId: "thread-1" });
     const external = (extra: Partial<T3Link>, presence: "present" | "absent" = "present") =>
       reconcile(
         {
-          childRuns: [childRun],
+          childRuns: [childRun, secondChildRun],
           links: [
             { linkId: "1", presence: "present" },
             { linkId: "9", presence },
@@ -128,18 +108,44 @@ describe("BY-03 child runs that T3 started on its own", () => {
         },
         { links: [parent, link("9", extra)] },
       ).externalChildRuns.map(({ runId }) => runId);
-    const child = { targetKind: "child_run" as const, externalId: "run-9" };
-    // The link that the audit used: T3 does not find it under the parent that it names.
-    NodeAssert.deepEqual(external({ ...child, parentThreadId: "another" }, "absent"), ["run-9"]);
-    NodeAssert.deepEqual(external({ ...child, parentThreadId: "another" }), ["run-9"]);
-    NodeAssert.deepEqual(external(child), ["run-9"]);
-    // An orphan refers to nothing any more, even when every identifier of it matches.
-    NodeAssert.deepEqual(external({ ...child, parentThreadId: "thread-1" }, "absent"), ["run-9"]);
+    const exact = {
+      targetKind: "child_run" as const,
+      externalId: "run-9",
+      parentThreadId: "thread-1",
+    };
+    const both = ["run-9", "run-10"];
+    // Generic links to the child thread, a run, or the child thread ID never hide child runs.
+    NodeAssert.deepEqual(external({ targetKind: "thread", externalId: "child-1" }), both);
     NodeAssert.deepEqual(
-      external({ targetKind: "run", externalId: "run-9", parentThreadId: "another" }),
-      ["run-9"],
+      external({ targetKind: "run", externalId: "run-9", parentThreadId: "child-1" }),
+      both,
     );
-    NodeAssert.deepEqual(external({ externalId: "run-9" }), ["run-9"]);
+    NodeAssert.deepEqual(
+      external({ targetKind: "run", externalId: "run-9", parentThreadId: "thread-1" }),
+      both,
+    );
+    NodeAssert.deepEqual(
+      external({ targetKind: "child_run", externalId: "child-1", parentThreadId: "thread-1" }),
+      both,
+    );
+    NodeAssert.deepEqual(external({ targetKind: "child_run", externalId: "run-9" }), both);
+    NodeAssert.deepEqual(
+      external({ targetKind: "child_run", externalId: "run-9", parentThreadId: "another" }),
+      both,
+    );
+    NodeAssert.deepEqual(
+      external(
+        { targetKind: "child_run", externalId: "run-9", parentThreadId: "another" },
+        "absent",
+      ),
+      both,
+    );
+    NodeAssert.deepEqual(external({ ...exact, environment: "remoto" }), both);
+    // An orphan refers to nothing any more, even when every identifier of it matches.
+    NodeAssert.deepEqual(external(exact, "absent"), both);
+    NodeAssert.deepEqual(external({ targetKind: "worktree", externalId: "run-9" }), both);
+    // Only an active exact child_run link hides its run; sibling runs remain visible.
+    NodeAssert.deepEqual(external(exact, "present"), ["run-10"]);
   });
 
   it("makes a removed child run an orphan and keeps its reference", () => {

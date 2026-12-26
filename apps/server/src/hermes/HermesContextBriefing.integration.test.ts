@@ -30,6 +30,7 @@ import {
   type DispatchToThread,
   type ThreadBriefing,
 } from "./hermesThreadDispatch.ts";
+import type { ObserveT3 } from "./hermesT3Observer.ts";
 
 type Json = Record<string, any>;
 type Client = ReturnType<typeof makeClient>;
@@ -605,7 +606,7 @@ describe("sends that overlap or break off", () => {
     }),
   );
 
-  it.effect("ends a broken send whose text changed, and leaves a trace of it", () =>
+  it.effect("keeps a broken send whose text changed reserved until reconciliation settles it", () =>
     Effect.gen(function* () {
       const stateDir = yield* temporaryDirectory;
       const { input } = yield* Effect.scoped(brokenOff(stateDir, recorder().dispatch));
@@ -626,6 +627,26 @@ describe("sends that overlap or break off", () => {
       expect(value.events.at(-1)).toMatchObject({
         title: "Briefing sem confirmação de envio",
         after: `SHA-256 ${input.consentSha256}`,
+      });
+      expect(pendingOf(database.db)).toHaveLength(1);
+      yield* client.refresh();
+      expect(yield* client.write("projectsDelete")).toMatchObject({
+        tag: "HermesConflictError",
+        error: { collection: "projects", id: "p1" },
+      });
+
+      const observer: ObserveT3 = {
+        observe: () => Effect.succeed({ links: [], childRuns: [], handoffs: [] }),
+        briefingReceipt: () => Effect.succeed("accepted"),
+      };
+      const bound = {
+        ...service,
+        linksReconcile: (from: HermesSession, sent: never) =>
+          service.linksReconcile(from, sent, observer),
+      } as HermesService["Service"];
+      expect(yield* call(bound, "linksReconcile", client.input())).toMatchObject({
+        tag: "ok",
+        value: { dispatches: [{ outcome: "accepted" }] },
       });
       expect(pendingOf(database.db)).toEqual([]);
       yield* client.refresh();

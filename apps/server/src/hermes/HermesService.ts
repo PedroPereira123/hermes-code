@@ -1468,11 +1468,19 @@ export function makeLiveHermesService(
   const flightKey = ({ projectId, subject, operation, key }: IdempotencyKey) =>
     canonicalizeJson({ projectId, subject, operation, key });
   const flightOf = (call: Call) => flightKey(keyOf(call));
-  /** Grows whenever a send starts or ends, so an answer about an earlier moment is recognized. */
+  /** Number of active reconciliations observing T3; `dispatchGeneration` is retained only while > 0. */
+  let activeReconciliations = 0;
+  let nextDispatchGeneration = 0;
+  /** Grows whenever a send starts or ends during an active reconciliation, so stale answers are recognized. */
   const dispatchGeneration = new Map<string, number>();
   const generationOf = (fKey: string) => dispatchGeneration.get(fKey) ?? 0;
   const bumpDispatchGeneration = (fKey: string): void => {
-    dispatchGeneration.set(fKey, generationOf(fKey) + 1);
+    if (activeReconciliations > 0) {
+      nextDispatchGeneration += 1;
+      dispatchGeneration.set(fKey, nextDispatchGeneration);
+    } else {
+      dispatchGeneration.delete(fKey);
+    }
   };
 
   /** Without its project, a message that was sent could no longer be recorded. */
@@ -1770,8 +1778,8 @@ export function makeLiveHermesService(
     });
   };
 
-  /** Ends an unfinished send whose text cannot be compiled again, and leaves a trace of it. */
-  const abandonSend = (context: WriteContext, { consentSha256 }: SendInput): void => {
+  /** Records that a resumed send can no longer compile; its reservation stays for reconciliation. */
+  const recordUnconfirmedSend = (context: WriteContext, { consentSha256 }: SendInput): void => {
     const { tx, authorization } = context;
     tx.authorize(authorization);
     context.state.events = [];
@@ -1781,7 +1789,6 @@ export function makeLiveHermesService(
     });
     tx.nextRevision();
     appendEvents(context);
-    tx.briefingDispatches.release(keyOf(context));
   };
 
   /** Stores that a message is about to leave, so not even a crash can hide that it may have. */
@@ -1800,10 +1807,10 @@ export function makeLiveHermesService(
         draft = draftSend(context, input, stored, pending?.createdAt ?? now);
       } catch (cause) {
         if (pending === undefined || !isWriteFailure(cause)) throw cause;
-        abandonSend(context, input);
+        recordUnconfirmedSend(context, input);
         return { refusal: cause };
       }
-      if (pending !== undefined) return { draft, dispatchKey: pending.dispatchKey };
+      if (pending !== undefined) return { draft, dispatchKey: pending.dispatchKey, resumed: true };
       const { lineageId } = input;
       const { sentSha256 } = draft.manifest;
       const dispatchKey = digest.sha256Hex(
@@ -1824,7 +1831,7 @@ export function makeLiveHermesService(
         lineageId,
         createdAt: now,
       });
-      return { draft, dispatchKey };
+      return { draft, dispatchKey, resumed: false };
     });
     // Thrown out here, so that what the refusal recorded is not rolled back.
     if (reserved.refusal !== undefined) throw reserved.refusal;
@@ -1913,11 +1920,11 @@ export function makeLiveHermesService(
       reserveSend(session, input),
     );
     if (reserved.draft === undefined) return output("contextSend", reserved.replay);
-    const { draft, dispatchKey } = reserved;
-    // Nothing is recorded, so the same request can be sent again.
-    const release = attempt("contextSend", isWriteFailure, () =>
-      settleSend(draft, () => undefined),
-    );
+    const { draft, dispatchKey, resumed } = reserved;
+    // A fresh send that failed before leaving can be released; a resumed one stays until reconciled.
+    const release = resumed
+      ? Effect.void
+      : attempt("contextSend", isWriteFailure, () => settleSend(draft, () => undefined));
     const record = attempt("contextSend", isWriteFailure, () =>
       output(
         "contextSend",
@@ -2153,20 +2160,34 @@ export function makeLiveHermesService(
     "HermesService.linksReconcile",
   )(function* (session, input, observeT3) {
     yield* authorizeCall("linksReconcile", session, input);
-    const begun = yield* attempt("linksReconcile", isWriteFailure, () =>
-      beginReconciliation(session, input),
-    );
-    if (begun.call === undefined) return output("linksReconcile", begun.replay);
-    const { call, links, dispatches } = begun;
-    const observations = observeT3 === undefined ? NOTHING_SEEN : yield* observeT3.observe(links);
-    const asked = yield* Effect.forEach(dispatches, ({ pending, generation }) =>
-      (
-        observeT3?.briefingReceipt(pending.dispatchKey) ??
-        Effect.succeed<BriefingReceipt>("unavailable")
-      ).pipe(Effect.map((outcome): AskedDispatch => ({ pending, generation, outcome }))),
-    );
-    return yield* attempt("linksReconcile", isWriteFailure, () =>
-      output("linksReconcile", finishReconciliation(call, input, observations, asked)),
+    return yield* Effect.acquireUseRelease(
+      Effect.sync(() => {
+        activeReconciliations += 1;
+      }),
+      () =>
+        Effect.gen(function* () {
+          const begun = yield* attempt("linksReconcile", isWriteFailure, () =>
+            beginReconciliation(session, input),
+          );
+          if (begun.call === undefined) return output("linksReconcile", begun.replay);
+          const { call, links, dispatches } = begun;
+          const observations =
+            observeT3 === undefined ? NOTHING_SEEN : yield* observeT3.observe(links);
+          const asked = yield* Effect.forEach(dispatches, ({ pending, generation }) =>
+            (
+              observeT3?.briefingReceipt(pending.dispatchKey) ??
+              Effect.succeed<BriefingReceipt>("unavailable")
+            ).pipe(Effect.map((outcome): AskedDispatch => ({ pending, generation, outcome }))),
+          );
+          return yield* attempt("linksReconcile", isWriteFailure, () =>
+            output("linksReconcile", finishReconciliation(call, input, observations, asked)),
+          );
+        }),
+      () =>
+        Effect.sync(() => {
+          activeReconciliations -= 1;
+          if (activeReconciliations === 0) dispatchGeneration.clear();
+        }),
     );
   });
 

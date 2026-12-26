@@ -22,6 +22,7 @@ import {
 import { HermesT3ReadError, makeObserveT3, type ObserveT3 } from "./hermesT3Observer.ts";
 import {
   BRIEFING_MAX_DISPATCH_ATTEMPTS,
+  HermesThreadDispatchError,
   makeThreadDispatch,
   type DispatchToThread,
 } from "./hermesThreadDispatch.ts";
@@ -414,6 +415,51 @@ describe("reconciliation", () => {
         expect((yield* links()).map(({ state }: Json) => state)).toEqual(["active", "orphan"]);
       }
     }),
+  );
+
+  it.effect(
+    "B-05 ignores generic thread and run links and only hides the exact linked child_run",
+    () =>
+      Effect.gen(function* () {
+        const { link, reconcile } = yield* seeded();
+        const t3 = fakeT3({
+          t: { status: "idle", children: ["c"] },
+          c: {
+            status: "running",
+            runs: [
+              { id: "r", status: "running" },
+              { id: "s", status: "running" },
+            ],
+          },
+        });
+        yield* link({ externalId: "t" });
+        yield* link({ targetKind: "thread", externalId: "c", role: "additional" });
+        yield* link({
+          targetKind: "run",
+          externalId: "r",
+          parentThreadId: "c",
+          role: "additional",
+        });
+        yield* link({
+          targetKind: "child_run",
+          externalId: "c",
+          parentThreadId: "t",
+          role: "additional",
+        });
+        expect(
+          (yield* reconcile(t3.observer)).externalChildRuns.map(({ runId }: Json) => runId),
+        ).toEqual(["r", "s"]);
+
+        yield* link({
+          targetKind: "child_run",
+          externalId: "r",
+          parentThreadId: "t",
+          role: "additional",
+        });
+        expect(
+          (yield* reconcile(t3.observer)).externalChildRuns.map(({ runId }: Json) => runId),
+        ).toEqual(["s"]);
+      }),
   );
 
   it.effect("NB-09 keeps the child runs it found when another child cannot be read", () =>
@@ -962,6 +1008,198 @@ describe("R-01 briefing that T3 may have accepted", () => {
       expect(dumpRows(database.db)).toEqual(rows);
       expect(yield* count(settledTitle)).toBe(1);
     }),
+  );
+
+  it.effect(
+    "B-06 Reproduction A keeps reservation after project edit and refuses duplicate on accepted",
+    () =>
+      Effect.gen(function* () {
+        const {
+          service,
+          client,
+          database,
+          input,
+          reconcile,
+          crash,
+          manifests,
+          count,
+          retries,
+          heal,
+        } = yield* interrupted();
+        const t3 = fakeT3();
+        yield* crash(t3.dispatch);
+        heal();
+        expect(t3.messages).toHaveLength(1);
+
+        yield* client.refresh();
+        expect(
+          (yield* client.write("projectsUpdate", { patch: { description: "Outra" } })).tag,
+        ).toBe("ok");
+        expect(yield* sendWith(service, input, t3.dispatch)).toMatchObject({
+          tag: "HermesConflictError",
+          error: { collection: "briefing" },
+        });
+        expect(yield* count("Briefing sem confirmação de envio")).toBe(1);
+        expect(reserved(database)).toHaveLength(1);
+
+        yield* client.refresh();
+        expect((yield* client.write("projectsUpdate", { patch: { description: "" } })).tag).toBe(
+          "ok",
+        );
+        yield* client.refresh();
+        expect(yield* sendWith(service, retries()[1] ?? {}, t3.dispatch)).toMatchObject({
+          tag: "HermesConflictError",
+          error: { collection: "idempotency" },
+        });
+        expect(t3.messages).toHaveLength(1);
+
+        expect(yield* reconcile(t3.observer)).toMatchObject({
+          dispatches: [{ outcome: "accepted" }],
+        });
+        expect(reserved(database)).toEqual([]);
+        for (const retry of retries()) {
+          expect(yield* sendWith(service, retry, t3.dispatch)).toMatchObject({
+            tag: "HermesConflictError",
+            error: { collection: "idempotency" },
+          });
+        }
+        expect(t3.messages).toHaveLength(1);
+        expect(yield* manifests()).toEqual([]);
+        expect(yield* count(settledTitle)).toBe(1);
+      }),
+  );
+
+  it.effect(
+    "B-06 Reproduction A allows reuse after project edit only once reconciled as not_found",
+    () =>
+      Effect.gen(function* () {
+        const {
+          service,
+          client,
+          database,
+          input,
+          reconcile,
+          crash,
+          manifests,
+          count,
+          retries,
+          heal,
+        } = yield* interrupted();
+        const t3 = fakeT3();
+        yield* crash(lost);
+        heal();
+
+        yield* client.refresh();
+        expect(
+          (yield* client.write("projectsUpdate", { patch: { description: "Outra" } })).tag,
+        ).toBe("ok");
+        expect(yield* sendWith(service, input, t3.dispatch)).toMatchObject({
+          tag: "HermesConflictError",
+          error: { collection: "briefing" },
+        });
+        expect(yield* count("Briefing sem confirmação de envio")).toBe(1);
+        expect(reserved(database)).toHaveLength(1);
+
+        yield* client.refresh();
+        expect((yield* client.write("projectsUpdate", { patch: { description: "" } })).tag).toBe(
+          "ok",
+        );
+        expect(yield* reconcile(t3.observer)).toMatchObject({
+          dispatches: [{ outcome: "not_found" }],
+        });
+        expect(reserved(database)).toEqual([]);
+        yield* client.refresh();
+        expect((yield* sendWith(service, retries()[1] ?? {}, t3.dispatch)).tag).toBe("ok");
+        expect(t3.messages).toHaveLength(1);
+        expect(yield* manifests()).toHaveLength(1);
+      }),
+  );
+
+  it.effect(
+    "B-06 Reproduction B keeps reservation on transient resume failure and refuses duplicate on accepted",
+    () =>
+      Effect.gen(function* () {
+        const {
+          service,
+          client,
+          database,
+          input,
+          reconcile,
+          crash,
+          manifests,
+          count,
+          retries,
+          heal,
+        } = yield* interrupted();
+        const t3 = fakeT3();
+        yield* crash(t3.dispatch);
+        heal();
+        expect(t3.messages).toHaveLength(1);
+
+        const transient: DispatchToThread = () =>
+          Effect.fail(new HermesThreadDispatchError({ tag: "Transient" }));
+        for (const failing of [transient, () => Effect.die("boom")]) {
+          expect(yield* sendWith(service, input, failing)).toMatchObject({
+            tag: "HermesUnavailableError",
+            error: { reason: "thread_dispatch_failed" },
+          });
+          expect(reserved(database)).toHaveLength(1);
+        }
+
+        yield* client.refresh();
+        expect(
+          (yield* client.write("nodesCreate", { data: { title: "Outra", parent: "p1" } })).tag,
+        ).toBe("ok");
+        yield* client.refresh();
+        expect(yield* sendWith(service, retries()[1] ?? {}, t3.dispatch)).toMatchObject({
+          tag: "HermesConflictError",
+          error: { collection: "idempotency" },
+        });
+        expect(t3.messages).toHaveLength(1);
+
+        expect(yield* reconcile(t3.observer)).toMatchObject({
+          dispatches: [{ outcome: "accepted" }],
+        });
+        expect(reserved(database)).toEqual([]);
+        for (const retry of retries()) {
+          expect(yield* sendWith(service, retry, t3.dispatch)).toMatchObject({
+            tag: "HermesConflictError",
+            error: { collection: "idempotency" },
+          });
+        }
+        expect(t3.messages).toHaveLength(1);
+        expect(yield* manifests()).toEqual([]);
+        expect(yield* count(settledTitle)).toBe(1);
+      }),
+  );
+
+  it.effect(
+    "B-06 Reproduction B allows reuse after transient resume failure only once reconciled as not_found",
+    () =>
+      Effect.gen(function* () {
+        const { service, client, database, input, reconcile, crash, manifests, retries, heal } =
+          yield* interrupted();
+        const t3 = fakeT3();
+        yield* crash(lost);
+        heal();
+
+        const transient: DispatchToThread = () =>
+          Effect.fail(new HermesThreadDispatchError({ tag: "Transient" }));
+        expect(yield* sendWith(service, input, transient)).toMatchObject({
+          tag: "HermesUnavailableError",
+          error: { reason: "thread_dispatch_failed" },
+        });
+        expect(reserved(database)).toHaveLength(1);
+
+        expect(yield* reconcile(t3.observer)).toMatchObject({
+          dispatches: [{ outcome: "not_found" }],
+        });
+        expect(reserved(database)).toEqual([]);
+        yield* client.refresh();
+        expect((yield* sendWith(service, retries()[1] ?? {}, t3.dispatch)).tag).toBe("ok");
+        expect(t3.messages).toHaveLength(1);
+        expect(yield* manifests()).toHaveLength(1);
+      }),
   );
 
   it.effect("sends again what T3 never accepted, under the same key", () =>
