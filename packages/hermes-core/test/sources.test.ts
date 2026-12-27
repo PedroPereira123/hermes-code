@@ -310,7 +310,7 @@ describe("the secrets in a name", () => {
     google_api_key: `AIza${"Ab3_x".repeat(7)}`,
     stripe_key: `sk_live_${"A1b2".repeat(5)}`,
     npm_token: `npm_${"A1b2".repeat(9)}`,
-    json_web_token: `eyJ${"Ab3x".repeat(4)}.${"Ab3x".repeat(4)}.${"Ab3x".repeat(4)}`,
+    json_web_token: `eyJhbGci${"Ab3x".repeat(4)}.${"Ab3x".repeat(4)}.${"Ab3x".repeat(4)}`,
   };
 
   it("are found next to every character that a name uses to join words", () => {
@@ -327,12 +327,26 @@ describe("the secrets in a name", () => {
       TOKENS.npm_token,
     ]) {
       NodeAssert.equal(redact(`ata_${token}_copia.md`).includes(token), false, token);
-      NodeAssert.equal(redact(`ata${token}`).includes(token), false, token);
+    }
+    for (const token of [
+      ...Object.values(TOKENS),
+      `sk-${"A1b2".repeat(6)}`,
+      `sk-proj-${"A1b2".repeat(6)}`,
+    ]) {
+      for (const before of ["2026", "ata"]) {
+        NodeAssert.equal(redact(`${before}${token}`).includes(token), false, before + token);
+      }
     }
   });
 
   it("are not seen in ordinary names", () => {
-    const names = ["task-alignment-of-the-whole-roadmap", "my_high_level_plan", "risk_live_review"];
+    const names = [
+      "task-alignment-of-the-whole-roadmap-2026",
+      "2026-risk-assessment-of-the-roadmap",
+      "my_high_level_plan",
+      "task_test_configurationchanges",
+      "monkeyJourney.somethingElse.anotherThing",
+    ];
     for (const name of [...names, "03 - Decisões/ADR-HC-004-SESSIONS.md"]) {
       NodeAssert.equal(redact(name), name);
     }

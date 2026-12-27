@@ -132,8 +132,8 @@ function textOf(bytes: Buffer): string | undefined {
   }
 }
 
-function isSynthetic(vault: string): boolean {
-  const marker = readRegularFile(NodePath.join(vault, SYNTHETIC_MARKER), MARKER_BYTES);
+function isSynthetic(path: string): boolean {
+  const marker = readRegularFile(path, MARKER_BYTES);
   if ("refused" in marker) return false;
   try {
     const value: unknown = JSON.parse(textOf(marker.bytes) ?? "");
@@ -160,17 +160,17 @@ function settledStatOf(path: string): NodeFS.BigIntStats | undefined {
   return statOf(path);
 }
 
-interface Folder {
+interface Seen {
   readonly path: string;
   readonly stats: NodeFS.BigIntStats;
 }
 
 /**
  * Whether a folder that was read is still the same one, and nothing in it was added, removed, or
- * renamed. A folder that was swapped, and even one that was swapped and put back, fails here,
+ * renamed. For a file, whether its content is still the same. A folder that was swapped, and even one that was swapped and put back, fails here,
  * because each of those changes the folder that holds it.
  */
-function isSteady({ path, stats }: Folder): boolean {
+function isSteady({ path, stats }: Seen): boolean {
   const current = statOf(path);
   return (
     current !== undefined &&
@@ -208,10 +208,12 @@ export function makeSourceReader(
     if (rootStats === undefined || vaultStats === undefined) return unavailable("not_found");
     if (!leadsToItself(vault)) return unavailable("path_mismatch");
     if (!vaultStats.isDirectory()) return unavailable("not_directory");
-    if (!isSynthetic(vault)) return unavailable("not_synthetic");
+    const marker = NodePath.join(vault, SYNTHETIC_MARKER);
+    const markerStats = settledStatOf(marker);
+    if (markerStats === undefined || !isSynthetic(marker)) return unavailable("not_synthetic");
 
     /** Every folder that was used, as it was before anything in it was looked at. */
-    const folders = new Map<string, Folder>();
+    const folders = new Map<string, Seen>();
     const files: Array<SourceFile> = [];
     const omissions = new Map<string, SourceOmission>();
     let items = 0;
@@ -299,10 +301,7 @@ export function makeSourceReader(
       }
       for (const child of names) {
         const inner = `${path}/${child}`;
-        if (!spend()) {
-          omit(path, "limit_files");
-          return false;
-        }
+        if (!spend()) return false;
         if (!isShown(child, inner)) omit(`${path}/${HIDDEN_NAME}`, "unsafe_path");
         else if (child.startsWith(".")) omit(inner, "hidden_entry");
         else if (!isSafeRelativePath(inner)) omit(`${path}/${HIDDEN_NAME}`, "unsafe_path");
@@ -311,16 +310,19 @@ export function makeSourceReader(
       return true;
     };
 
+    // The rest of a scope was not looked at, wherever in it the limit was reached.
     let reading = true;
     for (const entry of entries) {
-      if (reading && spend()) reading = visitEntry(entry);
-      else omit(entry, "limit_files");
+      reading &&= spend() && visitEntry(entry);
+      if (!reading) omit(entry, "limit_files");
     }
 
     // One wrong folder at the top makes every name below it doubtful, so nothing of it is told.
     const top = [
       { path: realRoot, stats: rootStats },
       { path: vault, stats: vaultStats },
+      // Its text can change in place, which leaves no trace in the folder.
+      { path: marker, stats: markerStats },
     ];
     if (!top.every(isSteady)) return unavailable("changed_during_read");
     const doubtful = [...folders]

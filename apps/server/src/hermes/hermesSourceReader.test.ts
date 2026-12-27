@@ -450,6 +450,7 @@ describe("BY-09 what cannot be served is declared", () => {
       const gone = { status: "unavailable", reason: "changed_during_read" };
       expect(makeSourceReader(root)(NOTES)).toEqual(gone);
       expect(swapped).toBe(true);
+      expect(NodeFS.existsSync(outside)).toBe(true);
       // The same, before anything but the marker was looked at.
       vi.restoreAllMocks();
       spyOpen((path, ...rest) => {
@@ -465,6 +466,20 @@ describe("BY-09 what cannot be served is declared", () => {
         return file;
       });
       expect(makeSourceReader(root)(NOTES)).toEqual(gone);
+    }),
+  );
+
+  it.effect("is unavailable when the marker itself changes, although its folder does not", () =>
+    Effect.gen(function* () {
+      const { root, vault } = yield* makeVault({ "Notas/a.md": "a" });
+      const marker = NodePath.join(vault, SYNTHETIC_MARKER);
+      spyList(NodePath.join(vault, "Notas"), () => {
+        NodeFS.writeFileSync(marker, JSON.stringify({ synthetic: false }));
+      });
+      expect(makeSourceReader(root)(NOTES)).toEqual({
+        status: "unavailable",
+        reason: "changed_during_read",
+      });
     }),
   );
 });
@@ -543,6 +558,22 @@ describe("BY-09 limits", () => {
           ],
         });
       }),
+  );
+
+  it.effect("declares the whole scope when the limit of items is reached inside a folder", () =>
+    Effect.gen(function* () {
+      const { root } = yield* makeVault({
+        "Notas/a.md": "x",
+        "Notas/Sub/b.md": "x",
+        "Notas/Sub/c.md": "x",
+        "Notas/z.md": "x",
+      });
+      const read = makeSourceReader(root, limited({ items: 3 }));
+      expect(available(read(NOTES))).toEqual({
+        files: ["Notas/Sub/b.md"],
+        omissions: [["Notas", "limit_files"]],
+      });
+    }),
   );
 });
 

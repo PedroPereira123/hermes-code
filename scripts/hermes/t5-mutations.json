@@ -126,8 +126,8 @@
       "id": "t5-reader-read-real-vault",
       "target": "apps/server/src/hermes/hermesSourceReader.ts",
       "suite": "source-reader",
-      "find": "    if (!isSynthetic(vault)) return unavailable(\"not_synthetic\");\n",
-      "replace": ""
+      "find": "if (markerStats === undefined || !isSynthetic(marker))",
+      "replace": "if (markerStats === undefined)"
     },
     {
       "id": "t5-reader-follow-vault-link",
@@ -177,6 +177,20 @@
       "suite": "source-reader",
       "find": "{ count: count + 1 }",
       "replace": "{ count: 1 }"
+    },
+    {
+      "id": "t5-reader-accept-changed-marker",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "      { path: marker, stats: markerStats },\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-reader-hide-reached-limit",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "      if (!reading) omit(entry, \"limit_files\");\n",
+      "replace": "      if (!reading && items > limits.items + 1) omit(entry, \"limit_files\");\n"
     },
     {
       "id": "t5-reader-read-grown-file",
@@ -280,8 +294,15 @@
       "id": "t5-restore-apply-old-log",
       "target": "apps/server/src/hermes/HermesSqlite.ts",
       "suite": "sources-service",
-      "find": "  removeDatabase(staging);\n  const target",
-      "replace": "  const target"
+      "find": "  removeDatabase(staging);\n  try {\n    copyVerified",
+      "replace": "  try {\n    copyVerified"
+    },
+    {
+      "id": "t5-restore-leave-clear-copy",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "sources-service",
+      "find": "    if (!isCloseError(cause)) removeDatabase(staging);\n",
+      "replace": ""
     },
     {
       "id": "t5-restore-touch-other-projects",

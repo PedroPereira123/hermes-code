@@ -473,6 +473,43 @@ describe("T5-A1 a restore never brings an authorization back", () => {
       }),
   );
 
+  it.effect.each(["copyFileSync", "fsyncSync", "renameSync"] as const)(
+    "leaves no copy in the clear, and the live database as it was, when %s fails",
+    (step) =>
+      Effect.gen(function* () {
+        const stateDir = yield* temporaryDirectory;
+        const backupId = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { client, authorize } = yield* withVault(stateDir);
+            const { value } = yield* client.write("backupCreate");
+            yield* client.refresh();
+            yield* authorize();
+            return String(value.backupId);
+          }),
+        );
+        const path = NodePath.join(stateDir, "hermes.sqlite");
+        const before = NodeFS.readFileSync(path);
+        const work = NodeFS[step] as (...args: ReadonlyArray<unknown>) => unknown;
+        let failed = 0;
+        vi.spyOn(nodeFs, step).mockImplementation(((...args: ReadonlyArray<unknown>) => {
+          // The copy of the live database is written first, and then the step stops halfway.
+          const result = step === "renameSync" ? undefined : work(...args);
+          if (step === "copyFileSync" && !String(args[1]).includes("before-restore")) return result;
+          failed += 1;
+          throw new Error("falha sintética");
+        }) as never);
+        NodeModule.syncBuiltinESMExports();
+        expect(() => restoreBackupOffline(stateDir, backupId, LATER)).toThrow();
+        expect(failed).toBeGreaterThan(0);
+        vi.restoreAllMocks();
+        NodeModule.syncBuiltinESMExports();
+        expect(NodeFS.readdirSync(stateDir).filter((name) => name.includes(".restoring"))).toEqual(
+          [],
+        );
+        expect(NodeFS.readFileSync(path).equals(before)).toBe(true);
+      }),
+  );
+
   it.effect("ignores the log that an interrupted restore left behind", () =>
     Effect.gen(function* () {
       const stateDir = yield* temporaryDirectory;

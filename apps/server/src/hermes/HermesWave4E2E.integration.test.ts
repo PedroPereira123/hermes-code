@@ -415,11 +415,21 @@ async function observeSources({ read, write, create }: Client) {
   expect(sources.map(({ record: item }: Json) => item.state)).toEqual(["authorized", "revoked"]);
   expect(observations.map(({ record: item }: Json) => item)).toMatchObject([
     {
-      path: "Notas/decisao.md",
-      state: "observed",
-      sha256: NodeCrypto.createHash("sha256").update("# Decisão sintética\n").digest("hex"),
+      source,
+      status: "available",
+      items: [
+        {
+          path: "Notas/decisao.md",
+          state: "observed",
+          sha256: NodeCrypto.createHash("sha256").update("# Decisão sintética\n").digest("hex"),
+        },
+        {
+          path: "Notas/credencial.md",
+          state: "omitted",
+          reason: "residual_secret: provider_token",
+        },
+      ],
     },
-    { path: "Notas/credencial.md", state: "omitted", reason: "residual_secret: provider_token" },
   ]);
 }
 

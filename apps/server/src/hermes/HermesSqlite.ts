@@ -661,10 +661,7 @@ function syncFile(path: string): void {
   }
 }
 
-function copyVerified(paths: HermesPaths, manifest: BackupManifest): string {
-  const staging = `${paths.database}.restoring`;
-  // A log that an interrupted restore left behind would be applied to the new copy.
-  removeDatabase(staging);
+function copyVerified(paths: HermesPaths, manifest: BackupManifest, staging: string): void {
   const target = backupPaths(paths, manifest.backupId);
   if (NodeFS.existsSync(`${target.database}.enc`)) {
     const passphrase = process.env.HERMES_BACKUP_PASSPHRASE;
@@ -677,10 +674,8 @@ function copyVerified(paths: HermesPaths, manifest: BackupManifest): string {
   }
   syncFile(staging);
   if (sha256File(staging) !== manifest.sha256) {
-    NodeFS.rmSync(staging, { force: true });
     throw new HermesInvalidBackupError({ problems: ["sha256_mismatch"] });
   }
-  return staging;
 }
 
 /**
@@ -719,26 +714,29 @@ function swapInBackup(
   nowIso: string,
   reconcileLinks: ReconcileLinks | undefined,
 ): { readonly db: NodeSqlite.DatabaseSync; readonly report: RestoreReport } {
-  const staging = copyVerified(paths, manifest);
-  let report: RestoreReport;
+  const staging = `${paths.database}.restoring`;
+  // A log that an interrupted restore left behind would be applied to the new copy.
+  removeDatabase(staging);
   try {
-    report = prepareRestored(staging, previousLineageId, nowIso, (db, lineageId) => {
+    copyVerified(paths, manifest, staging);
+    const report = prepareRestored(staging, previousLineageId, nowIso, (db, lineageId) => {
       if (reconcileLinks) reconcileHermesLinks(db, reconcileLinks, nowIso);
       return restoreReport(db, manifest, lineageId, previousLineageId, nowIso);
     });
+    const saved = NodeFS.existsSync(paths.database) ? savedCopyPath(paths, nowIso) : undefined;
+    if (saved !== undefined) copyDatabase(paths.database, saved);
+    try {
+      for (const suffix of SIDE_FILES) NodeFS.rmSync(paths.database + suffix, { force: true });
+      NodeFS.renameSync(staging, paths.database);
+      return { db: openMigrated(paths, { nowIso }), report };
+    } catch (cause) {
+      const stillOpen = isCloseError(cause);
+      if (saved !== undefined && !stillOpen) copyDatabase(saved, paths.database);
+      throw cause;
+    }
   } catch (cause) {
+    // It holds everything in the clear, even when the backup is encrypted.
     if (!isCloseError(cause)) removeDatabase(staging);
-    throw cause;
-  }
-  const saved = NodeFS.existsSync(paths.database) ? savedCopyPath(paths, nowIso) : undefined;
-  if (saved !== undefined) copyDatabase(paths.database, saved);
-  try {
-    for (const suffix of SIDE_FILES) NodeFS.rmSync(paths.database + suffix, { force: true });
-    NodeFS.renameSync(staging, paths.database);
-    return { db: openMigrated(paths, { nowIso }), report };
-  } catch (cause) {
-    const stillOpen = isCloseError(cause);
-    if (saved !== undefined && !stillOpen) copyDatabase(saved, paths.database);
     throw cause;
   }
 }
