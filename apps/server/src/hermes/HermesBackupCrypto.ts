@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Backup encryption uses node:crypto and exclusive file publication.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/extends-native-error -- Backup encryption uses node:crypto and exclusive file publication.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 
@@ -56,14 +56,26 @@ export function encryptHermesBackup(plain: Buffer, passphrase: string): Buffer {
 export function decryptHermesBackup(sealed: Buffer, passphrase: string): Buffer {
   checkPassphrase(passphrase);
   const start = HERMES_ENC_MAGIC.length + 4;
-  if (sealed.length < start || sealed.subarray(0, HERMES_ENC_MAGIC.length).toString() !== HERMES_ENC_MAGIC) {
+  if (
+    sealed.length < start ||
+    sealed.subarray(0, HERMES_ENC_MAGIC.length).toString() !== HERMES_ENC_MAGIC
+  ) {
     throw new HermesBackupCryptoError(BAD);
   }
   const length = sealed.readUInt32BE(HERMES_ENC_MAGIC.length);
   if (length < 2 || length > MAX_HEADER || sealed.length < start + length + TAG) {
     throw new HermesBackupCryptoError(BAD);
   }
-  let header: { v?: number; kdf?: string; cipher?: string; N?: number; r?: number; p?: number; salt?: string; nonce?: string };
+  let header: {
+    v?: number;
+    kdf?: string;
+    cipher?: string;
+    N?: number;
+    r?: number;
+    p?: number;
+    salt?: string;
+    nonce?: string;
+  };
   try {
     header = JSON.parse(sealed.subarray(start, start + length).toString("utf8")) as typeof header;
   } catch {
@@ -97,7 +109,11 @@ export function decryptHermesBackup(sealed: Buffer, passphrase: string): Buffer 
   }
 }
 
-export function encryptHermesBackupFile(source: string, destination: string, passphrase: string): void {
+export function encryptHermesBackupFile(
+  source: string,
+  destination: string,
+  passphrase: string,
+): void {
   if (NodeFS.existsSync(destination)) {
     throw new HermesBackupCryptoError("The encrypted backup destination already exists.");
   }
@@ -109,7 +125,8 @@ export function encryptHermesBackupFile(source: string, destination: string, pas
       NodeFS.linkSync(staged, destination);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code === "EEXIST") throw new HermesBackupCryptoError("The encrypted backup destination already exists.");
+      if (code === "EEXIST")
+        throw new HermesBackupCryptoError("The encrypted backup destination already exists.");
       NodeFS.writeFileSync(destination, sealed, { flag: "wx" });
     }
   } finally {
@@ -117,7 +134,11 @@ export function encryptHermesBackupFile(source: string, destination: string, pas
   }
 }
 
-export function decryptHermesBackupFile(source: string, destination: string, passphrase: string): void {
+export function decryptHermesBackupFile(
+  source: string,
+  destination: string,
+  passphrase: string,
+): void {
   const plain = decryptHermesBackup(NodeFS.readFileSync(source), passphrase);
   NodeFS.writeFileSync(destination, plain, { flag: "wx" });
 }

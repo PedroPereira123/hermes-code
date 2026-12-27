@@ -27,53 +27,61 @@ describe("T4-A11 governance negatives", () => {
     }),
   );
 
-  it.effect("records authorship on the server and refuses a send without a homologated capability", () =>
-    Effect.gen(function* () {
-      const { service, database } = yield* openHermes();
-      const client = makeClient(service, "p1");
-      yield* client.create();
-      const listed = yield* call(service, "capabilitiesList", { projectId: "p1" });
-      expect(listed.value.capabilities[0]?.record).toMatchObject({
-        provider: "local",
-        status: "homologated",
-        by: expect.stringContaining("decidido pela sessão"),
-      });
-      database.db
-        .prepare("UPDATE hermes_provider_capabilities SET data_json = ? WHERE project_id = ?")
-        .run(
-          JSON.stringify({
-            ...listed.value.capabilities[0].record,
-            status: "unknown",
-          }),
-          "p1",
-        );
-      const preview = yield* client.read("contextPreview", {
-        profile: "briefing",
-        scope: { type: "project" },
-        allowedCategories: ["overview"],
-        maxChars: 2000,
-      });
-      const refused = yield* call(
-        service,
-        "contextSend",
-        client.input({
+  it.effect(
+    "records authorship on the server and refuses a send without a homologated capability",
+    () =>
+      Effect.gen(function* () {
+        const { service, database } = yield* openHermes();
+        const client = makeClient(service, "p1");
+        yield* client.create();
+        const listed = yield* call(service, "capabilitiesList", { projectId: "p1" });
+        expect(listed.value.capabilities[0]?.record).toMatchObject({
+          provider: "local",
+          status: "homologated",
+          by: expect.stringContaining("decidido pela sessão"),
+        });
+        database.db
+          .prepare("UPDATE hermes_provider_capabilities SET data_json = ? WHERE project_id = ?")
+          .run(
+            JSON.stringify({
+              ...listed.value.capabilities[0].record,
+              status: "unknown",
+            }),
+            "p1",
+          );
+        const preview = yield* client.read("contextPreview", {
           profile: "briefing",
           scope: { type: "project" },
           allowedCategories: ["overview"],
           maxChars: 2000,
-          target: { kind: "t3_thread", threadId: "thread-1" },
-          consent: true,
-          consentSha256: preview.value.presentedSha256,
-        }),
-      );
-      expect(refused.tag).toBe("HermesUnavailableError");
-      expect(sensitiveOperationAllowed([{ capability: "thread_dispatch", status: "unknown" }], "thread_dispatch")).toBe(
-        false,
-      );
-      expect(sensitiveOperationAllowed([{ capability: "thread_dispatch", status: "absent" }], "thread_dispatch")).toBe(
-        false,
-      );
-    }),
+        });
+        const refused = yield* call(
+          service,
+          "contextSend",
+          client.input({
+            profile: "briefing",
+            scope: { type: "project" },
+            allowedCategories: ["overview"],
+            maxChars: 2000,
+            target: { kind: "t3_thread", threadId: "thread-1" },
+            consent: true,
+            consentSha256: preview.value.presentedSha256,
+          }),
+        );
+        expect(refused.tag).toBe("HermesUnavailableError");
+        expect(
+          sensitiveOperationAllowed(
+            [{ capability: "thread_dispatch", status: "unknown" }],
+            "thread_dispatch",
+          ),
+        ).toBe(false);
+        expect(
+          sensitiveOperationAllowed(
+            [{ capability: "thread_dispatch", status: "absent" }],
+            "thread_dispatch",
+          ),
+        ).toBe(false);
+      }),
   );
 
   it("keeps the Hermes ceiling below full-access and builds a provenance graph", () => {

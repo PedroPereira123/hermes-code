@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -119,6 +120,12 @@ describe("BY-02 read-only Git observation", () => {
     expect(fingerprintGit(gitDir)).toEqual(before);
   });
 
+  it("reads HEAD when the host only has Git LFS and astextplain defaults", async () => {
+    const root = makeRepo();
+    const observed = await observeHermesGit(root, run);
+    expect(observed.headSha).toMatch(/^[0-9a-f]{40,64}$/);
+  });
+
   it("refuses external clean/process filters and LFS without running them", async () => {
     const root = makeRepo();
     const marker = NodePath.join(root, "filter-ran");
@@ -128,6 +135,13 @@ describe("BY-02 read-only Git observation", () => {
     await expect(observeHermesGit(root, run)).rejects.toThrow(HermesGitRefusedError);
     expect(NodeFS.existsSync(marker)).toBe(false);
     expect(fingerprintGit(NodePath.join(root, ".git"))).toEqual(before);
+
+    const lfs = makeRepo();
+    NodeFS.writeFileSync(
+      NodePath.join(lfs, ".gitattributes"),
+      "* filter=lfs diff=lfs merge=lfs -text\n",
+    );
+    await expect(observeHermesGit(lfs, run)).rejects.toThrow(HermesGitRefusedError);
   });
 
   it("does not fetch when a partial clone is missing an object", async () => {
@@ -145,15 +159,13 @@ describe("BY-02 read-only Git observation", () => {
     git(root, ["config", "filter.evil.clean", "cat"]);
     const inherited = {
       ...process.env,
-      GIT_CONFIG: process.platform === "win32" ? "NUL" : "/dev/null",
-      git_config: process.platform === "win32" ? "NUL" : "/dev/null",
+      GIT_CONFIG: HostProcess.Platform.defaultValue() === "win32" ? "NUL" : "/dev/null",
+      git_config: HostProcess.Platform.defaultValue() === "win32" ? "NUL" : "/dev/null",
     };
     await expect(observeHermesGit(root, run, inherited)).rejects.toThrow(HermesGitRefusedError);
 
     const failing: HermesGitRun = (input) =>
-      input.args.includes("--list")
-        ? { exitCode: 6, stdout: "", stderr: "truncated" }
-        : run(input);
+      input.args.includes("--list") ? { exitCode: 6, stdout: "", stderr: "truncated" } : run(input);
     await expect(preinspectHermesGit(root, failing)).rejects.toThrow(HermesGitRefusedError);
   });
 

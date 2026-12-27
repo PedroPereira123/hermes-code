@@ -3531,6 +3531,7 @@ const layerHermesWsRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
       const terminals = yield* TerminalManager.TerminalManager;
       const policy = yield* ManagedPolicy.ManagedPolicy;
       const managedCeiling = policy.document?.limits?.maxRuntimeMode as RuntimeMode | undefined;
+      const runPromise = Effect.runPromiseWith(yield* Effect.context());
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
         | ThreadLaunchService.ThreadLaunchService
@@ -3592,27 +3593,23 @@ const layerHermesWsRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
           ),
       });
       const observeT4 = makeObserveT4({
-        now: () => new Date().toISOString(),
+        now: () => DateTime.formatIso(DateTime.nowUnsafe()),
         gitRun: hermesGitRunFromVcs(({ operation, command, args, cwd, env, allowNonZeroExit }) =>
-          Effect.runPromise(
-            vcs
-              .run({ operation, command, args, cwd, env, allowNonZeroExit })
-              .pipe(
-                Effect.map((output) => ({
-                  exitCode: Number(output.exitCode),
-                  stdout: output.stdout,
-                  stderr: output.stderr,
-                  stdoutTruncated: output.stdoutTruncated,
-                })),
-                Effect.catchAll(() =>
-                  Effect.succeed({
-                    exitCode: 1,
-                    stdout: "",
-                    stderr: "vcs_unavailable",
-                    stdoutTruncated: false,
-                  }),
-                ),
-              ),
+          runPromise(
+            vcs.run({ operation, command, args, cwd, env, allowNonZeroExit }).pipe(
+              Effect.map((output) => ({
+                exitCode: Number(output.exitCode),
+                stdout: output.stdout,
+                stderr: output.stderr,
+                stdoutTruncated: output.stdoutTruncated,
+              })),
+              Effect.orElseSucceed(() => ({
+                exitCode: 1,
+                stdout: "",
+                stderr: "vcs_unavailable",
+                stdoutTruncated: false,
+              })),
+            ),
           ),
         ),
         terminals: terminals.listMetadata.pipe(
@@ -3641,7 +3638,7 @@ const layerHermesWsRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
                     available: shell.deletedAt === null,
                   },
             ),
-            Effect.catchAll(() => Effect.succeed(null)),
+            Effect.orElseSucceed(() => null),
           ),
         managedCeiling,
         sha256: (bytes) => NodeCrypto.createHash("sha256").update(bytes).digest("hex"),

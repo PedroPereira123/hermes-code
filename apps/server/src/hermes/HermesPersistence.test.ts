@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- These tests prove what happens to real SQLite files on disk.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/process-env-in-effect -- These tests prove what happens to real SQLite files on disk.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
@@ -1457,8 +1457,8 @@ describe("T4 interrupted approvals and backup hygiene", () => {
       const client = makeClient(first.service, "p1");
       yield* client.create();
       const node = String(
-        (yield* client.write("nodesCreate", { data: { title: "Etapa", parent: "p1" } })).value.record
-          .id,
+        (yield* client.write("nodesCreate", { data: { title: "Etapa", parent: "p1" } })).value
+          .record.id,
       );
       yield* client.write("approvalsCreate", {
         data: { node, kind: "Aceite de risco", title: "Aceite", justification: "Motivo" },
@@ -1501,4 +1501,3 @@ describe("T4 interrupted approvals and backup hygiene", () => {
     }),
   );
 });
-

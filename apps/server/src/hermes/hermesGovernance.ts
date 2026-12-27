@@ -1,4 +1,9 @@
-export const RuntimeMode = ["approval-required", "auto-accept-edits", "auto", "full-access"] as const;
+export const RuntimeMode = [
+  "approval-required",
+  "auto-accept-edits",
+  "auto",
+  "full-access",
+] as const;
 export type RuntimeMode = (typeof RuntimeMode)[number];
 
 export const HERMES_RESTRICTED_CEILING: RuntimeMode = "auto-accept-edits";

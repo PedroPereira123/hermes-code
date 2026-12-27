@@ -722,7 +722,9 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
           const beacon = await open("/beacon");
           expect(await beacon.evaluate("window.__attack")).toBe(false);
           const sw = await open("/sw");
-          expect(String(await sw.evaluate("window.__attack"))).toMatch(/registered|pending|SecurityError|TypeError/);
+          expect(String(await sw.evaluate("window.__attack"))).toMatch(
+            /registered|pending|SecurityError|TypeError/,
+          );
 
           expect(await readDelivery(rpc, second)).toEqual(UNDECIDED);
           await context.close();

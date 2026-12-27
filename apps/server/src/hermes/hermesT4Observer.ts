@@ -71,7 +71,7 @@ interface T4Reader {
       readonly terminalId: string;
       readonly cwd: string;
       readonly worktreePath: string | null;
-      readonly status: string;
+      readonly status: "starting" | "running" | "exited" | "error";
       readonly exitCode: number | null;
       readonly hasRunningSubprocess: boolean;
     }>
@@ -103,7 +103,9 @@ export function correlateT4Graph(
       id: link.externalId,
       provenance: link.provenance,
       kind:
-        link.targetKind === "run" || link.targetKind === "child_run" || link.targetKind === "worktree"
+        link.targetKind === "run" ||
+        link.targetKind === "child_run" ||
+        link.targetKind === "worktree"
           ? link.targetKind
           : "run",
       state: link.state,
@@ -146,101 +148,98 @@ export function makeObserveT4(reader: T4Reader): ObserveT4 {
   return {
     managedCeiling: reader.managedCeiling,
     thread: reader.thread,
-    capture: (links) =>
-      Effect.gen(function* () {
-        const now = reader.now();
-        const git: Array<T4Capture["git"][number]> = [];
-        const worktrees = [
-          ...new Set(
-            links.flatMap((link) => {
-              if (link.worktreePath !== undefined) return [link.worktreePath];
-              return link.targetKind === "worktree" ? [link.externalId] : [];
-            }),
+    capture: Effect.fn("ObserveT4.capture")(function* (links) {
+      const now = reader.now();
+      const git: Array<T4Capture["git"][number]> = [];
+      const worktrees = [
+        ...new Set(
+          links.flatMap((link) => {
+            if (link.worktreePath !== undefined) return [link.worktreePath];
+            return link.targetKind === "worktree" ? [link.externalId] : [];
+          }),
+        ),
+      ];
+      for (const worktreePath of worktrees) {
+        const link =
+          links.find((item) => item.worktreePath === worktreePath) ??
+          links.find((item) => item.targetKind === "worktree" && item.externalId === worktreePath);
+        if (link === undefined) continue;
+        let observed: HermesGitObservation | undefined;
+        const attempt = yield* Effect.promise(() =>
+          observeHermesGit(worktreePath, reader.gitRun).then(
+            (value) => value,
+            () => undefined,
           ),
-        ];
-        for (const worktreePath of worktrees) {
-          const link =
-            links.find((item) => item.worktreePath === worktreePath) ??
-            links.find((item) => item.targetKind === "worktree" && item.externalId === worktreePath);
-          if (link === undefined) continue;
-          let observed: HermesGitObservation | undefined;
-          const attempt = yield* Effect.promise(() =>
-            observeHermesGit(worktreePath, reader.gitRun).then(
-              (value) => value,
-              () => undefined,
-            ),
-          );
-          if (attempt !== undefined) observed = attempt;
-          git.push({
-            node: link.node,
-            environment: link.environment,
-            worktreePath,
-            ...(observed?.headSha ? { headSha: observed.headSha } : {}),
-            sourceRef: observed === undefined ? "git-observation-refused" : "git-read-only",
-            observedAt: now,
-            readable: observed !== undefined,
-            verification: observed === undefined ? "declared" : "verified",
-          });
-        }
-        const listed = yield* reader.terminals.pipe(
-          Effect.catchAllCause(() => Effect.succeed([])),
         );
-        const terminals = listed.map((summary) => {
-          const projected = projectTerminalSummary(summary);
-          return {
-            node: nodeOf(links, projected.worktreePath) ?? links[0]?.node ?? "unlinked",
-            terminalId: projected.terminalId,
-            cwd: projected.cwd,
-            worktreePath: projected.worktreePath ?? "",
-            status: projected.status,
-            exitCode: projected.exitCode,
-            hasRunningSubprocess: projected.hasRunningSubprocess,
-            observedAt: now,
-            readable: true,
-            verification: links.length === 0 ? ("declared" as const) : ("verified" as const),
-          };
+        if (attempt !== undefined) observed = attempt;
+        git.push({
+          node: link.node,
+          environment: link.environment,
+          worktreePath,
+          ...(observed?.headSha ? { headSha: observed.headSha } : {}),
+          sourceRef: observed === undefined ? "git-observation-refused" : "git-read-only",
+          observedAt: now,
+          readable: observed !== undefined,
+          verification: observed === undefined ? "declared" : "verified",
         });
-        const policies: Array<T4Capture["policies"][number]> = [];
-        const capabilities: Array<T4Capture["capabilities"][number]> = [];
-        const ceiling = hermesRuntimeCeiling(reader.managedCeiling);
-        for (const link of links.filter((item) => item.targetKind === "thread")) {
-          const facts = yield* reader.thread(link.externalId).pipe(
-            Effect.catchAllCause(() => Effect.succeed(null)),
-          );
-          const mode = facts?.runtimeMode;
-          policies.push({
-            threadId: link.externalId,
-            observedMode: mode ?? "unavailable",
-            ceiling,
-            alertFullAccess: mode === "full-access",
-            at: now,
-          });
-          const provider = facts?.provider ?? "unknown";
-          capabilities.push({
-            provider,
-            capability: "thread_dispatch",
-            status: facts === null || !facts.available ? "absent" : "unknown",
-            observedAt: now,
-          });
-        }
-        const ci = (reader.ciArtifacts ?? []).map((artifact) => ({
-          node: artifact.node,
-          runId: artifact.runId,
-          artifactSha256: reader.sha256(artifact.bytes),
-          sourceRef: artifact.sourceRef,
+      }
+      const listed = yield* reader.terminals.pipe(Effect.catchCause(() => Effect.succeed([])));
+      const terminals = listed.map((summary) => {
+        const projected = projectTerminalSummary(summary);
+        return {
+          node: nodeOf(links, projected.worktreePath) ?? links[0]?.node ?? "unlinked",
+          terminalId: projected.terminalId,
+          cwd: projected.cwd,
+          worktreePath: projected.worktreePath ?? "",
+          status: projected.status,
+          exitCode: projected.exitCode,
+          hasRunningSubprocess: projected.hasRunningSubprocess,
           observedAt: now,
           readable: true,
-          verification: "verified" as const,
-        }));
-        return {
-          git,
-          ci,
-          terminals,
-          policies,
-          capabilities,
-          graph: correlateT4Graph(links, git, terminals),
+          verification: links.length === 0 ? ("declared" as const) : ("verified" as const),
         };
-      }),
+      });
+      const policies: Array<T4Capture["policies"][number]> = [];
+      const capabilities: Array<T4Capture["capabilities"][number]> = [];
+      const ceiling = hermesRuntimeCeiling(reader.managedCeiling);
+      for (const link of links.filter((item) => item.targetKind === "thread")) {
+        const facts = yield* reader
+          .thread(link.externalId)
+          .pipe(Effect.catchCause(() => Effect.succeed(null)));
+        const mode = facts?.runtimeMode;
+        policies.push({
+          threadId: link.externalId,
+          observedMode: mode ?? "unavailable",
+          ceiling,
+          alertFullAccess: mode === "full-access",
+          at: now,
+        });
+        const provider = facts?.provider ?? "unknown";
+        capabilities.push({
+          provider,
+          capability: "thread_dispatch",
+          status: facts === null || !facts.available ? "absent" : "unknown",
+          observedAt: now,
+        });
+      }
+      const ci = (reader.ciArtifacts ?? []).map((artifact) => ({
+        node: artifact.node,
+        runId: artifact.runId,
+        artifactSha256: reader.sha256(artifact.bytes),
+        sourceRef: artifact.sourceRef,
+        observedAt: now,
+        readable: true,
+        verification: "verified" as const,
+      }));
+      return {
+        git,
+        ci,
+        terminals,
+        policies,
+        capabilities,
+        graph: correlateT4Graph(links, git, terminals),
+      };
+    }),
   };
 }
 

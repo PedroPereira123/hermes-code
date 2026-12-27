@@ -253,7 +253,9 @@ describe("every method", () => {
       expect(yield* read("terminalEvidenceList")).toEqual({ evidence: [] });
       expect(yield* read("runtimePolicyGet")).toEqual({ policies: [] });
       expect(yield* read("capabilitiesList")).toMatchObject({
-        capabilities: [{ record: { provider: "local", capability: "thread_dispatch", status: "homologated" } }],
+        capabilities: [
+          { record: { provider: "local", capability: "thread_dispatch", status: "homologated" } },
+        ],
       });
       expect(yield* read("interruptedApprovalsList")).toEqual({ approvals: [] });
 

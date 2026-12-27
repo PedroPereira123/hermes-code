@@ -2188,7 +2188,7 @@ export function makeLiveHermesService(
     account: context.session.subject,
   });
 
-  const mergeObserved = <T extends { id: string }>(
+  const mergeObserved = <T extends { id: string; by: string; account: string }>(
     current: Array<T> | undefined,
     incoming: ReadonlyArray<Omit<T, "id" | "p" | "by" | "account">>,
     match: (left: T, right: Omit<T, "id" | "p" | "by" | "account">) => boolean,
@@ -2206,7 +2206,7 @@ export function makeLiveHermesService(
           p: context.projectId,
           by: "",
           account: "",
-        } as T,
+        } as unknown as T,
         context,
       );
       if (index >= 0) next[index] = record;
@@ -2368,7 +2368,10 @@ export function makeLiveHermesService(
             ).pipe(Effect.map((outcome): AskedDispatch => ({ pending, generation, outcome }))),
           );
           return yield* attempt("linksReconcile", isWriteFailure, () =>
-            output("linksReconcile", finishReconciliation(call, input, observations, asked, capture)),
+            output(
+              "linksReconcile",
+              finishReconciliation(call, input, observations, asked, capture),
+            ),
           );
         }),
       () =>
@@ -2504,33 +2507,35 @@ export function makeLiveHermesService(
     milestonesUpdate: existing("milestonesUpdate"),
     milestonesDelete: existing("milestonesDelete"),
     approvalsCreate: existing("approvalsCreate"),
-    approvalsDecide: (session, input, _port, observeT4) =>
-      authorizeCall("approvalsDecide", session, input).pipe(
-        Effect.andThen(
-          Effect.gen(function* () {
-            if (observeT4 !== undefined) {
-              const links = repository.read({ projectId: input.projectId }, (tx) =>
-                tx.t3Links.list({ projectId: input.projectId }).map(({ record }) => record),
-              );
-              const capture = yield* observeT4.capture(links);
-              for (const policy of capture.policies) {
-                if (!decisionRuntimeAllowed(policy.observedMode, observeT4.managedCeiling)) {
-                  return yield* new HermesUnavailableError({
-                    operation: HERMES_WS_METHODS.approvalsDecide,
-                    reason: "runtime_mode_refused",
-                  });
-                }
-              }
+    approvalsDecide: Effect.fn("HermesService.approvalsDecide")(
+      function* (session, input, _port, observeT4) {
+        yield* authorizeCall("approvalsDecide", session, input);
+        if (observeT4 !== undefined) {
+          const links = repository.read({ projectId: input.projectId }, (tx) =>
+            tx.t3Links.list({ projectId: input.projectId }).map(({ record }) => record),
+          );
+          const capture = yield* observeT4.capture(links);
+          for (const policy of capture.policies) {
+            if (!decisionRuntimeAllowed(policy.observedMode, observeT4.managedCeiling)) {
+              return yield* new HermesUnavailableError({
+                operation: HERMES_WS_METHODS.approvalsDecide,
+                reason: "runtime_mode_refused",
+              });
             }
-            return yield* attempt("approvalsDecide", isWriteFailure, () =>
-              output(
-                "approvalsDecide",
-                writeExisting("approvalsDecide", session, input as Input<"approvalsDecide"> & ExistingInput),
-              ),
-            );
-          }),
-        ),
-      ),
+          }
+        }
+        return yield* attempt("approvalsDecide", isWriteFailure, () =>
+          output(
+            "approvalsDecide",
+            writeExisting(
+              "approvalsDecide",
+              session,
+              input as Input<"approvalsDecide"> & ExistingInput,
+            ),
+          ),
+        );
+      },
+    ),
     decisionsCreate: existing("decisionsCreate"),
     decisionsUpdate: existing("decisionsUpdate"),
     evidenceCreate: existing("evidenceCreate"),

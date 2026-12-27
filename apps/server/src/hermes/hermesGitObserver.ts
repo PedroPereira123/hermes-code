@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Read-only Git observation inspects real worktrees and never writes them.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/extends-native-error -- Read-only Git observation inspects real worktrees and never writes them.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -48,6 +48,28 @@ const HARDENED_ENV: NodeJS.ProcessEnv = {
 
 const READ_PREFIX = ["--no-pager", "--no-optional-locks"] as const;
 
+/** Host defaults shipped by Git for Windows and git-lfs. Observation never runs diff or LFS. */
+const HOST_DEFAULT_CONVERSIONS = new Set([
+  "filter.lfs.clean",
+  "filter.lfs.smudge",
+  "filter.lfs.process",
+  "filter.lfs.required",
+  "diff.astextplain.textconv",
+]);
+
+const HOST_DEFAULT_OVERRIDES = [
+  "-c",
+  "filter.lfs.clean=",
+  "-c",
+  "filter.lfs.smudge=",
+  "-c",
+  "filter.lfs.process=",
+  "-c",
+  "filter.lfs.required=false",
+  "-c",
+  "diff.astextplain.textconv=",
+] as const;
+
 /** Drop every inherited GIT_* name, including Windows case variants, then set the hardened values. */
 export function sanitizeHermesGitEnv(inherited: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...inherited };
@@ -89,14 +111,22 @@ const parseNullConfig = (stdout: string): Array<readonly [string, string]> => {
   return entries;
 };
 
-const refuseUnsafeConfig = (entries: ReadonlyArray<readonly [string, string]>): void => {
+const isConversionKey = (name: string): boolean =>
+  /^filter\..+\.(clean|process|smudge)$/.test(name) || /^diff\..+\.textconv$/.test(name);
+
+const refuseUnsafeConfig = (
+  entries: ReadonlyArray<readonly [string, string]>,
+  localNames: ReadonlySet<string>,
+): void => {
   for (const [key, value] of entries) {
     const name = key.toLowerCase();
     if (name === "core.splitindex" && value.toLowerCase() !== "false") {
       throw new HermesGitRefusedError("split_index");
     }
-    if (/^filter\..+\.(clean|process|smudge)$/.test(name) || /^diff\..+\.textconv$/.test(name)) {
-      throw new HermesGitRefusedError("external_filter");
+    const local = localNames.has(name);
+    if (HOST_DEFAULT_CONVERSIONS.has(name) && !local) continue;
+    if (isConversionKey(name)) {
+      throw new HermesGitRefusedError(name.includes("lfs") ? "lfs" : "external_filter");
     }
     if (name === "filter.lfs.clean" || name === "filter.lfs.process" || name.includes("lfs")) {
       throw new HermesGitRefusedError("lfs");
@@ -104,23 +134,29 @@ const refuseUnsafeConfig = (entries: ReadonlyArray<readonly [string, string]>): 
   }
 };
 
-const refuseLfsAttributes = (worktreePath: string): void => {
-  const attributes = NodePath.join(worktreePath, ".gitattributes");
-  if (!NodeFS.existsSync(attributes)) return;
-  const text = NodeFS.readFileSync(attributes, "utf8");
+const refuseAttributesText = (text: string): void => {
   if (/\bfilter\s*=\s*lfs\b/i.test(text) || /\blfs\b/i.test(text)) {
     throw new HermesGitRefusedError("lfs");
   }
+  if (/\bfilter\s*=/i.test(text)) throw new HermesGitRefusedError("external_filter");
 };
 
-function hermesGitArgs(
-  args: ReadonlyArray<string>,
-  lazyFetchFlag: boolean,
-): Array<string> {
+const refuseLfsAttributes = (worktreePath: string, gitDir: string): void => {
+  for (const attributes of [
+    NodePath.join(worktreePath, ".gitattributes"),
+    NodePath.join(gitDir, "info", "attributes"),
+  ]) {
+    if (!NodeFS.existsSync(attributes)) continue;
+    refuseAttributesText(NodeFS.readFileSync(attributes, "utf8"));
+  }
+};
+
+function hermesGitArgs(args: ReadonlyArray<string>, lazyFetchFlag: boolean): Array<string> {
   return [
     ...READ_PREFIX,
     ...(lazyFetchFlag ? ["--no-lazy-fetch"] : []),
     ...WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
+    ...HOST_DEFAULT_OVERRIDES,
     "-c",
     "core.hooksPath=",
     ...args,
@@ -149,13 +185,41 @@ export async function preinspectHermesGit(
   worktreePath: string,
   run: HermesGitRun,
   inherited: NodeJS.ProcessEnv = process.env,
-): Promise<{ readonly gitDir: string; readonly env: NodeJS.ProcessEnv; readonly lazyFetchFlag: boolean }> {
+): Promise<{
+  readonly gitDir: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly lazyFetchFlag: boolean;
+}> {
   const env = sanitizeHermesGitEnv(inherited);
   const gitDir = gitDirOf(worktreePath);
   refuseIfSplitIndex(gitDir);
-  refuseLfsAttributes(worktreePath);
+  refuseLfsAttributes(worktreePath, gitDir);
   const lazyFetchFlag = await supportsNoLazyFetch(run, worktreePath, env);
   if (!lazyFetchFlag) throw new HermesGitRefusedError("incompatible_git");
+
+  const localListed = await invoke(run, {
+    cwd: worktreePath,
+    args: hermesGitArgs(["config", "--local", "--includes", "--list", "--null"], lazyFetchFlag),
+    env,
+  });
+  if (localListed.stdoutTruncated || localListed.exitCode !== 0) {
+    throw new HermesGitRefusedError("preinspection_inconclusive");
+  }
+  const localNames = new Set(parseNullConfig(localListed.stdout).map(([key]) => key.toLowerCase()));
+
+  const worktreeListed = await invoke(run, {
+    cwd: worktreePath,
+    args: hermesGitArgs(["config", "--worktree", "--includes", "--list", "--null"], lazyFetchFlag),
+    env,
+  });
+  if (worktreeListed.stdoutTruncated) {
+    throw new HermesGitRefusedError("preinspection_inconclusive");
+  }
+  if (worktreeListed.exitCode === 0) {
+    for (const [key] of parseNullConfig(worktreeListed.stdout)) localNames.add(key.toLowerCase());
+  } else if (worktreeListed.exitCode !== 1 && worktreeListed.exitCode !== 128) {
+    throw new HermesGitRefusedError("preinspection_inconclusive");
+  }
 
   const listed = await invoke(run, {
     cwd: worktreePath,
@@ -165,17 +229,20 @@ export async function preinspectHermesGit(
   if (listed.stdoutTruncated || listed.exitCode !== 0) {
     throw new HermesGitRefusedError("preinspection_inconclusive");
   }
-  refuseUnsafeConfig(parseNullConfig(listed.stdout));
+  refuseUnsafeConfig(parseNullConfig(listed.stdout), localNames);
 
   const split = await invoke(run, {
     cwd: worktreePath,
-    args: hermesGitArgs(["config", "--includes", "--null", "--get-regexp", "^core\\.splitindex$"], lazyFetchFlag),
+    args: hermesGitArgs(
+      ["config", "--includes", "--null", "--get-regexp", "^core\\.splitindex$"],
+      lazyFetchFlag,
+    ),
     env,
   });
   if (split.stdoutTruncated || (split.exitCode !== 0 && split.exitCode !== 1)) {
     throw new HermesGitRefusedError("preinspection_inconclusive");
   }
-  if (split.exitCode === 0) refuseUnsafeConfig(parseNullConfig(split.stdout));
+  if (split.exitCode === 0) refuseUnsafeConfig(parseNullConfig(split.stdout), localNames);
 
   const filters = await invoke(run, {
     cwd: worktreePath,
@@ -188,7 +255,7 @@ export async function preinspectHermesGit(
   if (filters.stdoutTruncated || (filters.exitCode !== 0 && filters.exitCode !== 1)) {
     throw new HermesGitRefusedError("preinspection_inconclusive");
   }
-  if (filters.exitCode === 0) refuseUnsafeConfig(parseNullConfig(filters.stdout));
+  if (filters.exitCode === 0) refuseUnsafeConfig(parseNullConfig(filters.stdout), localNames);
 
   return { gitDir, env, lazyFetchFlag };
 }
@@ -235,14 +302,16 @@ export async function observeHermesGit(
 }
 
 /** Production Git calls go through VcsProcess, never through a raw child process. */
-export function hermesGitRunFromVcs(run: (input: {
-  readonly operation: string;
-  readonly command: string;
-  readonly args: ReadonlyArray<string>;
-  readonly cwd: string;
-  readonly env: NodeJS.ProcessEnv;
-  readonly allowNonZeroExit: boolean;
-}) => Promise<HermesGitRunResult>): HermesGitRun {
+export function hermesGitRunFromVcs(
+  run: (input: {
+    readonly operation: string;
+    readonly command: string;
+    readonly args: ReadonlyArray<string>;
+    readonly cwd: string;
+    readonly env: NodeJS.ProcessEnv;
+    readonly allowNonZeroExit: boolean;
+  }) => Promise<HermesGitRunResult>,
+): HermesGitRun {
   return ({ cwd, args, env }) =>
     run({
       operation: "HermesGitObserver.observe",
