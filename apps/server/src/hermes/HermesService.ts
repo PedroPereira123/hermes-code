@@ -2196,8 +2196,26 @@ export function makeLiveHermesService(
     context: WriteContext,
   ): Array<T> => {
     const next = [...(current ?? [])];
+    const observationFacts = (value: object) => {
+      const {
+        id: _id,
+        p: _p,
+        by: _by,
+        account: _account,
+        observedAt: _observedAt,
+        at: _at,
+        ...facts
+      } = value as Record<string, unknown>;
+      return canonicalizeJson(facts);
+    };
     for (const item of incoming) {
       const index = next.findIndex((known) => match(known, item));
+      if (
+        index >= 0 &&
+        observationFacts(next[index]!) === observationFacts({ ...next[index], ...item })
+      ) {
+        continue;
+      }
       const record = stampObserved(
         {
           ...(index >= 0 ? next[index] : {}),

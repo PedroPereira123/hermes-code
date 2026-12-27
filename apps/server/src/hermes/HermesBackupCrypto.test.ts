@@ -28,7 +28,8 @@ describe("T4-D2(a) encrypted backups", () => {
     const sealed = encryptHermesBackup(Buffer.from("conteudo-sintetico"), PASS);
     expect(() => decryptHermesBackup(sealed, OTHER)).toThrow(HermesBackupCryptoError);
     const tampered = Buffer.from(sealed);
-    tampered[tampered.length - 20] ^= 0xff;
+    const index = tampered.length - 20;
+    tampered[index] = (tampered[index] ?? 0) ^ 0xff;
     expect(() => decryptHermesBackup(tampered, PASS)).toThrow(HermesBackupCryptoError);
   });
 
