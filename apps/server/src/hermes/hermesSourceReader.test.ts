@@ -43,6 +43,7 @@ const available = (reading: ReturnType<ReturnType<typeof makeSourceReader>>) => 
 /** The module object behind the named exports, which are read-only until they are synced. */
 const nodeFs = NodeModule.createRequire(import.meta.url)("node:fs") as typeof NodeFS;
 const real = {
+  closeSync: NodeFS.closeSync,
   openSync: NodeFS.openSync,
   readSync: NodeFS.readSync,
   readdirSync: NodeFS.readdirSync,
@@ -68,12 +69,13 @@ const spyList = (folder: string, before: () => void, after: () => void = () => {
   NodeModule.syncBuiltinESMExports();
   return spy;
 };
-/** Fails to look at `target` with `code`, from the look number `from` on. */
-const failLook = (target: string, code: string, from = 1) => {
+/** Fails to look at `target` with `code`, from the look number `from` to `to`. */
+const failLook = (target: string, code: string, from = 1, to = Infinity) => {
   let looks = 0;
   vi.spyOn(nodeFs, "lstatSync").mockImplementation(((path: string, options: object) => {
     if (path === target) looks += 1;
-    if (path === target && looks >= from) throw Object.assign(new Error(code), { code });
+    if (path === target && looks >= from && looks <= to)
+      throw Object.assign(new Error(code), { code });
     return real.lstatSync(path, options);
   }) as unknown as typeof NodeFS.lstatSync);
   NodeModule.syncBuiltinESMExports();
@@ -509,6 +511,9 @@ describe("BY-09 a disk that fails is not a file that is gone", () => {
           expect(read()).toEqual({ status: "unavailable", reason: "read_failed" });
           vi.restoreAllMocks();
         }
+        failLook(top, "EIO", 1, 1);
+        expect(read()).toEqual({ status: "unavailable", reason: "read_failed" });
+        vi.restoreAllMocks();
         // The same when it only fails at the end, where nothing can be proved any more.
         spyList(at("Notas"), () => failLook(top, "EIO"));
         expect(read()).toEqual({ status: "unavailable", reason: "read_failed" });
@@ -534,6 +539,43 @@ describe("BY-09 a disk that fails is not a file that is gone", () => {
       failLook(at("Notas", "a.md"), "ENOENT");
       expect(available(read()).omissions).toEqual([["Notas/a.md", "not_found"]]);
       expect(vault.length).toBeGreaterThan(0);
+    }),
+  );
+});
+
+describe("BY-09 a file that cannot be closed", () => {
+  it.effect("leaves out that file alone, and closes every other one", () =>
+    Effect.gen(function* () {
+      const { root } = yield* makeVault({ "Notas/a.md": "a", "Notas/b.md": "b" });
+      const failClose = (name: string) => {
+        const failing = new Set<number>();
+        const left = new Set<number>();
+        spyOpen((path, ...rest) => {
+          const file = real.openSync(path, ...rest);
+          left.add(file);
+          if (String(path).endsWith(name)) failing.add(file);
+          return file;
+        });
+        vi.spyOn(nodeFs, "closeSync").mockImplementation((file) => {
+          real.closeSync(file);
+          left.delete(file);
+          if (failing.delete(file)) throw Object.assign(new Error("EIO"), { code: "EIO" });
+        });
+        NodeModule.syncBuiltinESMExports();
+        return left;
+      };
+      const left = failClose("a.md");
+      expect(available(makeSourceReader(root)(NOTES))).toEqual({
+        files: ["Notas/b.md"],
+        omissions: [["Notas/a.md", "read_failed"]],
+      });
+      expect(left.size).toBe(0);
+      vi.restoreAllMocks();
+      failClose(SYNTHETIC_MARKER);
+      expect(makeSourceReader(root)(NOTES)).toEqual({
+        status: "unavailable",
+        reason: "read_failed",
+      });
     }),
   );
 });

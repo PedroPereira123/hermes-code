@@ -8,7 +8,7 @@ The vault stays the only place where the content lives. Hermes records where a f
 
 A file that disappears keeps its last known digest and date, but it is shown as an omission. An old record must never read as a current one, and a silent gap would look like "there was nothing there".
 
-Each read is a record of its own that nothing changes later, and it names the read before it. Keeping only the newest digest would leave earlier events pointing to something that no record can explain. For the same reason, a live restore never removes a read. It only adds the ones that the backup has and the project lost.
+Each read is a record of its own that nothing changes later, and it names the read before it. Keeping only the newest digest would leave earlier events pointing to something that no record can explain. For the same reason, a live restore never removes a read. It only adds the ones that the backup has and the project lost. Deleting a project is the one act that removes them, together with all its other records. Only the events of a deleted project stay.
 
 ## An authorization belongs to a person and ends for good
 

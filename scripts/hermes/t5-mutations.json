@@ -242,6 +242,13 @@
       "replace": ""
     },
     {
+      "id": "t5-reader-trust-failed-close",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "  } catch {\n    return { refused: \"read_failed\" };\n  }\n  return read;\n",
+      "replace": "  } catch {\n    return read;\n  }\n  return read;\n"
+    },
+    {
       "id": "t5-reader-accept-swapped-file",
       "target": "apps/server/src/hermes/hermesSourceReader.ts",
       "suite": "source-reader",
@@ -338,6 +345,13 @@
       "suite": "sources-service",
       "find": " || !isSafeName(vault)",
       "replace": ""
+    },
+    {
+      "id": "t5-service-blur-scope-in-event",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "sources-service",
+      "find": "normalized.map((path) => `\"${path}\"`).join",
+      "replace": "normalized.join"
     },
     {
       "id": "t5-restore-live-authorization",

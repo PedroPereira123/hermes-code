@@ -1248,7 +1248,8 @@ const HANDLERS: {
       log(context, `Fonte autorizada · ${label}`, {
         nature: "human_decision",
         entity: source.id,
-        after: `${vault}: ${normalized.join(", ")}`,
+        // A name can hold a comma, and the event may outlive the source.
+        after: `${vault}: ${normalized.map((path) => `"${path}"`).join(", ")}`,
       });
       return source;
     },

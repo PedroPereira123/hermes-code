@@ -111,6 +111,23 @@ function readRegularFile(path: string, limit: number, left = limit): FileRead {
   } catch {
     return { refused: "read_failed" };
   }
+  const read = readOpenFile(file, path, before, limit, left);
+  try {
+    NodeFS.closeSync(file);
+  } catch {
+    return { refused: "read_failed" };
+  }
+  return read;
+}
+
+/** Reads `file`, which was opened at `path` after it was seen there as `before`. */
+function readOpenFile(
+  file: number,
+  path: string,
+  before: NodeFS.BigIntStats,
+  limit: number,
+  left: number,
+): FileRead {
   try {
     const opened = NodeFS.fstatSync(file, { bigint: true });
     if (!opened.isFile() || !sameFile(before, opened)) return { refused: "changed_during_read" };
@@ -136,8 +153,6 @@ function readRegularFile(path: string, limit: number, left = limit): FileRead {
     return steady ? { bytes: buffer.subarray(0, length) } : { refused: "changed_during_read" };
   } catch {
     return { refused: "read_failed" };
-  } finally {
-    NodeFS.closeSync(file);
   }
 }
 
@@ -157,12 +172,13 @@ const isMarker = (value: unknown): boolean =>
   Object.hasOwn(value, "synthetic") &&
   Reflect.get(value, "synthetic") === true;
 
+const markerReason = ({ refused }: Refused): string =>
+  refused === "read_failed" ? refused : "not_synthetic";
+
 /** Nothing when the marker at `path` says that the vault is synthetic. */
 function markerRefusal(path: string): string | undefined {
   const marker = readRegularFile(path, MARKER_BYTES);
-  if ("refused" in marker) {
-    return marker.refused === "read_failed" ? marker.refused : "not_synthetic";
-  }
+  if ("refused" in marker) return markerReason(marker);
   try {
     return isMarker(JSON.parse(textOf(marker.bytes) ?? "")) ? undefined : "not_synthetic";
   } catch {
@@ -233,10 +249,9 @@ export function makeSourceReader(
     if ("refused" in vaultFound) return unavailable(vaultFound.refused);
     if (!vaultFound.stats.isDirectory()) return unavailable("not_directory");
     const markerFound = settledLookAt(marker);
+    if ("refused" in markerFound) return unavailable(markerReason(markerFound));
     const refusedMarker = markerRefusal(marker);
-    if ("refused" in markerFound || refusedMarker !== undefined) {
-      return unavailable(refusedMarker ?? "changed_during_read");
-    }
+    if (refusedMarker !== undefined) return unavailable(refusedMarker);
 
     /** Every folder that was used, as it was before anything in it was looked at. */
     const folders = new Map<string, Seen>();

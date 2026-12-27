@@ -462,9 +462,10 @@ describe("T5-A1 a restore never brings an authorization back", () => {
       const { client, authorize, database } = yield* withVault();
       const id = yield* authorize();
       const observe = Effect.fn("observe")(function* () {
-        const { value } = yield* client.write("memorySourcesObserve", { id });
+        const outcome = yield* client.write("memorySourcesObserve", { id });
+        expect(outcome.tag).toBe("ok");
         yield* client.refresh();
-        return String(value.record.observation);
+        return String(outcome.value.record.observation);
       });
       const before = yield* observe();
       const { backupId } = (yield* client.write("backupCreate")).value;
@@ -496,6 +497,20 @@ describe("T5-A1 a restore never brings an authorization back", () => {
       // A second restore adds nothing that is already there.
       expect((yield* client.write("backupRestore", { backupId })).tag).toBe("ok");
       expect(stored()).toEqual(reads);
+    }),
+  );
+
+  it.effect("tells the scope of a source that a restore removed, although a name has a comma", () =>
+    Effect.gen(function* () {
+      const { client, authorize } = yield* withVault();
+      const { backupId } = (yield* client.write("backupCreate")).value;
+      yield* client.refresh();
+      const one = yield* authorize({ ...NOTES, scope: ["A, B"] });
+      const two = yield* authorize({ ...NOTES, scope: ["A", "B"] });
+      expect((yield* client.write("backupRestore", { backupId })).tag).toBe("ok");
+      const events = (yield* client.read("eventsList")).value.events as Array<Json>;
+      const scopeOf = (id: string) => events.find(({ entity }) => entity === id)?.after;
+      expect([scopeOf(one), scopeOf(two)]).toEqual(['Vault: "A, B"', 'Vault: "A", "B"']);
     }),
   );
 

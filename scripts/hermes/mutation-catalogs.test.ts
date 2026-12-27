@@ -39,7 +39,7 @@ describe("the mutation catalogs of T5", () => {
     ["t2-mutations", 22],
     ["t3-mutations", 49],
     ["t4-mutations-on-v6", 14],
-    ["t5-mutations", 53],
+    ["t5-mutations", 55],
   ] as const)("finds the text of each mutation of %s exactly once", (name, total) => {
     const { mutations } = catalog(name);
     expect(mutations).toHaveLength(total);
