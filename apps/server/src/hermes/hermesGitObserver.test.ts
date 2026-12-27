@@ -204,13 +204,21 @@ describe("BY-02 read-only Git observation", () => {
       input.args.includes("--worktree") && input.args.includes("--list")
         ? { exitCode: 1, stdout: "", stderr: "missing" }
         : run(input);
-    await expect(preinspectHermesGit(clean, worktreeOne)).rejects.toThrow(HermesGitRefusedError);
+    const refusedOne = await preinspectHermesGit(clean, worktreeOne).then(
+      () => false,
+      (error: unknown) => error instanceof HermesGitRefusedError,
+    );
+    expect(refusedOne).toBe(true);
 
     const worktreeFatal: HermesGitRun = (input) =>
       input.args.includes("--worktree") && input.args.includes("--list")
         ? { exitCode: 128, stdout: "", stderr: "fatal" }
         : run(input);
-    await expect(preinspectHermesGit(clean, worktreeFatal)).rejects.toThrow(HermesGitRefusedError);
+    const refusedFatal = await preinspectHermesGit(clean, worktreeFatal).then(
+      () => false,
+      (error: unknown) => error instanceof HermesGitRefusedError,
+    );
+    expect(refusedFatal).toBe(true);
   });
 
   it("does not consult a gitlink submodule, even without .gitmodules", async () => {
