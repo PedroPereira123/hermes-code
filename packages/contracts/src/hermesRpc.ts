@@ -209,7 +209,8 @@ const HermesRpcInputs = {
   runtimePolicyGet: Schema.Struct(project),
   capabilitiesList: Schema.Struct(project),
   interruptedApprovalsList: Schema.Struct(project),
-  memorySourcesList: Schema.Struct(project),
+  /** Without `observation`, the answer holds the latest read of each source. */
+  memorySourcesList: Schema.Struct({ ...project, observation: Schema.optional(HermesId) }),
 
   projectsCreate: Schema.Struct({
     ...initialProjectCreate,

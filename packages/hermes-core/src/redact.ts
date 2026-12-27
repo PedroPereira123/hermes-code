@@ -142,12 +142,14 @@ const assignments: SecretFinder = function* (text) {
   }
 };
 
+// `\b` sees no boundary next to `_`, and names of files often put one there. So a prefix that no
+// word contains needs nothing before it, and the others need only that no letter or digit is there.
 const FINDERS: ReadonlyArray<SecretFinder> = [
   byPattern(
     "provider_token",
-    /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|secret_[A-Za-z0-9]{30,}|ntn_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16})\b/g,
+    /gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20,}|secret_[A-Za-z0-9]{30,})|ntn_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}(?![0-9A-Za-z])/g,
   ),
-  byPattern("hermes_grant", /\bhag_[A-Za-z0-9_-]{16,}/g),
+  byPattern("hermes_grant", /hag_[A-Za-z0-9_-]{16,}/g),
   // A key that was cut before its END line is removed up to the end of the text.
   byPattern(
     "pem_private_key",
@@ -156,19 +158,19 @@ const FINDERS: ReadonlyArray<SecretFinder> = [
   // The lookahead settles on one start for each run of characters, so no run is read again.
   byPattern(
     "json_web_token",
-    /(?<![\w-])(?=([\w-]*?\b)eyJ[\w-]{8})\1eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g,
+    /(?<![\w-])(?=([\w-]*?(?<![A-Za-z0-9]))eyJ[\w-]{8})\1eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g,
   ),
-  byPattern("slack_token", /\bxox[abposr]-[A-Za-z0-9-]{10,}/g),
-  byPattern("google_api_key", /\bAIza[A-Za-z0-9_-]{35}/g),
-  byPattern("stripe_key", /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g),
-  byPattern("npm_token", /\bnpm_[A-Za-z0-9]{36}\b/g),
+  byPattern("slack_token", /xox[abposr]-[A-Za-z0-9-]{10,}/g),
+  byPattern("google_api_key", /AIza[A-Za-z0-9_-]{35}/g),
+  byPattern("stripe_key", /(?<![A-Za-z0-9])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g),
+  byPattern("npm_token", /npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])/g),
   // Only the last character of the scheme: scanning all of it is quadratic on long text.
   byPattern("url_credentials", /([a-z0-9+.-]:\/\/[^\s/:@"'<>]+:)(?!\$|<|\[)[^\s/@"'<>]{3,}(?=@)/gi),
   byPattern(
     "authorization_header",
-    /(\bAuthorization\\?["']?[ \t]*[:=][ \t]*\\?["']?(?:Basic|Bearer|Token)[ \t]+)[A-Za-z0-9._~+/=-]{8,}/gi,
+    /((?<![A-Za-z0-9])Authorization\\?["']?[ \t]*[:=][ \t]*\\?["']?(?:Basic|Bearer|Token)[ \t]+)[A-Za-z0-9._~+/=-]{8,}/gi,
   ),
-  byPattern("bearer_token", /(\bBearer\s+)[A-Za-z0-9._~+/=-]{20,}/g),
+  byPattern("bearer_token", /((?<![A-Za-z0-9])Bearer\s+)[A-Za-z0-9._~+/=-]{20,}/g),
   cookieHeaders,
   assignments,
 ];

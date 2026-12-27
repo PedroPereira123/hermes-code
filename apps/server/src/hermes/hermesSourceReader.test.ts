@@ -42,7 +42,11 @@ const available = (reading: ReturnType<ReturnType<typeof makeSourceReader>>) => 
 
 /** The module object behind the named exports, which are read-only until they are synced. */
 const nodeFs = NodeModule.createRequire(import.meta.url)("node:fs") as typeof NodeFS;
-const real = { openSync: NodeFS.openSync, readSync: NodeFS.readSync };
+const real = {
+  openSync: NodeFS.openSync,
+  readSync: NodeFS.readSync,
+  readdirSync: NodeFS.readdirSync,
+};
 const spyOpen = (work: typeof NodeFS.openSync = real.openSync) => {
   const spy = vi.spyOn(nodeFs, "openSync").mockImplementation(work);
   NodeModule.syncBuiltinESMExports();
@@ -51,6 +55,26 @@ const spyOpen = (work: typeof NodeFS.openSync = real.openSync) => {
 const spyRead = (work: typeof NodeFS.readSync) => {
   vi.spyOn(nodeFs, "readSync").mockImplementation(work);
   NodeModule.syncBuiltinESMExports();
+};
+/** Runs `before` and `after` around the listing of `folder`, and tells what was listed. */
+const spyList = (folder: string, before: () => void, after: () => void = () => {}) => {
+  const spy = vi.spyOn(nodeFs, "readdirSync").mockImplementation(((path: string) => {
+    if (path === folder) before();
+    const names = real.readdirSync(path);
+    if (path === folder) after();
+    return names;
+  }) as unknown as typeof NodeFS.readdirSync);
+  NodeModule.syncBuiltinESMExports();
+  return spy;
+};
+/** A folder next to the vault that no one authorized. */
+const makeOutside = (root: string, files: Record<string, string>): string => {
+  const outside = NodePath.join(root, "Fora");
+  for (const [path, content] of Object.entries(files)) {
+    NodeFS.mkdirSync(NodePath.dirname(NodePath.join(outside, path)), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(outside, path), content);
+  }
+  return outside;
 };
 
 afterEach(() => {
@@ -153,7 +177,7 @@ describe("BY-09 a source that may not be read", () => {
     }),
   );
 
-  it.effect.each(["..", ".", "a/b", "a\\b", "C:", "", "nul"])(
+  it.effect.each(["..", ".", "a/b", "a\\b", "C:", "", "nul", ".oculto", HIDDEN_NAME])(
     "refuses the vault name %j without touching the disk",
     (vault) =>
       Effect.gen(function* () {
@@ -221,12 +245,28 @@ describe("BY-09 what cannot be served is declared", () => {
         omissions: [
           ["Notas/a.md", "residual_secret: provider_token"],
           [`Notas/${HIDDEN_NAME}`, "unsafe_path"],
-          [`Notas/${HIDDEN_NAME}`, "unsafe_path"],
         ],
       });
       const text = JSON.stringify(reading);
       expect(text).not.toContain(SECRETS.github);
       expect(text).not.toContain(sha256(NodePath.join(vault, "Notas/a.md")));
+    }),
+  );
+
+  it.effect("BY-10 hides a name with a credential next to a word, and counts each hidden one", () =>
+    Effect.gen(function* () {
+      const { root } = yield* makeVault({
+        [`Notas/ata_${SECRETS.github}_copia.md`]: "limpo",
+        [`Notas/ata_${SECRETS.github}.txt`]: "limpo",
+        [`Notas/${HIDDEN_NAME}`]: "um nome real igual à marca",
+        "Notas/Sub/a.md": "limpo",
+      });
+      const reading = makeSourceReader(root)(NOTES);
+      expect(reading).toMatchObject({
+        files: [{ path: "Notas/Sub/a.md" }],
+        omissions: [{ path: `Notas/${HIDDEN_NAME}`, reason: "unsafe_path", count: 3 }],
+      });
+      expect(JSON.stringify(reading)).not.toContain(SECRETS.github);
     }),
   );
 
@@ -240,6 +280,8 @@ describe("BY-09 what cannot be served is declared", () => {
       NodeFS.symlinkSync(outside, NodePath.join(vault, "Atalho"), "junction");
       NodeFS.symlinkSync(vault, NodePath.join(root, "Outro"), "junction");
       const read = makeSourceReader(root);
+      const open = spyOpen();
+      const list = spyList(outside, () => {});
       expect(available(read({ vault: "Vault", scope: ["Notas", "Atalho/privado.md"] }))).toEqual({
         files: ["Notas/a.md"],
         omissions: [
@@ -247,6 +289,16 @@ describe("BY-09 what cannot be served is declared", () => {
           ["Notas/elo", "path_mismatch"],
         ],
       });
+      // A name beyond a link gets the same answer whether or not anything has it.
+      for (const name of ["privado.md", "nada.md", "nada/x.md", "nada"]) {
+        expect(available(read({ vault: "Vault", scope: [`Atalho/${name}`] })).omissions).toEqual([
+          [`Atalho/${name}`, "path_mismatch"],
+        ]);
+      }
+      for (const [path] of [...open.mock.calls, ...list.mock.calls]) {
+        const inner = NodePath.relative(root, String(path));
+        expect(inner).not.toMatch(/^Fora|Atalho|\belo\b/);
+      }
       expect(read({ ...NOTES, vault: "Outro" })).toEqual({
         status: "unavailable",
         reason: "path_mismatch",
@@ -316,9 +368,103 @@ describe("BY-09 what cannot be served is declared", () => {
         }
         return real.openSync(path, ...rest);
       });
-      expect(available(makeSourceReader(root)(NOTES)).omissions).toEqual([
-        ["Notas/a.md", "changed_during_read"],
-      ]);
+      const contents: Array<string> = [];
+      spyRead(((...args: Parameters<typeof NodeFS.readSync>) => {
+        const length = real.readSync(...args);
+        contents.push((args[1] as Buffer).toString("utf8"));
+        return length;
+      }) as typeof NodeFS.readSync);
+      expect(available(makeSourceReader(root)({ ...NOTES, scope: ["Notas/a.md"] }))).toEqual({
+        files: [],
+        omissions: [["Notas/a.md", "changed_during_read"]],
+      });
+      // The file that took its place is not even read.
+      expect(contents.join()).toContain("synthetic");
+      expect(contents.join()).not.toContain("troca");
+    }),
+  );
+
+  it.effect("tells nothing of a folder that is swapped while it is listed, even if put back", () =>
+    Effect.gen(function* () {
+      const { root, vault } = yield* makeVault({
+        "Notas/a.md": "a",
+        "Notas/Sub/b.md": "b",
+        "Outra/c.md": "c",
+      });
+      const outside = makeOutside(root, { "plano-privado.md": "privado" });
+      const folder = NodePath.join(vault, "Notas", "Sub");
+      const swap = () => {
+        NodeFS.renameSync(folder, `${folder}.old`);
+        NodeFS.symlinkSync(outside, folder, "junction");
+      };
+      const restore = () => {
+        NodeFS.rmSync(folder);
+        NodeFS.renameSync(`${folder}.old`, folder);
+      };
+      const read = makeSourceReader(root);
+      spyList(folder, swap, restore);
+      const reading = read({ vault: "Vault", scope: ["Notas", "Outra"] });
+      expect(available(reading)).toEqual({
+        files: ["Outra/c.md"],
+        omissions: [["Notas", "changed_during_read"]],
+      });
+      expect(JSON.stringify(reading)).not.toContain("plano-privado");
+      expect(available(read({ vault: "Vault", scope: ["Notas/Sub", "Outra"] }))).toEqual({
+        files: ["Outra/c.md"],
+        omissions: [["Notas/Sub", "changed_during_read"]],
+      });
+    }),
+  );
+
+  it.effect("tells nothing of a folder that gets a new file while it is listed", () =>
+    Effect.gen(function* () {
+      const { root, vault } = yield* makeVault({ "Notas/a.md": "a", "Notas/Sub/b.md": "b" });
+      const folder = NodePath.join(vault, "Notas", "Sub");
+      spyList(
+        folder,
+        () => {},
+        () => NodeFS.writeFileSync(NodePath.join(folder, "novo.md"), "novo"),
+      );
+      expect(available(makeSourceReader(root)(NOTES))).toEqual({
+        files: ["Notas/a.md"],
+        omissions: [["Notas/Sub", "changed_during_read"]],
+      });
+    }),
+  );
+
+  it.effect("is unavailable when the vault is swapped after its marker was read", () =>
+    Effect.gen(function* () {
+      const { root, vault } = yield* makeVault({ "Notas/a.md": "a" });
+      const outside = makeOutside(root, { "Notas/plano-privado.md": "privado" });
+      let swapped = false;
+      const swap = () => {
+        NodeFS.renameSync(vault, `${vault}.old`);
+        NodeFS.renameSync(outside, vault);
+        swapped = true;
+      };
+      const restore = () => {
+        NodeFS.renameSync(vault, outside);
+        NodeFS.renameSync(`${vault}.old`, vault);
+      };
+      spyList(NodePath.join(vault, "Notas"), swap, restore);
+      const gone = { status: "unavailable", reason: "changed_during_read" };
+      expect(makeSourceReader(root)(NOTES)).toEqual(gone);
+      expect(swapped).toBe(true);
+      // The same, before anything but the marker was looked at.
+      vi.restoreAllMocks();
+      spyOpen((path, ...rest) => {
+        const file = real.openSync(path, ...rest);
+        if (String(path).endsWith(SYNTHETIC_MARKER)) {
+          const content = real.readSync;
+          spyRead(((...args: Parameters<typeof NodeFS.readSync>) => {
+            const length = content(...args);
+            if (length === 0) NodeFS.writeFileSync(NodePath.join(vault, "novo.md"), "novo");
+            return length;
+          }) as typeof NodeFS.readSync);
+        }
+        return file;
+      });
+      expect(makeSourceReader(root)(NOTES)).toEqual(gone);
     }),
   );
 });
@@ -346,6 +492,33 @@ describe("BY-09 limits", () => {
           ["Notas/d", "limit_depth"],
         ],
       });
+    }),
+  );
+
+  it.effect("applies the limits to a file that grew between the first look and the opening", () =>
+    Effect.gen(function* () {
+      const { root, vault } = yield* makeVault({ "Notas/a.md": "1", "Notas/b.md": "1" });
+      const grow = (name: string, size: number) => {
+        spyOpen((path, ...rest) => {
+          if (String(path).endsWith(name)) {
+            NodeFS.writeFileSync(NodePath.join(vault, "Notas", name), "x".repeat(size));
+          }
+          return real.openSync(path, ...rest);
+        });
+      };
+      const sizes: Array<number> = [];
+      spyRead(((...args: Parameters<typeof NodeFS.readSync>) => {
+        sizes.push((args[1] as Buffer).length);
+        return real.readSync(...args);
+      }) as typeof NodeFS.readSync);
+      const read = makeSourceReader(root, limited({ fileBytes: 50, totalBytes: 40 }));
+      grow("a.md", 51);
+      expect(available(read(NOTES)).omissions).toEqual([["Notas/a.md", "too_large"]]);
+      NodeFS.writeFileSync(NodePath.join(vault, "Notas", "a.md"), "1");
+      grow("b.md", 40);
+      expect(available(read(NOTES)).omissions).toEqual([["Notas/b.md", "limit_bytes"]]);
+      // Nothing over a limit was ever given room in memory. The marker has a limit of its own.
+      expect(Math.max(...sizes)).toBeLessThan(40);
     }),
   );
 

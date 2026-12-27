@@ -222,7 +222,7 @@ function closeAfterFailure(db: NodeSqlite.DatabaseSync, cause: unknown): never {
   throw cause;
 }
 
-function openMigrated(paths: HermesPaths, options: HermesMigrationOptions) {
+function openMigrated(paths: Pick<HermesPaths, "database">, options: HermesMigrationOptions) {
   const db = new NodeSqlite.DatabaseSync(paths.database);
   try {
     db.exec(
@@ -648,8 +648,23 @@ function savedCopyPath(paths: HermesPaths, nowIso: string): string {
   return path;
 }
 
+function removeDatabase(path: string): void {
+  for (const suffix of ["", ...SIDE_FILES]) NodeFS.rmSync(path + suffix, { force: true });
+}
+
+function syncFile(path: string): void {
+  const file = NodeFS.openSync(path, "r+");
+  try {
+    NodeFS.fsyncSync(file);
+  } finally {
+    NodeFS.closeSync(file);
+  }
+}
+
 function copyVerified(paths: HermesPaths, manifest: BackupManifest): string {
   const staging = `${paths.database}.restoring`;
+  // A log that an interrupted restore left behind would be applied to the new copy.
+  removeDatabase(staging);
   const target = backupPaths(paths, manifest.backupId);
   if (NodeFS.existsSync(`${target.database}.enc`)) {
     const passphrase = process.env.HERMES_BACKUP_PASSPHRASE;
@@ -660,17 +675,37 @@ function copyVerified(paths: HermesPaths, manifest: BackupManifest): string {
   } else {
     NodeFS.copyFileSync(target.database, staging);
   }
-  const file = NodeFS.openSync(staging, "r+");
-  try {
-    NodeFS.fsyncSync(file);
-  } finally {
-    NodeFS.closeSync(file);
-  }
+  syncFile(staging);
   if (sha256File(staging) !== manifest.sha256) {
     NodeFS.rmSync(staging, { force: true });
     throw new HermesInvalidBackupError({ problems: ["sha256_mismatch"] });
   }
   return staging;
+}
+
+/**
+ * Finishes everything that a restored database needs while it is still a copy. So there is no moment
+ * in which the live path holds an old authorization, or the lineage of the backup.
+ */
+function prepareRestored(
+  staging: string,
+  previousLineageId: string,
+  nowIso: string,
+  finish: (db: NodeSqlite.DatabaseSync, lineageId: string) => RestoreReport,
+): RestoreReport {
+  const db = openMigrated({ database: staging }, { nowIso });
+  let report: RestoreReport;
+  try {
+    const lineageId = rotateLineage(db, previousLineageId);
+    inTransaction(db, () => suspendRestoredSources(db, nowIso));
+    report = finish(db, lineageId);
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  } catch (cause) {
+    return closeAfterFailure(db, cause);
+  }
+  closeDatabase(db);
+  syncFile(staging);
+  return report;
 }
 
 /**
@@ -685,20 +720,22 @@ function swapInBackup(
   reconcileLinks: ReconcileLinks | undefined,
 ): { readonly db: NodeSqlite.DatabaseSync; readonly report: RestoreReport } {
   const staging = copyVerified(paths, manifest);
+  let report: RestoreReport;
+  try {
+    report = prepareRestored(staging, previousLineageId, nowIso, (db, lineageId) => {
+      if (reconcileLinks) reconcileHermesLinks(db, reconcileLinks, nowIso);
+      return restoreReport(db, manifest, lineageId, previousLineageId, nowIso);
+    });
+  } catch (cause) {
+    if (!isCloseError(cause)) removeDatabase(staging);
+    throw cause;
+  }
   const saved = NodeFS.existsSync(paths.database) ? savedCopyPath(paths, nowIso) : undefined;
   if (saved !== undefined) copyDatabase(paths.database, saved);
   try {
     for (const suffix of SIDE_FILES) NodeFS.rmSync(paths.database + suffix, { force: true });
     NodeFS.renameSync(staging, paths.database);
-    const db = openMigrated(paths, { nowIso });
-    try {
-      const lineageId = rotateLineage(db, previousLineageId);
-      inTransaction(db, () => suspendRestoredSources(db, nowIso));
-      if (reconcileLinks) reconcileHermesLinks(db, reconcileLinks, nowIso);
-      return { db, report: restoreReport(db, manifest, lineageId, previousLineageId, nowIso) };
-    } catch (cause) {
-      return closeAfterFailure(db, cause);
-    }
+    return { db: openMigrated(paths, { nowIso }), report };
   } catch (cause) {
     const stillOpen = isCloseError(cause);
     if (saved !== undefined && !stillOpen) copyDatabase(saved, paths.database);
@@ -792,7 +829,7 @@ export function openHermesDatabase(
   let db: NodeSqlite.DatabaseSync;
   try {
     // An aborted restore must not leave a plaintext staging copy beside the live database.
-    NodeFS.rmSync(`${paths.database}.restoring`, { force: true });
+    removeDatabase(`${paths.database}.restoring`);
     assertSupportedSchema(readSqliteUserVersion(paths.database));
     // A crash can leave the newest header in the WAL, where the main file does not show it.
     assertSupportedSchema(readSqliteWalUserVersion(paths.database));

@@ -26,6 +26,7 @@ import {
   type HermesWorkspace,
 } from "./HermesFormControls";
 import { Muted, type ProjectRead, ReadPending, useProjectRead } from "./HermesGovernanceTabs";
+import { HermesMemorySources } from "./HermesMemorySources";
 import {
   BRIEFING_CATEGORY_LABELS,
   BRIEFING_PROFILE_LABELS,
@@ -563,6 +564,7 @@ export function HermesContextTab({ workspace }: { readonly workspace: HermesWork
       <HermesSection heading={<T>Sent briefings</T>}>
         <ManifestTable key={basis} workspace={workspace} />
       </HermesSection>
+      <HermesMemorySources workspace={workspace} />
     </div>
   );
 }

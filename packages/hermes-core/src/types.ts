@@ -759,6 +759,8 @@ export interface MemorySource {
   readonly scope: ReadonlyArray<string>;
   readonly state: "authorized" | "revoked";
   readonly availability: "unchecked" | "available" | "unavailable";
+  /** The latest read, which leads to every earlier one. */
+  readonly observation?: string | undefined;
   readonly reason?: string | undefined;
   readonly checkedAt?: string | undefined;
   readonly at: string;
@@ -769,11 +771,8 @@ export interface MemorySource {
   readonly revokedAccount?: string | undefined;
 }
 
-/** What was seen of one file. The content stays at its origin and has no field here. */
-export interface SourceObservation {
-  readonly id: string;
-  readonly p: string;
-  readonly source: string;
+/** What was seen of one path. The content stays at its origin and has no field here. */
+export interface SourceItem {
   readonly path: string;
   readonly state: "observed" | "omitted";
   readonly sha256?: string | undefined;
@@ -781,7 +780,21 @@ export interface SourceObservation {
   /** The last read that worked. An omitted item keeps it. */
   readonly observedAt?: string | undefined;
   readonly reason?: string | undefined;
+  /** How many things this item stands for, when they have no name that can be shown. */
+  readonly count?: number | undefined;
+}
+
+/** One read of a source. It is never changed or removed, so what each read saw stays known. */
+export interface SourceObservation {
+  readonly id: string;
+  readonly p: string;
+  readonly source: string;
+  /** The read before this one. */
+  readonly previous?: string | undefined;
+  readonly status: "available" | "unavailable";
+  readonly reason?: string | undefined;
   readonly checkedAt: string;
+  readonly items: ReadonlyArray<SourceItem>;
   readonly by: string;
   readonly account: string;
 }

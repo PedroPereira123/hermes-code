@@ -613,7 +613,6 @@ export const HermesMemorySourceAvailability = Schema.Literals([
   "available",
   "unavailable",
 ]);
-export const HermesSourceObservationState = Schema.Literals(["observed", "omitted"]);
 export const HermesSourceLabel = TrimmedNonEmptyString.check(Schema.isMaxLength(120));
 /** The name of a vault folder, and never a path. The server checks every character of it. */
 export const HermesVaultName = TrimmedNonEmptyString.check(
@@ -636,6 +635,8 @@ export const HermesMemorySource = Schema.Struct({
   scope: Texts,
   state: HermesMemorySourceState,
   availability: HermesMemorySourceAvailability,
+  /** The latest read, which names the one before it. */
+  observation: Schema.optional(HermesId),
   reason: Text,
   checkedAt: Schema.optional(IsoDateTime),
   at: IsoDateTime,
@@ -646,18 +647,28 @@ export const HermesMemorySource = Schema.Struct({
   revokedAccount: Text,
 });
 
-/** A reference to one file. There is no field for its content, which stays at its origin. */
-export const HermesSourceObservation = Schema.Struct({
-  id: HermesId,
-  p: HermesId,
-  source: HermesId,
+/** A reference to one path. There is no field for its content, which stays at its origin. */
+const SourceItem = Schema.Struct({
   path: Schema.String,
-  state: HermesSourceObservationState,
+  state: Schema.Literals(["observed", "omitted"]),
   sha256: Schema.optional(HermesSha256),
   bytes: Schema.optional(NonNegativeInt),
   observedAt: Schema.optional(IsoDateTime),
   reason: Text,
+  /** How many things the path stands for, when their names cannot be shown. */
+  count: Schema.optional(NonNegativeInt),
+});
+
+/** One read of a source, which no later read changes. */
+export const HermesSourceObservation = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  source: HermesId,
+  previous: Schema.optional(HermesId),
+  status: Schema.Literals(["available", "unavailable"]),
+  reason: Text,
   checkedAt: IsoDateTime,
+  items: Schema.Array(SourceItem),
   by: Schema.String,
   account: Schema.String,
 });

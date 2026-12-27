@@ -39,7 +39,7 @@ describe("the mutation catalogs of T5", () => {
     ["t2-mutations", 22],
     ["t3-mutations", 49],
     ["t4-mutations-on-v6", 14],
-    ["t5-mutations", 26],
+    ["t5-mutations", 41],
   ] as const)("finds the text of each mutation of %s exactly once", (name, total) => {
     const { mutations } = catalog(name);
     expect(mutations).toHaveLength(total);
@@ -57,6 +57,9 @@ describe("the protected paths of T5", () => {
     "apps/server/src/auth/RpcAuthorization.ts",
     "apps/server/src/mcp/server.ts",
     "apps/server/src/persistence/Migrations.ts",
+    "apps/server/src/persistence/Migrations/001_OrchestrationEvents.ts",
+    "apps/server/src/persistence/AuthSessions.ts",
+    "apps/server/src/persistence/Sqlite.ts",
     "apps/mobile/package.json",
     "apps/desktop/src/main.ts",
     ".github/workflows/t4-validation.yml",

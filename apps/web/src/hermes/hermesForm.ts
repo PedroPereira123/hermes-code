@@ -8,7 +8,7 @@ const rawValue = (form: FormData, name: string) => {
 export const formText = (form: FormData, name: string) => rawValue(form, name).trim();
 
 /** One entry per line, ignoring blank ones. */
-const formLines = (form: FormData, name: string) =>
+export const formLines = (form: FormData, name: string) =>
   rawValue(form, name)
     .split("\n")
     .map((line) => line.trim())

@@ -180,6 +180,42 @@ export const BRIEFING_REFUSALS: Record<
   residual_secret: msg`The text still looks like it holds a secret after the automatic removal, so it was not shown. Remove the secret from the project and generate the preview again.`,
 };
 
+type MemorySource = HermesOutput<"memorySourcesList">["sources"][number]["record"];
+
+export const SOURCE_STATE_LABELS: Record<MemorySource["state"], Message> = {
+  authorized: msg({ context: "state of a memory source" })`Authorized`,
+  revoked: msg({ context: "state of a memory source" })`Revoked`,
+};
+
+export const SOURCE_AVAILABILITY_LABELS: Record<MemorySource["availability"], Message> = {
+  unchecked: msg({ context: "availability of a memory source" })`Not checked yet`,
+  available: msg({ context: "availability of a memory source" })`Available`,
+  unavailable: msg({ context: "availability of a memory source" })`Unavailable`,
+};
+
+/** Keyed by the server's code. `residual_secret` is followed by the names of what was found. */
+export const SOURCE_REASON_LABELS: Record<string, Message> = {
+  source_reader_missing: msg`This server cannot read memory sources`,
+  source_root_not_configured: msg`Reading memory sources is not set up on this server`,
+  unsafe_path: msg`The name or path is not accepted`,
+  not_found: msg`Not found`,
+  path_mismatch: msg`The path leads somewhere else, such as through a link`,
+  not_directory: msg`The source is not a folder`,
+  not_synthetic: msg`The vault is not marked as synthetic, so Hermes does not read it`,
+  hard_link: msg`The file also has another name elsewhere on the disk`,
+  too_large: msg`The file is larger than the limit`,
+  read_failed: msg`It could not be read`,
+  changed_during_read: msg`It changed while it was being read`,
+  unsupported_type: msg`Only Markdown files are read`,
+  hidden_entry: msg`Hidden files and folders are not read`,
+  not_utf8_text: msg`The file is not UTF-8 text`,
+  limit_files: msg`The limit of files was reached`,
+  limit_bytes: msg`The limit of total size was reached`,
+  limit_depth: msg`The folder is nested too deeply`,
+  residual_secret: msg`The file seems to hold a credential, so Hermes left it out`,
+  restored_requires_authorization: msg`Restored from a backup, so it needs a new authorization`,
+};
+
 export const ERROR_HEADINGS: Record<HermesUiError["kind"], Message> = {
   unavailable: msg`Hermes is unavailable`,
   conflict: msg`The project changed since you opened it`,

@@ -1,6 +1,7 @@
 import {
   HermesConflictError,
   HermesLineageError,
+  HermesNotFoundError,
   HermesUnavailableError,
   HermesValidationError,
 } from "@t3tools/contracts/hermesDomain";
@@ -26,6 +27,9 @@ type Link = HermesOutput<"linksCreate">["record"];
 type Handoff = HermesOutput<"handoffsCreate">["record"];
 type Report = HermesOutput<"linksReconcile">;
 type Fatigue = HermesOutput<"fatigueGet">;
+type MemorySource = HermesOutput<"memorySourcesList">["sources"][number]["record"];
+type Observation = HermesOutput<"memorySourcesList">["observations"][number]["record"];
+type Item = Observation["items"][number];
 
 const AT = "2026-01-02T03:04:05.000Z";
 const PROJECT = "p-1";
@@ -151,6 +155,48 @@ const t3Link = (id: string, change: Partial<Link> = {}): Link => ({
   ...change,
 });
 
+const memorySource = (id: string, change: Partial<MemorySource> = {}): MemorySource => ({
+  id,
+  p: PROJECT,
+  label: `Source ${id}`,
+  kind: "vault",
+  vault: `vault-${id}`,
+  scope: ["notes"],
+  state: "authorized",
+  availability: "available",
+  checkedAt: AT,
+  at: AT,
+  by: "Ana",
+  account: "session",
+  ...change,
+});
+
+const item = (name: string, change: Partial<Item> = {}): Item => ({
+  path: `notes/${name}.md`,
+  state: "observed",
+  sha256: "e".repeat(64),
+  bytes: 10,
+  observedAt: AT,
+  ...change,
+});
+
+/** The latest read of a source. The source names it. */
+const observation = (
+  items: ReadonlyArray<Item>,
+  source = "src-1",
+  change: Partial<Observation> = {},
+): Observation => ({
+  id: `obs-${source}`,
+  p: PROJECT,
+  source,
+  status: "available",
+  checkedAt: AT,
+  items: [...items],
+  by: "Ana",
+  account: "session",
+  ...change,
+});
+
 const NO_FATIGUE: Fatigue = {
   invalidationsTotal: 0,
   invalidationsByCause: {
@@ -243,6 +289,8 @@ function fakeHermes(...initial: ReadonlyArray<Roadmap>) {
   let found: Partial<Report> = {};
   let fatigue = NO_FATIGUE;
   const digest = "a".repeat(64);
+  let sources: ReadonlyArray<MemorySource> = [];
+  let observations: ReadonlyArray<Observation> = [];
 
   const answer =
     <Input extends object, Output>(method: Method, run: (input: Input) => Output) =>
@@ -363,6 +411,48 @@ function fakeHermes(...initial: ReadonlyArray<Roadmap>) {
     runtimePolicyGet: answer("runtimePolicyGet", () => ({ policies: [] })),
     capabilitiesList: answer("capabilitiesList", () => ({ capabilities: [] })),
     interruptedApprovalsList: answer("interruptedApprovalsList", () => ({ approvals: [] })),
+
+    memorySourcesList: answer("memorySourcesList", ({ observation: id }) => {
+      const served = observations.filter(
+        (read) =>
+          sources.some(
+            ({ id: source, state }) => source === read.source && state === "authorized",
+          ) &&
+          (id === undefined
+            ? sources.some((source) => source.observation === read.id)
+            : read.id === id),
+      );
+      if (id !== undefined && served.length === 0) {
+        throw new HermesNotFoundError({ collection: "sourceObservations", id });
+      }
+      return { sources: sources.map(versioned), observations: served.map(versioned) };
+    }),
+    memorySourcesAuthorize: answer("memorySourcesAuthorize", ({ data, ...base }) =>
+      commit(base, () => {
+        const record = memorySource(`src-${sources.length + 1}`, {
+          ...data,
+          availability: "unchecked",
+        });
+        sources = [...sources, record];
+        return [{}, record];
+      }),
+    ),
+    memorySourcesRevoke: answer("memorySourcesRevoke", ({ id, ...base }) =>
+      commit(base, () => {
+        const record = {
+          ...find(sources.map(versioned), id),
+          state: "revoked" as const,
+        };
+        sources = sources.map((source) => (source.id === id ? record : source));
+        return [{}, record];
+      }),
+    ),
+    memorySourcesObserve: answer("memorySourcesObserve", ({ id, ...base }) =>
+      commit(base, () => {
+        const record = find(sources.map(versioned), id);
+        return [{}, record];
+      }),
+    ),
 
     projectsCreate: answer("projectsCreate", ({ projectId, data }) => {
       const empty = roadmap();
@@ -640,6 +730,10 @@ function fakeHermes(...initial: ReadonlyArray<Roadmap>) {
     },
     setFatigue: (next: Fatigue) => {
       fatigue = next;
+    },
+    setSources: (next: ReadonlyArray<MemorySource>, seen: ReadonlyArray<Observation> = []) => {
+      sources = next;
+      observations = seen;
     },
     setBriefing: (change: Partial<Preview>) => {
       briefingChange = change;
@@ -2132,5 +2226,210 @@ describe("Hermes sessions and continuity", () => {
     await expect
       .element(screen.getByTestId("hermes-candidate-notice"))
       .toMatchTextContent("evidência candidata nunca conclui");
+  });
+});
+
+describe("Hermes memory sources", () => {
+  const project = () => roadmap({ nodes: [node("n-1")] });
+  const source = (screen: Screen, id: string) => screen.getByTestId(`hermes-source-${id}`);
+
+  const open = async (client: HermesClient) => {
+    const screen = await renderWith(client);
+    await openTab(screen, "Context");
+    return screen;
+  };
+
+  it("lists a source with its references, and tells the last known from the current", async () => {
+    const hermes = fakeHermes(project());
+    hermes.setSources(
+      [memorySource("src-1", { label: XSS, observation: "obs-src-1" })],
+      [
+        observation([
+          item("a"),
+          item("gone", { state: "omitted", reason: "not_found" }),
+          item("secret", {
+            state: "omitted",
+            reason: "residual_secret: github_token",
+            sha256: undefined,
+            observedAt: undefined,
+          }),
+          item("odd", { state: "omitted", reason: "brand_new_code", count: 1 }),
+          item("[nome oculto]", { state: "omitted", reason: "unsafe_path", count: 3 }),
+        ]),
+      ],
+    );
+    await using screen = await open(hermes.client);
+    const entry = source(screen, "src-1");
+    await expect.element(entry).toMatchTextContent("vault-src-1");
+    await expect.element(entry).toMatchTextContent(XSS);
+    await expect.element(entry).toMatchTextContent("notes/a.md");
+    await expect.element(entry).toMatchTextContent("e".repeat(12));
+    const gone = screen.getByTestId("hermes-item-notes/gone.md");
+    await expect.element(gone).toMatchTextContent("Left out");
+    await expect.element(gone).toMatchTextContent("Not found");
+    await expect.element(gone).toMatchTextContent("Last known SHA-256");
+    await expect.element(gone).toMatchTextContent("Last seen");
+    await expect
+      .element(screen.getByTestId("hermes-item-notes/a.md"))
+      .not.toMatchTextContent("Last known");
+    await expect
+      .element(screen.getByTestId("hermes-item-notes/secret.md"))
+      .toMatchTextContent("The file seems to hold a credential, so Hermes left it out");
+    await expect
+      .element(screen.getByTestId("hermes-item-notes/odd.md"))
+      .toMatchTextContent("brand_new_code");
+    await expect
+      .element(screen.getByTestId("hermes-item-notes/odd.md"))
+      .not.toMatchTextContent("Names this item stands for");
+    await expect
+      .element(screen.getByTestId("hermes-item-notes/[nome oculto].md"))
+      .toMatchTextContent("Names this item stands for3");
+    expect(Reflect.get(window, "__hermesXss")).toBeUndefined();
+  });
+
+  it("says when no source is authorized", async () => {
+    const hermes = fakeHermes(project());
+    await using screen = await open(hermes.client);
+    await expect.element(screen.getByText("No memory sources.")).toBeInTheDocument();
+  });
+
+  it("authorizes a source with exactly what was typed", async () => {
+    const hermes = fakeHermes(project());
+    await using screen = await open(hermes.client);
+    const create = form(screen, "Authorize a memory source");
+    await userEvent.fill(create.getByLabelText("Label"), " Team notes ");
+    await userEvent.fill(create.getByLabelText("Vault folder name"), "team-vault");
+    await userEvent.fill(create.getByLabelText("Paths to read"), "notes\n\n docs/adr ");
+    await userEvent.click(create.getByRole("button", { name: "Authorize source" }));
+    await expect.element(source(screen, "src-1")).toMatchTextContent("Team notes");
+    expect(hermes.inputs("memorySourcesAuthorize")).toStrictEqual([
+      {
+        ...written("memory-source-authorize"),
+        data: { label: "Team notes", vault: "team-vault", scope: ["notes", "docs/adr"] },
+      },
+    ]);
+  });
+
+  it("does not send paths that no server could read", async () => {
+    const hermes = fakeHermes(project());
+    await using screen = await open(hermes.client);
+    const create = form(screen, "Authorize a memory source");
+    await userEvent.fill(create.getByLabelText("Label"), "Team notes");
+    await userEvent.fill(create.getByLabelText("Vault folder name"), "team-vault");
+    await userEvent.fill(create.getByLabelText("Paths to read"), "notes\\adr");
+    await userEvent.click(create.getByRole("button", { name: "Authorize source" }));
+    await expect.element(create.getByRole("alert")).toMatchTextContent("1 to 20 paths");
+    expect(hermes.inputs("memorySourcesAuthorize")).toEqual([]);
+  });
+
+  it("checks a source and revokes it after asking", async () => {
+    const hermes = fakeHermes(project());
+    hermes.setSources(
+      [memorySource("src-1", { observation: "obs-src-1" })],
+      [observation([item("a")])],
+    );
+    await using screen = await open(hermes.client);
+    const entry = source(screen, "src-1");
+    await userEvent.click(entry.getByRole("button", { name: "Check Source src-1 now" }));
+    await expect
+      .poll(() => hermes.inputs("memorySourcesObserve"))
+      .toStrictEqual([{ ...written("memory-source-observe"), id: "src-1" }]);
+    await userEvent.click(entry.getByRole("button", { name: "Revoke Source src-1" }));
+    expect(hermes.inputs("memorySourcesRevoke")).toEqual([]);
+    const question = entry.getByRole("group", { name: "Revoke Source src-1" });
+    await expect.element(question).toMatchTextContent("Revoking is final");
+    await userEvent.click(question.getByRole("button", { name: "Revoke source", exact: true }));
+    await expect.element(entry).toMatchTextContent("Revoked");
+    expect(hermes.inputs("memorySourcesRevoke")).toStrictEqual([
+      { ...written("memory-source-revoke", REVISION + 1), id: "src-1" },
+    ]);
+    await expect.element(entry).not.toMatchTextContent("notes/a.md");
+    await expect.element(entry.getByRole("button")).not.toBeInTheDocument();
+    await expect.element(entry).toMatchTextContent("authorize it again");
+  });
+
+  it("shows why a source cannot be read, and the server's refusal", async () => {
+    const hermes = fakeHermes(project());
+    hermes.setSources([
+      memorySource("src-1", { availability: "unavailable", reason: "not_synthetic" }),
+    ]);
+    hermes.refuseNext(
+      "memorySourcesObserve",
+      new HermesValidationError({ operation: "observe", reason: "source_revoked" }),
+    );
+    await using screen = await open(hermes.client);
+    const entry = source(screen, "src-1");
+    await expect.element(entry).toMatchTextContent("Unavailable");
+    await expect.element(entry).toMatchTextContent("not marked as synthetic");
+    await userEvent.click(entry.getByRole("button", { name: "Check Source src-1 now" }));
+    await expect
+      .element(screen.getByTestId("hermes-error-banner"))
+      .toMatchTextContent("Hermes refused these values");
+  });
+
+  const twoReads = () => {
+    const hermes = fakeHermes(project());
+    hermes.setSources(
+      [memorySource("src-1", { observation: "read-2" })],
+      [
+        observation([item("new")], "src-1", { id: "read-2", previous: "read-1" }),
+        observation([item("old")], "src-1", { id: "read-1", previous: "read-0" }),
+      ],
+    );
+    return hermes;
+  };
+
+  it("shows an earlier check and returns to the latest one", async () => {
+    const hermes = twoReads();
+    await using screen = await open(hermes.client);
+    const entry = source(screen, "src-1");
+    await userEvent.click(entry.getByRole("button", { name: "Earlier check of Source src-1" }));
+    await expect.element(entry).toMatchTextContent("notes/old.md");
+    await expect.element(entry).toMatchTextContent("Earlier check from");
+    await expect.element(entry).not.toMatchTextContent("notes/new.md");
+    expect(hermes.inputs("memorySourcesList").at(-1)).toStrictEqual({
+      projectId: PROJECT,
+      observation: "read-1",
+    });
+    await userEvent.click(
+      entry.getByRole("button", { name: "Back to the latest check of Source src-1" }),
+    );
+    await expect.element(entry).toMatchTextContent("notes/new.md");
+    await expect.element(entry).not.toMatchTextContent("Earlier check from");
+  });
+
+  it("says when an earlier check is no longer served", async () => {
+    const hermes = twoReads();
+    await using screen = await open(hermes.client);
+    const entry = source(screen, "src-1");
+    const earlier = entry.getByRole("button", { name: "Earlier check of Source src-1" });
+    await userEvent.click(earlier);
+    await expect.element(entry).toMatchTextContent("notes/old.md");
+    await userEvent.click(earlier);
+    await expect.element(entry).toMatchTextContent("That earlier check is no longer available.");
+    await userEvent.click(
+      entry.getByRole("button", { name: "Back to the latest check of Source src-1" }),
+    );
+    await expect.element(entry).toMatchTextContent("notes/new.md");
+  });
+
+  it.each([
+    ["memorySourcesAuthorize", "unsafe_source", "cannot start with a dot"],
+    ["memorySourcesObserve", "source_revoked", "This source was revoked"],
+  ] as const)("explains why %s was refused with %s", async (method, reason, words) => {
+    const hermes = fakeHermes(project());
+    hermes.setSources([memorySource("src-1")]);
+    hermes.refuseNext(method, new HermesValidationError({ operation: method, reason }));
+    await using screen = await open(hermes.client);
+    if (method === "memorySourcesObserve") {
+      await userEvent.click(screen.getByRole("button", { name: "Check Source src-1 now" }));
+    } else {
+      const create = form(screen, "Authorize a memory source");
+      await userEvent.fill(create.getByLabelText("Label"), "See www.example");
+      await userEvent.fill(create.getByLabelText("Vault folder name"), "team-vault");
+      await userEvent.fill(create.getByLabelText("Paths to read"), "notes");
+      await userEvent.click(create.getByRole("button", { name: "Authorize source" }));
+    }
+    await expect.element(screen.getByText(words, { exact: false })).toBeInTheDocument();
   });
 });

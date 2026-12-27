@@ -7,7 +7,9 @@ import { findResidualSecrets } from "@t3tools/hermes-core/redact";
 import {
   HIDDEN_NAME,
   isSafeRelativePath,
+  isSafeName,
   isSafeSegment,
+  isWithin,
   normalizeSourceScope,
   type SourceFile,
   type SourceOmission,
@@ -67,16 +69,23 @@ const sameContent = (a: NodeFS.BigIntStats, b: NodeFS.BigIntStats): boolean =>
 
 type FileRead = { readonly bytes: Buffer } | { readonly refused: string };
 
+/** Why a file of `size` is not read, given its own limit and what is left for all of them. */
+const sizeRefusal = (size: bigint, limit: number, left: number): string | undefined => {
+  if (size > BigInt(limit)) return "too_large";
+  return size > BigInt(left) ? "limit_bytes" : undefined;
+};
+
 /**
  * Reads one regular file and proves, before and after, that the open file is the one at `path`.
  * So a link that is swapped in during the read is noticed.
  */
-function readRegularFile(path: string, limit: number): FileRead {
+function readRegularFile(path: string, limit: number, left = limit): FileRead {
   const before = statOf(path);
   if (before === undefined) return { refused: "not_found" };
   if (!before.isFile() || !leadsToItself(path)) return { refused: "path_mismatch" };
   if (before.nlink !== 1n) return { refused: "hard_link" };
-  if (before.size > BigInt(limit)) return { refused: "too_large" };
+  const refused = sizeRefusal(before.size, limit, left);
+  if (refused !== undefined) return { refused };
   let file: number;
   try {
     file = NodeFS.openSync(path, READ_FLAGS);
@@ -86,6 +95,9 @@ function readRegularFile(path: string, limit: number): FileRead {
   try {
     const opened = NodeFS.fstatSync(file, { bigint: true });
     if (!opened.isFile() || !sameFile(before, opened)) return { refused: "changed_during_read" };
+    // The file may have grown since the first look, and nothing over a limit is ever read.
+    const grown = sizeRefusal(opened.size, limit, left);
+    if (grown !== undefined) return { refused: grown };
     // One byte more than expected shows a file that grew.
     const buffer = Buffer.alloc(Number(opened.size) + 1);
     let length = 0;
@@ -136,6 +148,38 @@ function isSynthetic(vault: string): boolean {
   }
 }
 
+/** Disks may stamp two changes in the same tick of the system clock with the same time. */
+const CLOCK_TICK_MS = 20;
+
+/** How a folder is now, taken when a later change can no longer have the time that it shows. */
+function settledStatOf(path: string): NodeFS.BigIntStats | undefined {
+  const stats = statOf(path);
+  // oxlint-disable-next-line effecttsgo/global-date -- It is compared with a time that the disk wrote.
+  if (stats === undefined || Date.now() - Number(stats.ctimeMs) >= CLOCK_TICK_MS) return stats;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, CLOCK_TICK_MS);
+  return statOf(path);
+}
+
+interface Folder {
+  readonly path: string;
+  readonly stats: NodeFS.BigIntStats;
+}
+
+/**
+ * Whether a folder that was read is still the same one, and nothing in it was added, removed, or
+ * renamed. A folder that was swapped, and even one that was swapped and put back, fails here,
+ * because each of those changes the folder that holds it.
+ */
+function isSteady({ path, stats }: Folder): boolean {
+  const current = statOf(path);
+  return (
+    current !== undefined &&
+    sameFile(current, stats) &&
+    sameContent(current, stats) &&
+    leadsToItself(path)
+  );
+}
+
 /** Whether a name can be recorded: it forges no line, and neither it nor its path is a secret. */
 const isShown = (name: string, path: string): boolean =>
   isSafeSegment(name) &&
@@ -155,29 +199,38 @@ export function makeSourceReader(
       return unavailable("source_root_not_configured");
     }
     const entries = normalizeSourceScope(scope);
-    if (!isSafeSegment(name) || entries === null) return unavailable("unsafe_path");
+    if (!isSafeName(name) || entries === null) return unavailable("unsafe_path");
     const realRoot = realPath(root);
     if (realRoot === undefined) return unavailable("not_found");
     const vault = NodePath.join(realRoot, name);
-    const found = statOf(vault);
-    if (found === undefined) return unavailable("not_found");
+    const rootStats = settledStatOf(realRoot);
+    const vaultStats = settledStatOf(vault);
+    if (rootStats === undefined || vaultStats === undefined) return unavailable("not_found");
     if (!leadsToItself(vault)) return unavailable("path_mismatch");
-    if (!found.isDirectory()) return unavailable("not_directory");
+    if (!vaultStats.isDirectory()) return unavailable("not_directory");
     if (!isSynthetic(vault)) return unavailable("not_synthetic");
 
+    /** Every folder that was used, as it was before anything in it was looked at. */
+    const folders = new Map<string, Folder>();
     const files: Array<SourceFile> = [];
-    const omissions: Array<SourceOmission> = [];
+    const omissions = new Map<string, SourceOmission>();
     let items = 0;
     let totalBytes = 0;
-    const omit = (path: string, reason: string) => void omissions.push({ path, reason });
+    /** Names that cannot be shown share one path, so their number is what tells them apart. */
+    const omit = (path: string, reason: string): void => {
+      const count = omissions.get(path)?.count ?? 0;
+      omissions.set(path, {
+        path,
+        reason,
+        ...(path.endsWith(`/${HIDDEN_NAME}`) ? { count: count + 1 } : {}),
+      });
+    };
     const absolute = (path: string) => NodePath.join(vault, ...path.split("/"));
 
     const visitFile = (path: string): void => {
       if (!/\.md$/i.test(path)) return omit(path, "unsupported_type");
       const left = limits.totalBytes - totalBytes;
-      const size = statOf(absolute(path))?.size ?? 0n;
-      if (size <= BigInt(limits.fileBytes) && size > BigInt(left)) return omit(path, "limit_bytes");
-      const read = readRegularFile(absolute(path), limits.fileBytes);
+      const read = readRegularFile(absolute(path), limits.fileBytes, left);
       if ("refused" in read) return omit(path, read.refused);
       totalBytes += read.bytes.length;
       const text = textOf(read.bytes);
@@ -197,6 +250,17 @@ export function makeSourceReader(
       return items <= limits.items;
     };
 
+    /** Nothing when `path` is a folder that may be read, and the reason when it is not. */
+    const enter = (path: string): string | undefined => {
+      if (folders.has(path)) return undefined;
+      const stats = settledStatOf(absolute(path));
+      if (stats === undefined) return "not_found";
+      if (!leadsToItself(absolute(path))) return "path_mismatch";
+      if (!stats.isDirectory()) return "unsupported_type";
+      folders.set(path, { path: absolute(path), stats });
+      return undefined;
+    };
+
     const visit = (path: string, depth: number): boolean => {
       const stats = statOf(absolute(path));
       if (stats === undefined) omit(path, "not_found");
@@ -208,17 +272,29 @@ export function makeSourceReader(
       return true;
     };
 
+    /** Asks each folder above `entry` first, so one that leads elsewhere tells nothing beyond it. */
+    const visitEntry = (entry: string): boolean => {
+      const names = entry.split("/");
+      for (let length = 1; length < names.length; length += 1) {
+        const refused = enter(names.slice(0, length).join("/"));
+        if (refused === undefined) continue;
+        omit(entry, refused === "unsupported_type" ? "not_found" : refused);
+        return true;
+      }
+      return visit(entry, 1);
+    };
+
     const visitDirectory = (path: string, depth: number): boolean => {
+      const refused = enter(path);
+      if (refused !== undefined) {
+        omit(path, refused);
+        return true;
+      }
       let names: Array<string>;
       try {
         names = NodeFS.readdirSync(absolute(path)).toSorted();
       } catch {
         omit(path, "read_failed");
-        return true;
-      }
-      // Listing through a link that was swapped in would show names from another place.
-      if (!leadsToItself(absolute(path))) {
-        omit(path, "path_mismatch");
         return true;
       }
       for (const child of names) {
@@ -237,9 +313,33 @@ export function makeSourceReader(
 
     let reading = true;
     for (const entry of entries) {
-      if (reading && spend()) reading = visit(entry, 1);
+      if (reading && spend()) reading = visitEntry(entry);
       else omit(entry, "limit_files");
     }
-    return { status: "available", files, omissions };
+
+    // One wrong folder at the top makes every name below it doubtful, so nothing of it is told.
+    const top = [
+      { path: realRoot, stats: rootStats },
+      { path: vault, stats: vaultStats },
+    ];
+    if (!top.every(isSteady)) return unavailable("changed_during_read");
+    const doubtful = [...folders]
+      .filter(([, folder]) => !isSteady(folder))
+      .flatMap(([path]) => {
+        const below = entries.filter((entry) => isWithin(path, entry));
+        return below.length > 0 ? below : [path];
+      });
+    const isDoubtful = (path: string) => doubtful.some((folder) => isWithin(folder, path));
+    const outermost = doubtful.filter(
+      (path) => !doubtful.some((other) => other !== path && isWithin(other, path)),
+    );
+    return {
+      status: "available",
+      files: files.filter(({ path }) => !isDoubtful(path)),
+      omissions: [
+        ...[...omissions.values()].filter(({ path }) => !isDoubtful(path)),
+        ...[...new Set(outermost)].map((path) => ({ path, reason: "changed_during_read" })),
+      ],
+    };
   };
 }

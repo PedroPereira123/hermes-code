@@ -7,14 +7,18 @@ import {
   compileGovernedBriefing,
   type BriefingCategory,
 } from "../src/briefing.ts";
+import { findResidualSecrets, redact } from "../src/redact.ts";
 import {
   SOURCE_REFERENCES_SHOWN,
+  HIDDEN_NAME,
   applySourceReading,
+  countSourceItems,
   isSafeLabel,
+  isSafeName,
   isSafeRelativePath,
   isSafeSegment,
   normalizeSourceScope,
-  servedObservations,
+  servedObservation,
   sourceReferences,
   type SourceReading,
 } from "../src/sources.ts";
@@ -44,14 +48,15 @@ const source = (change: Partial<MemorySource> = {}): MemorySource => ({
   ...change,
 });
 const read = (
-  known: ReadonlyArray<SourceObservation>,
+  previous: SourceObservation | undefined,
   reading: SourceReading,
   now = FIXED_ISO,
   of = source(),
-) => {
-  let next = known.length;
-  return applySourceReading(of, known, reading, { now, nextId: () => `obs-${(next += 1)}` });
-};
+) =>
+  applySourceReading(of, previous, reading, {
+    id: previous === undefined ? "obs-1" : `${previous.id}+`,
+    now,
+  });
 const available = (
   files: ReadonlyArray<string>,
   omissions: ReadonlyArray<readonly [string, string]> = [],
@@ -61,8 +66,8 @@ const available = (
   files: files.map((path) => ({ path, sha256, bytes: 1 })),
   omissions: omissions.map(([path, reason]) => ({ path, reason })),
 });
-const summary = (observations: ReadonlyArray<SourceObservation>) =>
-  observations.map(({ path, state, reason, observedAt }) => [path, state, reason, observedAt]);
+const summary = ({ items }: SourceObservation) =>
+  items.map(({ path, state, reason, observedAt }) => [path, state, reason, observedAt]);
 
 describe("the names a source may hold", () => {
   it("accepts ordinary names", () => {
@@ -93,6 +98,22 @@ describe("the names a source may hold", () => {
     }
   });
 
+  it("refuses a label that Markdown would turn into an image, a link, or HTML", () => {
+    NodeAssert.equal(isSafeLabel("Notas (2026): *rascunho*"), true);
+    const links = ["![x](https://a.test/x)", "[x](y)", "a]", "<img src=x>", "a>b"];
+    for (const label of [...links, "https://a.test", "WWW.a.test"]) {
+      NodeAssert.equal(isSafeLabel(label), false, label);
+    }
+  });
+
+  it("refuses a hidden vault, and a name that looks like the mark of a hidden name", () => {
+    NodeAssert.equal(isSafeName("Vault"), true);
+    for (const name of [".oculto", ".git", HIDDEN_NAME]) {
+      NodeAssert.equal(isSafeName(name), false, name);
+    }
+    NodeAssert.equal(isSafeSegment(HIDDEN_NAME), false);
+  });
+
   it("keeps the smallest scope that covers every entry", () => {
     NodeAssert.deepEqual(normalizeSourceScope(["b", "a/c", "a", "b", "ab"]), ["a", "ab", "b"]);
     NodeAssert.equal(normalizeSourceScope([]), null);
@@ -102,86 +123,105 @@ describe("the names a source may hold", () => {
 
 describe("applySourceReading", () => {
   it("records the path, the digest, the size, and the date, and never a content", () => {
-    const { source: after, observations } = read([], available(["Notas/a.md"]));
+    const { source: after, observation } = read(undefined, available(["Notas/a.md"]));
     NodeAssert.equal(after.availability, "available");
     NodeAssert.equal(after.checkedAt, FIXED_ISO);
-    NodeAssert.deepEqual(observations, [
-      {
-        id: "obs-1",
-        p: "p1",
-        source: "src-1",
-        path: "Notas/a.md",
-        state: "observed",
-        sha256: HASH,
-        bytes: 1,
-        observedAt: FIXED_ISO,
-        checkedAt: FIXED_ISO,
-        by: "",
-        account: "",
-      },
-    ]);
+    NodeAssert.equal(after.observation, "obs-1");
+    NodeAssert.deepEqual(observation, {
+      id: "obs-1",
+      p: "p1",
+      source: "src-1",
+      status: "available",
+      checkedAt: FIXED_ISO,
+      items: [
+        { path: "Notas/a.md", state: "observed", sha256: HASH, bytes: 1, observedAt: FIXED_ISO },
+      ],
+      by: "",
+      account: "",
+    });
+  });
+
+  it("writes a new record for each read, and leaves the earlier one as it was", () => {
+    const first = read(undefined, available(["Notas/a.md"])).observation;
+    const copy = structuredClone(first);
+    const second = read(first, available(["Notas/a.md"], [], OTHER_HASH), LATER);
+    NodeAssert.deepEqual(first, copy);
+    NodeAssert.equal(second.observation.id, "obs-1+");
+    NodeAssert.equal(second.observation.previous, "obs-1");
+    NodeAssert.equal(second.source.observation, "obs-1+");
+    NodeAssert.equal(second.observation.items[0]?.sha256, OTHER_HASH);
   });
 
   it("declares a file that is gone, and keeps its last digest and date", () => {
-    const first = read([], available(["Notas/a.md", "Notas/b.md"])).observations;
-    const second = read(first, available(["Notas/a.md"], [], OTHER_HASH), LATER).observations;
+    const first = read(undefined, available(["Notas/a.md", "Notas/b.md"])).observation;
+    const second = read(first, available(["Notas/a.md"], [], OTHER_HASH), LATER).observation;
     NodeAssert.deepEqual(summary(second), [
       ["Notas/a.md", "observed", undefined, LATER],
       ["Notas/b.md", "omitted", "not_found", FIXED_ISO],
     ]);
     NodeAssert.deepEqual(
-      second.map(({ id, sha256 }) => [id, sha256]),
-      [
-        ["obs-1", OTHER_HASH],
-        ["obs-2", HASH],
-      ],
+      second.items.map(({ sha256 }) => sha256),
+      [OTHER_HASH, HASH],
     );
+    const third = read(second, available(["Notas/a.md"]), LATER).observation;
+    NodeAssert.deepEqual(third.items[1], second.items[1]);
   });
 
   it("declares every item when the source is unavailable", () => {
-    const first = read([], available(["Notas/a.md"], [["Notas/x.png", "unsupported_type"]]));
-    const gone = read(first.observations, { status: "unavailable", reason: "not_found" }, LATER);
+    const first = read(undefined, available(["Notas/a.md"], [["Notas/x.png", "unsupported_type"]]));
+    const gone = read(first.observation, { status: "unavailable", reason: "not_found" }, LATER);
     NodeAssert.equal(gone.source.availability, "unavailable");
     NodeAssert.equal(gone.source.reason, "not_found");
-    NodeAssert.deepEqual(summary(gone.observations), [
+    NodeAssert.equal(gone.observation.status, "unavailable");
+    NodeAssert.equal(gone.observation.reason, "not_found");
+    NodeAssert.deepEqual(summary(gone.observation), [
       ["Notas/a.md", "omitted", "not_found", FIXED_ISO],
     ]);
   });
 
   it("recovers an omitted item, and drops the old reason", () => {
-    const first = read([], { status: "unavailable", reason: "not_found" });
-    const back = read(first.observations, available(["Notas/a.md"]), LATER, first.source);
+    const first = read(undefined, { status: "unavailable", reason: "not_found" });
+    const back = read(first.observation, available(["Notas/a.md"]), LATER, first.source);
     NodeAssert.equal("reason" in back.source, false);
-    NodeAssert.deepEqual(summary(back.observations), [
-      ["Notas/a.md", "observed", undefined, LATER],
-    ]);
+    NodeAssert.equal("reason" in back.observation, false);
+    NodeAssert.deepEqual(summary(back.observation), [["Notas/a.md", "observed", undefined, LATER]]);
   });
 
   it("does not say that a file is gone when nobody looked at its folder", () => {
-    const first = read([], available(["Notas/x/a.md"])).observations;
-    const cut = read(first, available([], [["Notas", "limit_files"]]), LATER).observations;
+    const first = read(undefined, available(["Notas/x/a.md"])).observation;
+    const cut = read(first, available([], [["Notas", "limit_files"]]), LATER).observation;
     NodeAssert.deepEqual(summary(cut), [
       ["Notas", "omitted", "limit_files", undefined],
       ["Notas/x/a.md", "omitted", "limit_files", FIXED_ISO],
     ]);
   });
 
-  it("leaves the items of other sources as they are", () => {
-    const other = read([], available(["Notas/a.md"]), FIXED_ISO, source({ id: "src-2" }));
-    const { observations } = read(other.observations, available(["Notas/b.md"]), LATER);
-    NodeAssert.deepEqual(observations[0], other.observations[0]);
-    NodeAssert.equal(observations.length, 2);
+  it("counts everything that a hidden name stands for", () => {
+    const { observation } = read(undefined, {
+      status: "available",
+      files: [{ path: "Notas/a.md", sha256: HASH, bytes: 1 }],
+      omissions: [
+        { path: `Notas/${HIDDEN_NAME}`, reason: "unsafe_path", count: 3 },
+        { path: "Notas/b.png", reason: "unsupported_type" },
+      ],
+    });
+    NodeAssert.equal(observation.items[1]?.count, 3);
+    NodeAssert.deepEqual(countSourceItems(observation.items), { observed: 1, omitted: 4 });
   });
 });
 
 describe("sourceReferences", () => {
-  const observed = read([], available(["Notas/a.md"], [["Notas/s.md", "residual_secret: x"]]));
+  const observed = read(
+    undefined,
+    available(["Notas/a.md"], [["Notas/s.md", "residual_secret: x"]]),
+  );
+  const stateOf = (
+    { source: of, observation }: typeof observed,
+    change: Partial<MemorySource> = {},
+  ) => ({ memorySources: [{ ...of, ...change }], sourceObservations: [observation] });
 
   it("serves a reference with its origin, its digest, and its date", () => {
-    const { lines, omitted } = sourceReferences(
-      { memorySources: [observed.source], sourceObservations: [...observed.observations] },
-      "p1",
-    );
+    const { lines, omitted } = sourceReferences(stateOf(observed), "p1");
     NodeAssert.equal(lines.length, 1);
     for (const part of ["Notas", "Vault", "Notas/a.md", HASH, FIXED_ISO]) {
       NodeAssert.ok(must(lines[0], "line").includes(part), part);
@@ -193,6 +233,19 @@ describe("sourceReferences", () => {
         reason: "1 item(ns) omitido(s): contém padrão de credencial",
       },
     ]);
+  });
+
+  it("serves only the latest read, whatever else was loaded", () => {
+    const later = read(observed.observation, available(["Notas/a.md"], [], OTHER_HASH), LATER);
+    const { lines } = sourceReferences(
+      {
+        memorySources: [later.source],
+        sourceObservations: [observed.observation, later.observation],
+      },
+      "p1",
+    );
+    NodeAssert.equal(lines.length, 1);
+    NodeAssert.ok(must(lines[0], "line").includes(OTHER_HASH));
   });
 
   it("serves nothing of a source that is revoked, unavailable, or was never read", () => {
@@ -209,13 +262,7 @@ describe("sourceReferences", () => {
       ],
     ];
     for (const [change, reason] of cases) {
-      const found = sourceReferences(
-        {
-          memorySources: [{ ...observed.source, ...change }],
-          sourceObservations: [...observed.observations],
-        },
-        "p1",
-      );
+      const found = sourceReferences(stateOf(observed, change), "p1");
       NodeAssert.deepEqual(found.lines, []);
       NodeAssert.deepEqual(
         found.omitted.map((item) => item.reason),
@@ -225,28 +272,70 @@ describe("sourceReferences", () => {
   });
 
   it("serves nothing of another project", () => {
-    const state = {
-      memorySources: [observed.source],
-      sourceObservations: [...observed.observations],
-    };
-    NodeAssert.deepEqual(sourceReferences(state, "p2"), { lines: [], omitted: [] });
+    NodeAssert.deepEqual(sourceReferences(stateOf(observed), "p2"), { lines: [], omitted: [] });
   });
 
   it("declares the references beyond the limit of one source", () => {
     const paths = Array.from({ length: SOURCE_REFERENCES_SHOWN + 3 }, (_, at) => `Notas/${at}.md`);
-    const many = read([], available(paths));
-    const { lines, omitted } = sourceReferences(
-      { memorySources: [many.source], sourceObservations: [...many.observations] },
-      "p1",
-    );
+    const many = read(undefined, available(paths));
+    const { lines, omitted } = sourceReferences(stateOf(many), "p1");
     NodeAssert.equal(lines.length, SOURCE_REFERENCES_SHOWN);
     NodeAssert.equal(omitted[0]?.reason, "3 referência(s) além do limite por fonte");
   });
 
-  it("filters the observations of a revoked source", () => {
-    const revoked = { ...observed.source, state: "revoked" as const };
-    NodeAssert.deepEqual(servedObservations([revoked], observed.observations), []);
-    NodeAssert.equal(servedObservations([observed.source], observed.observations).length, 2);
+  it("adds up the names that one hidden name stands for", () => {
+    const hidden = read(undefined, {
+      status: "available",
+      files: [],
+      omissions: [{ path: `Notas/${HIDDEN_NAME}`, reason: "unsafe_path", count: 2 }],
+    });
+    const { omitted } = sourceReferences(stateOf(hidden), "p1");
+    NodeAssert.equal(omitted[0]?.reason, "2 item(ns) omitido(s): nome não aceito");
+  });
+
+  it("serves no read of a revoked source, or of another one", () => {
+    const { source: of, observation } = observed;
+    NodeAssert.equal(servedObservation({ ...of, state: "revoked" }, [observation]), undefined);
+    NodeAssert.equal(servedObservation({ ...of, id: "src-2" }, [observation]), undefined);
+    NodeAssert.equal(servedObservation(of, [observation]), observation);
+  });
+});
+
+describe("the secrets in a name", () => {
+  const TOKENS = {
+    provider_token: `ghp_${"A1b2".repeat(9)}`,
+    "provider_token of a key": `AKIA${"ABCD1234".repeat(2)}`,
+    hermes_grant: `hag_${"Ab3-".repeat(6)}x`,
+    slack_token: `xoxb-${"1234567890".repeat(2)}`,
+    google_api_key: `AIza${"Ab3_x".repeat(7)}`,
+    stripe_key: `sk_live_${"A1b2".repeat(5)}`,
+    npm_token: `npm_${"A1b2".repeat(9)}`,
+    json_web_token: `eyJ${"Ab3x".repeat(4)}.${"Ab3x".repeat(4)}.${"Ab3x".repeat(4)}`,
+  };
+
+  it("are found next to every character that a name uses to join words", () => {
+    for (const [name, token] of Object.entries(TOKENS)) {
+      const pattern = must(name.split(" ")[0], "pattern");
+      for (const text of [token, `ata_${token}`, `ata-${token}`, `ata.${token}`, `${token}.md`]) {
+        NodeAssert.ok(findResidualSecrets(text).includes(pattern), `${name}: ${text}`);
+        NodeAssert.equal(redact(text).includes(token), false, text);
+      }
+    }
+    for (const token of [
+      TOKENS.provider_token,
+      TOKENS["provider_token of a key"],
+      TOKENS.npm_token,
+    ]) {
+      NodeAssert.equal(redact(`ata_${token}_copia.md`).includes(token), false, token);
+      NodeAssert.equal(redact(`ata${token}`).includes(token), false, token);
+    }
+  });
+
+  it("are not seen in ordinary names", () => {
+    const names = ["task-alignment-of-the-whole-roadmap", "my_high_level_plan", "risk_live_review"];
+    for (const name of [...names, "03 - Decisões/ADR-HC-004-SESSIONS.md"]) {
+      NodeAssert.equal(redact(name), name);
+    }
   });
 });
 
@@ -264,13 +353,12 @@ describe("a briefing with outside sources", () => {
   const withSource = (change: Partial<MemorySource> = {}): HermesState => {
     const state = seed();
     const p = must(state.projects[0], "project").id;
-    const { source: after, observations } = read([], available(["Notas/a.md"]), FIXED_ISO, {
-      ...source({ p }),
-    });
+    const reading = available(["Notas/a.md"]);
+    const { source: after, observation } = read(undefined, reading, FIXED_ISO, source({ p }));
     return {
       ...state,
       memorySources: [{ ...after, ...change }],
-      sourceObservations: [...observations],
+      sourceObservations: [observation],
     };
   };
 
@@ -314,5 +402,11 @@ describe("a briefing with outside sources", () => {
       ALL.filter((key) => key !== "content"),
     );
     NodeAssert.equal(denied.presentedMarkdown.includes("Notas secretas"), false);
+    // Another denied category says nothing about a source, so its event stays.
+    const other = compile(
+      state,
+      ALL.filter((key) => key !== "decisions"),
+    );
+    NodeAssert.ok(other.presentedMarkdown.includes("Notas secretas"));
   });
 });

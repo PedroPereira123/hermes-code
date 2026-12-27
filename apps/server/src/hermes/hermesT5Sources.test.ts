@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- These tests read a synthetic vault and the Hermes files on disk.
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
@@ -7,6 +8,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { HERMES_WS_METHODS } from "@t3tools/contracts/hermesRpc";
 import * as Effect from "effect/Effect";
+import { afterEach, vi } from "vite-plus/test";
 
 import { CURRENT_SCHEMA_VERSION, readSqliteUserVersion } from "./HermesMigrations.ts";
 import { SYNTHETIC_MARKER, makeSourceReader } from "./hermesSourceReader.ts";
@@ -25,6 +27,13 @@ import {
 } from "./HermesTestSupport.ts";
 
 type Json = Record<string, any>;
+
+/** The module object behind the named exports, which are read-only until they are synced. */
+const nodeFs = NodeModule.createRequire(import.meta.url)("node:fs") as typeof NodeFS;
+afterEach(() => {
+  vi.restoreAllMocks();
+  NodeModule.syncBuiltinESMExports();
+});
 
 const LATER = "2026-01-03T00:00:00.000Z";
 const AUTHORSHIP = "decidido pela sessão desktop-bootstrap, método bearer-access-token";
@@ -74,6 +83,7 @@ const withVault = Effect.fn("withVault")(function* (stateDir?: string) {
     Effect.map(({ value }) => ({
       sources: value.sources.map(({ record }: Json) => record),
       observations: value.observations.map(({ record }: Json) => record),
+      items: value.observations.flatMap(({ record }: Json) => record.items),
     })),
   );
   return { ...hermes, root, notes, reads, client, authorize, list };
@@ -99,29 +109,28 @@ describe("T5-A2 BY-09 an authorized read", () => {
         value: { record: { id, availability: "available", checkedAt: NOW, by: AUTHORSHIP } },
       });
       expect(reads).toEqual([{ vault: "Vault", scope: ["Notas"] }]);
-      const { observations } = yield* list;
+      const { sources, observations } = yield* list;
       expect(observations).toEqual([
         {
-          id: expect.stringMatching(/^obs-/),
+          id: sources[0].observation,
           p: "p1",
           source: id,
-          path: "Notas/a.md",
-          state: "observed",
-          sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
-          bytes: 31,
-          observedAt: NOW,
+          status: "available",
           checkedAt: NOW,
-          by: AUTHORSHIP,
-          account: "desktop-bootstrap",
-        },
-        {
-          id: expect.stringMatching(/^obs-/),
-          p: "p1",
-          source: id,
-          path: "Notas/segredo.md",
-          state: "omitted",
-          reason: "residual_secret: provider_token",
-          checkedAt: NOW,
+          items: [
+            {
+              path: "Notas/a.md",
+              state: "observed",
+              sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+              bytes: 31,
+              observedAt: NOW,
+            },
+            {
+              path: "Notas/segredo.md",
+              state: "omitted",
+              reason: "residual_secret: provider_token",
+            },
+          ],
           by: AUTHORSHIP,
           account: "desktop-bootstrap",
         },
@@ -154,10 +163,10 @@ describe("T5-A2 BY-09 an authorized read", () => {
       const { client, authorize, list, notes, root } = yield* withVault();
       const id = yield* authorize();
       yield* client.write("memorySourcesObserve", { id });
-      const { sha256 } = (yield* list).observations[0];
+      const { sha256 } = (yield* list).items[0];
       NodeFS.rmSync(NodePath.join(notes, "a.md"));
       yield* client.write("memorySourcesObserve", { id });
-      expect((yield* list).observations).toContainEqual(
+      expect((yield* list).items).toContainEqual(
         expect.objectContaining({
           path: "Notas/a.md",
           state: "omitted",
@@ -171,9 +180,49 @@ describe("T5-A2 BY-09 an authorized read", () => {
         tag: "ok",
         value: { record: { availability: "unavailable", reason: "not_found" } },
       });
-      expect((yield* list).observations).toMatchObject([
+      expect((yield* list).items).toMatchObject([
         { path: "Notas/a.md", state: "omitted", reason: "not_found", sha256 },
       ]);
+    }),
+  );
+
+  it.effect("keeps every read as it was, so each digest leads to the read that saw it", () =>
+    Effect.gen(function* () {
+      const { client, authorize, list, notes, database } = yield* withVault();
+      const id = yield* authorize();
+      const stored = () =>
+        new Map(
+          dumpRows(database.db).hermes_source_observations?.map((row) => [
+            String((row as Json).id),
+            JSON.stringify(row),
+          ]),
+        );
+      yield* client.write("memorySourcesObserve", { id });
+      const first = (yield* list).observations[0];
+      const kept = stored();
+      NodeFS.writeFileSync(NodePath.join(notes, "a.md"), "# Outra versão\n");
+      yield* client.write("memorySourcesObserve", { id });
+      yield* client.write("nodesCreate", { data: { title: "Etapa", parent: "p1" } });
+      const second = (yield* list).observations[0];
+      expect(second).toMatchObject({ previous: first.id, items: [{ path: "Notas/a.md" }, {}] });
+      expect(second.items[0].sha256).not.toBe(first.items[0].sha256);
+      expect(stored().size).toBe(2);
+      expect(stored().get(first.id)).toBe(kept.get(first.id));
+
+      const earlier = yield* client.read("memorySourcesList", { observation: first.id });
+      expect(earlier.value.observations).toMatchObject([{ record: first }]);
+      const { value } = yield* client.read("eventsList", { limit: 200 });
+      for (const { id: read } of [first, second]) {
+        expect(JSON.stringify(value)).toContain(`${read}: 1 observado(s), 1 omitido(s)`);
+      }
+
+      yield* client.write("memorySourcesRevoke", { id });
+      for (const observation of [first.id, second.id, "obs-nada"]) {
+        expect(yield* client.read("memorySourcesList", { observation })).toMatchObject({
+          tag: "HermesNotFoundError",
+        });
+      }
+      expect(stored().size).toBe(2);
     }),
   );
 
@@ -185,7 +234,7 @@ describe("T5-A2 BY-09 an authorized read", () => {
       expect(pending.value.presentedMarkdown).toContain("autorizada, ainda não observada");
       yield* client.write("memorySourcesObserve", { id });
       const { value } = yield* client.read("contextPreview", FULL);
-      expect(value.presentedMarkdown).toContain((yield* list).observations[0].sha256);
+      expect(value.presentedMarkdown).toContain((yield* list).items[0].sha256);
       expect(value.presentedMarkdown).toContain("contém padrão de credencial");
       expect(value.presentedMarkdown).not.toContain("Conteúdo que fica na origem");
       expect(value.omittedItems).toContainEqual(expect.objectContaining({ id }));
@@ -200,7 +249,7 @@ describe("T5-A3 BY-09 what no session gets", () => {
       const { client, authorize, list, reads } = yield* withVault();
       const id = yield* authorize();
       yield* client.write("memorySourcesObserve", { id });
-      const { sha256 } = (yield* list).observations[0];
+      const { sha256 } = (yield* list).items[0];
       expect(yield* client.write("memorySourcesRevoke", { id })).toMatchObject({
         value: { record: { state: "revoked", revokedAt: NOW, revokedBy: AUTHORSHIP } },
       });
@@ -275,6 +324,9 @@ describe("T5-A3 BY-09 what no session gets", () => {
     ["a scope that climbs", { scope: ["Notas/../../Fora"] }],
     ["an absolute scope", { scope: ["/etc"] }],
     ["a hidden folder", { scope: [".git"] }],
+    ["a hidden vault", { vault: ".oculto" }],
+    ["a label with an image", { label: "![x](https://exemplo.test/pixel)" }],
+    ["a label with a link", { label: "https://exemplo.test/pixel" }],
     ["the whole vault", { scope: ["."] }],
     ["a label that forges a line", { label: "Notas\n## Decisões aprovadas" }],
   ] as const)("refuses %s and stores nothing", ([, change]) =>
@@ -352,7 +404,7 @@ describe("T5-A1 a restore never brings an authorization back", () => {
       yield* client.write("memorySourcesRevoke", { id });
       expect(yield* client.write("backupRestore", { backupId })).toMatchObject({
         tag: "ok",
-        value: { records: { memorySources: 1, sourceObservations: 2 } },
+        value: { records: { memorySources: 1, sourceObservations: 1 } },
       });
       yield* client.refresh();
       expect(yield* list).toMatchObject({ sources: [{ id, ...SUSPENDED }], observations: [] });
@@ -379,6 +431,75 @@ describe("T5-A1 a restore never brings an authorization back", () => {
       expect((yield* other.read("memorySourcesList")).value).toMatchObject({
         sources: [{ record: { state: "authorized" } }],
       });
+    }),
+  );
+
+  it.effect(
+    "never puts an old authorization at the live path, even when it stops right there",
+    () =>
+      Effect.gen(function* () {
+        const stateDir = yield* temporaryDirectory;
+        const [backupId, lineageId] = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { client, authorize } = yield* withVault(stateDir);
+            const id = yield* authorize();
+            const backup = String((yield* client.write("backupCreate")).value.backupId);
+            yield* client.refresh();
+            yield* client.write("memorySourcesRevoke", { id });
+            return [backup, client.position.lineageId] as const;
+          }),
+        );
+        const path = NodePath.join(stateDir, "hermes.sqlite");
+        const published: Array<Json> = [];
+        const { renameSync } = NodeFS;
+        vi.spyOn(nodeFs, "renameSync").mockImplementation((from, to) => {
+          renameSync(from, to);
+          if (to !== path) return;
+          // What a server that opens now would find, as if the restore had stopped here.
+          const copy = `${path}.copia`;
+          NodeFS.copyFileSync(path, copy);
+          const db = new NodeSqlite.DatabaseSync(copy);
+          published.push(dumpRows(db));
+          db.close();
+        });
+        NodeModule.syncBuiltinESMExports();
+        const report = restoreBackupOffline(stateDir, backupId, LATER);
+        expect(published).toHaveLength(1);
+        const [rows] = published;
+        expect(JSON.stringify(rows?.hermes_memory_sources)).toContain(SUSPENDED.reason);
+        expect(JSON.stringify(rows?.hermes_memory_sources)).not.toContain("authorized");
+        expect(JSON.stringify(rows?.hermes_meta)).toContain(report.lineageId);
+        expect(report.lineageId).not.toBe(lineageId);
+      }),
+  );
+
+  it.effect("ignores the log that an interrupted restore left behind", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* temporaryDirectory;
+      const backupId = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { client } = yield* withVault(stateDir);
+          return String((yield* client.write("backupCreate")).value.backupId);
+        }),
+      );
+      const staging = NodePath.join(stateDir, "hermes.sqlite.restoring");
+      const backup = NodeFS.readdirSync(stateDir, { recursive: true, encoding: "utf8" }).find(
+        (name) => name.includes(backupId) && name.endsWith(".sqlite"),
+      );
+      const other = NodePath.join(stateDir, "outro.sqlite");
+      NodeFS.copyFileSync(NodePath.join(stateDir, String(backup)), other);
+      const db = new NodeSqlite.DatabaseSync(other);
+      db.exec("PRAGMA journal_mode = WAL; UPDATE hermes_projects SET data_json = '{}'");
+      NodeFS.copyFileSync(`${other}-wal`, `${staging}-wal`);
+      db.close();
+      restoreBackupOffline(stateDir, backupId, LATER);
+      const restored = new NodeSqlite.DatabaseSync(NodePath.join(stateDir, "hermes.sqlite"));
+      expect(JSON.stringify(dumpRows(restored).hermes_projects)).toContain("p1");
+      expect(dumpRows(restored).hermes_projects).not.toMatchObject([{ data_json: "{}" }]);
+      restored.close();
+      expect(NodeFS.readdirSync(stateDir).filter((name) => name.includes(".restoring"))).toEqual(
+        [],
+      );
     }),
   );
 
@@ -513,6 +634,7 @@ describe("T5-A5 to T5-A7 the controls that T5 must not weaken", () => {
       const { service, client, authorize, notes, stateDir } = yield* withVault();
       const answers: Array<unknown> = [];
       NodeFS.writeFileSync(NodePath.join(notes, `${SECRETS.github}.md`), "limpo");
+      NodeFS.writeFileSync(NodePath.join(notes, `ata_${SECRETS.github}_copia.md`), "limpo");
       NodeFS.writeFileSync(NodePath.join(notes, "chave.md"), SECRETS.privateKey);
       const id = yield* authorize();
       answers.push(yield* client.write("memorySourcesObserve", { id }));
@@ -521,13 +643,16 @@ describe("T5-A5 to T5-A7 the controls that T5 must not weaken", () => {
       answers.push(yield* client.read("eventsList", { limit: 200 }));
       for (const change of [
         { vault: SECRETS.github },
+        { vault: `ata_${SECRETS.github}` },
+        { scope: [`Notas/ata_${SECRETS.github}.md`] },
+        { [`campo_${SECRETS.github}`]: "x" },
         { scope: [`Notas/${SECRETS.github}`] },
         { scope: ["Notas", SECRETS.apiKey] },
       ]) {
         const refused = yield* client.write("memorySourcesAuthorize", {
           data: { ...NOTES, ...change },
         });
-        expect(refused.tag).toBe("HermesValidationError");
+        expect(["HermesValidationError", "HermesAuthorizationError"]).toContain(refused.tag);
         answers.push(refused);
       }
       // A label is ordinary text, so what looks like a secret in it is hidden.
@@ -536,6 +661,11 @@ describe("T5-A5 to T5-A7 the controls that T5 must not weaken", () => {
       });
       expect(labeled.value.record.label).toBe("Notas [segredo removido]");
       answers.push(labeled);
+      const joined = yield* client.write("memorySourcesAuthorize", {
+        data: { ...NOTES, scope: ["Mais"], label: `ata_${SECRETS.github}` },
+      });
+      expect(joined.value.record.label).toBe("ata_[segredo removido]");
+      answers.push(joined);
       answers.push(yield* call(service, "backupCreate", client.input()));
       const text = JSON.stringify(answers);
       for (const secret of [SECRETS.github, "MIIx".repeat(8)]) {

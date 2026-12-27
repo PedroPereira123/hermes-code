@@ -1,4 +1,4 @@
-import type { HermesState, MemorySource, SourceObservation } from "./types.ts";
+import type { HermesState, MemorySource, SourceItem, SourceObservation } from "./types.ts";
 
 /** How many references of one source a briefing lists. The rest is declared as omitted. */
 export const SOURCE_REFERENCES_SHOWN = 50;
@@ -14,19 +14,23 @@ const DEVICE = /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²�
 /** One name of a file or a folder that means the same on every system, and stays in its folder. */
 export const isSafeSegment = (name: string): boolean =>
   name !== "" &&
+  // A real name like this one could not be told from the names that it stands for.
+  name !== HIDDEN_NAME &&
   name.length <= 200 &&
   !/^\s|[. ]$/.test(name) &&
   !UNSAFE.test(name) &&
   !DEVICE.test(name);
 
+/** The name of a vault, or of anything in its scope. A hidden one belongs to a program. */
+export const isSafeName = (name: string): boolean => isSafeSegment(name) && !name.startsWith(".");
+
 /** A path inside a vault, with `/` between its names. It never climbs, and is never absolute. */
 export const isSafeRelativePath = (path: string): boolean =>
-  path.length <= MAX_PATH &&
-  path.split("/").every((name) => isSafeSegment(name) && !name.startsWith("."));
+  path.length <= MAX_PATH && path.split("/").every(isSafeName);
 
-/** A label is one line that cannot close the text around it. */
+/** A label is one line that cannot close the text around it, and that Markdown shows as it is. */
 export const isSafeLabel = (label: string): boolean =>
-  label !== "" && label.length <= 120 && !/`|\p{C}|\p{Zl}|\p{Zp}/u.test(label);
+  label !== "" && label.length <= 120 && !/[`[\]<>]|:\/\/|www\.|\p{C}|\p{Zl}|\p{Zp}/iu.test(label);
 
 /** Whether `path` is the entry itself or something below it. */
 export const isWithin = (entry: string, path: string): boolean =>
@@ -48,6 +52,8 @@ export interface SourceFile {
 export interface SourceOmission {
   readonly path: string;
   readonly reason: string;
+  /** How many things the path stands for, when it is not a name of its own. */
+  readonly count?: number;
 }
 
 /** What one authorized read found. It has no field for the content of a file. */
@@ -86,86 +92,96 @@ const REASONS: Readonly<Record<string, string>> = {
 const reasonText = (reason: string): string => REASONS[reasonCode(reason)] ?? "motivo desconhecido";
 
 interface ReadingContext {
+  readonly id: string;
   readonly now: string;
-  readonly nextId: () => string;
 }
 
 /**
- * Replaces what is known about a source by what was read. A file that is gone keeps its last hash
- * and date, now declared as omitted, so what was seen once stays legible.
+ * Records one read of a source. `previous` is the read before it, which stays as it is. A file that
+ * is gone keeps its last hash and date here, now declared as omitted.
  */
 export function applySourceReading(
   source: MemorySource,
-  known: ReadonlyArray<SourceObservation>,
+  previous: SourceObservation | undefined,
   reading: SourceReading,
-  { now, nextId }: ReadingContext,
-): { readonly source: MemorySource; readonly observations: ReadonlyArray<SourceObservation> } {
-  const { reason: _reason, ...rest } = source;
-  const own = known.filter((item) => item.source === source.id);
-  const others = known.filter((item) => item.source !== source.id);
-  const byPath = new Map(own.map((item) => [item.path, item]));
-  const omit = (path: string, reason: string): SourceObservation => ({
-    by: "",
-    account: "",
-    ...byPath.get(path),
-    id: byPath.get(path)?.id ?? nextId(),
-    p: source.p,
-    source: source.id,
-    path,
-    state: "omitted",
-    reason,
-    checkedAt: now,
-  });
+  { id, now }: ReadingContext,
+): { readonly source: MemorySource; readonly observation: SourceObservation } {
+  const known = new Map(previous?.items.map((item) => [item.path, item]));
+  const omit = (path: string, reason: string, count?: number): SourceItem => {
+    const { sha256, bytes, observedAt } = known.get(path) ?? {};
+    return {
+      path,
+      state: "omitted",
+      reason,
+      ...(count === undefined ? {} : { count }),
+      ...(sha256 === undefined ? {} : { sha256, bytes, observedAt }),
+    };
+  };
   const lost = (reasonOf: (path: string) => string, seen: ReadonlySet<string>) =>
-    own
+    [...known.values()]
       .filter((item) => !seen.has(item.path) && item.sha256 !== undefined)
       .map((item) => omit(item.path, reasonOf(item.path)));
 
-  if (reading.status === "unavailable") {
-    return {
-      source: { ...rest, availability: "unavailable", reason: reading.reason, checkedAt: now },
-      observations: [...others, ...lost(() => reading.reason, new Set())],
-    };
-  }
-  const omissions = new Map(reading.omissions.map((item) => [item.path, item.reason]));
-  const files = reading.files.filter(({ path }) => !omissions.has(path));
-  const seen = new Set([...omissions.keys(), ...files.map(({ path }) => path)]);
-  // What lies in a folder that was not read is not gone. Nobody looked.
-  const unreadReason = (path: string): string =>
-    [...omissions].find(([folder]) => isWithin(folder, path))?.[1] ?? "not_found";
-  return {
-    source: { ...rest, availability: "available", checkedAt: now },
-    observations: [
-      ...others,
-      ...files.map(({ path, sha256, bytes }): SourceObservation => ({
-        id: byPath.get(path)?.id ?? nextId(),
-        p: source.p,
-        source: source.id,
+  const items = (): ReadonlyArray<SourceItem> => {
+    if (reading.status === "unavailable") return lost(() => reading.reason, new Set());
+    const omitted = new Set(reading.omissions.map(({ path }) => path));
+    const files = reading.files.filter(({ path }) => !omitted.has(path));
+    // What lies in a folder that was not read is not gone. Nobody looked.
+    const unreadReason = (path: string): string =>
+      reading.omissions.find((folder) => isWithin(folder.path, path))?.reason ?? "not_found";
+    return [
+      ...files.map(({ path, sha256, bytes }): SourceItem => ({
         path,
         state: "observed",
         sha256,
         bytes,
         observedAt: now,
-        checkedAt: now,
-        by: "",
-        account: "",
       })),
-      ...[...omissions].map(([path, reason]) => omit(path, reason)),
-      ...lost(unreadReason, seen),
-    ],
+      ...reading.omissions.map(({ path, reason, count }) => omit(path, reason, count)),
+      ...lost(unreadReason, new Set([...omitted, ...files.map(({ path }) => path)])),
+    ];
+  };
+  const reason = reading.status === "unavailable" ? { reason: reading.reason } : {};
+  const { reason: _reason, ...rest } = source;
+  return {
+    source: { ...rest, ...reason, availability: reading.status, observation: id, checkedAt: now },
+    observation: {
+      id,
+      p: source.p,
+      source: source.id,
+      ...(previous === undefined ? {} : { previous: previous.id }),
+      status: reading.status,
+      ...reason,
+      checkedAt: now,
+      items: items(),
+      by: "",
+      account: "",
+    },
   };
 }
 
-/** The observations that may be served: only those of a source that is still authorized. */
-export function servedObservations(
-  sources: ReadonlyArray<MemorySource>,
-  observations: ReadonlyArray<SourceObservation>,
-): Array<SourceObservation> {
-  const authorized = new Set(
-    sources.filter((source) => source.state === "authorized").map((source) => source.id),
-  );
-  return observations.filter((item) => authorized.has(item.source));
+/** How many things were seen, and how many were not, which is more than the number of items. */
+export function countSourceItems(items: ReadonlyArray<SourceItem>): {
+  readonly observed: number;
+  readonly omitted: number;
+} {
+  let observed = 0;
+  let omitted = 0;
+  for (const { state, count = 1 } of items) {
+    if (state === "observed") observed += count;
+    else omitted += count;
+  }
+  return { observed, omitted };
 }
+
+/** The latest read of a source, and nothing when the source is not authorized. */
+export const servedObservation = (
+  source: MemorySource,
+  observations: ReadonlyArray<SourceObservation>,
+): SourceObservation | undefined =>
+  source.state === "authorized"
+    ? observations.find((item) => item.source === source.id && item.id === source.observation)
+    : undefined;
 
 export interface SourceReferences {
   readonly lines: ReadonlyArray<string>;
@@ -180,7 +196,6 @@ export function sourceReferences(
   const lines: Array<string> = [];
   const omitted: Array<{ id: string; title: string; reason: string }> = [];
   const sources = (state.memorySources ?? []).filter((source) => source.p === projectId);
-  const served = servedObservations(sources, state.sourceObservations ?? []);
   for (const source of sources) {
     const omit = (reason: string) => {
       omitted.push({ id: source.id, title: `Fonte externa ${source.label}`, reason });
@@ -201,9 +216,8 @@ export function sourceReferences(
       omit(`indisponível: ${reasonText(source.reason ?? "")}`);
       continue;
     }
-    const own = served
-      .filter((item) => item.source === source.id)
-      .toSorted((a, b) => (a.path < b.path ? -1 : 1));
+    const own = [...(servedObservation(source, state.sourceObservations ?? [])?.items ?? [])];
+    own.sort((a, b) => (a.path < b.path ? -1 : 1));
     const observed = own.filter((item) => item.state === "observed");
     for (const item of observed.slice(0, SOURCE_REFERENCES_SHOWN)) {
       lines.push(
@@ -214,10 +228,10 @@ export function sourceReferences(
       omit(`${observed.length - SOURCE_REFERENCES_SHOWN} referência(s) além do limite por fonte`);
     }
     const reasons = new Map<string, number>();
-    for (const { state: found, reason = "" } of own) {
+    for (const { state: found, reason = "", count = 1 } of own) {
       if (found !== "omitted") continue;
       const text = reasonText(reason);
-      reasons.set(text, (reasons.get(text) ?? 0) + 1);
+      reasons.set(text, (reasons.get(text) ?? 0) + count);
     }
     for (const [text, count] of reasons) omit(`${count} item(ns) omitido(s): ${text}`);
   }

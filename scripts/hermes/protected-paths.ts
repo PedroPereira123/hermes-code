@@ -4,8 +4,8 @@
 import * as NodeFS from "node:fs";
 
 const PROTECTED: Readonly<Record<string, RegExp>> = {
-  "orchestration, sessions, MCP, and T3 migrations":
-    /^apps\/server\/src\/(?:orchestration-v2|auth|mcp)\/|^apps\/server\/src\/persistence\/Migrations\.ts$/,
+  "orchestration, sessions, MCP, and T3 persistence":
+    /^apps\/server\/src\/(?:orchestration-v2|auth|mcp|persistence)\//,
   "other clients": /^apps\/(?:mobile|desktop)\//,
   "earlier workflows": /^\.github\/(?!workflows\/t5-validation\.yml$)/,
   "earlier mutation catalogs": /^scripts\/hermes\/(?:t[1-4]-mutations\.json|mutation-runner\.)/,

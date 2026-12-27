@@ -138,7 +138,6 @@ function eventCategories(
   add("decisions", state.decisions);
   add("evidence", state.evidence);
   add("content", state.docs);
-  add("content", state.memorySources ?? []);
   const approvalById = new Map(state.approvals.map((approval) => [approval.id, approval]));
   return ({ title, entity, node }) => {
     const matched = EVENT_TITLES.find(([opening]) => opening.test(title))?.[1] ?? [];

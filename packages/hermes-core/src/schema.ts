@@ -50,7 +50,8 @@ export const STATE_VALUES = {
   memorySourceKind: ["vault"],
   memorySourceState: ["authorized", "revoked"],
   memorySourceAvailability: ["unchecked", "available", "unavailable"],
-  sourceObservationState: ["observed", "omitted"],
+  sourceObservationStatus: ["available", "unavailable"],
+  sourceItemState: ["observed", "omitted"],
 };
 
 const snapshotNode = obj({
@@ -291,16 +292,21 @@ export const SCHEMA: Readonly<Record<Collection, Fields>> = {
   },
   memorySources: {
     ...values("id", "p", "label", "vault", "reason", "checkedAt", "at", "by", "account"),
-    ...values("revokedAt", "revokedBy", "revokedAccount"),
+    ...values("observation", "revokedAt", "revokedBy", "revokedAccount"),
     scope: scalars,
     kind: en(STATE_VALUES.memorySourceKind),
     state: en(STATE_VALUES.memorySourceState),
     availability: en(STATE_VALUES.memorySourceAvailability),
   },
   sourceObservations: {
-    ...values("id", "p", "source", "path", "sha256", "bytes", "observedAt", "reason"),
-    ...values("checkedAt", "by", "account"),
-    state: en(STATE_VALUES.sourceObservationState),
+    ...values("id", "p", "source", "previous", "reason", "checkedAt", "by", "account"),
+    status: en(STATE_VALUES.sourceObservationStatus),
+    items: arr(
+      obj({
+        ...values("path", "sha256", "bytes", "observedAt", "reason", "count"),
+        state: en(STATE_VALUES.sourceItemState),
+      }),
+    ),
   },
 };
 

@@ -65,10 +65,11 @@ import {
 } from "@t3tools/hermes-core/redact";
 import {
   applySourceReading,
+  countSourceItems,
   isSafeLabel,
-  isSafeSegment,
+  isSafeName,
   normalizeSourceScope,
-  servedObservations,
+  servedObservation,
   type SourceReading,
 } from "@t3tools/hermes-core/sources";
 import { assertRecord, assertSafe } from "@t3tools/hermes-core/store";
@@ -286,7 +287,8 @@ const authorizeCall = Effect.fn("HermesService.authorizeCall")(function* (
       reason,
       collection,
       action,
-      ...(path === undefined ? {} : { path }),
+      // The name of an unknown field comes from the client, so it may hold anything.
+      ...(path === undefined ? {} : { path: redact(path) }),
     });
   }
   const operation = HERMES_WS_METHODS[method];
@@ -485,6 +487,14 @@ const emptyState = (project: Project): HermesState => ({
   learningLog: [],
 });
 
+/** The latest read of each source. Earlier ones are never edited, so nothing has to load them. */
+const latestObservations = (tx: HermesStoreTransaction, projectId: string) =>
+  tx.memorySources.list({ projectId }).flatMap(({ record: source }) => {
+    const { observation: id } = source;
+    const stored = id === undefined ? null : tx.sourceObservations.get({ projectId, id });
+    return stored === null ? [] : [stored];
+  });
+
 /** Earlier snapshots are never edited, so a write does not have to load them. */
 function loadState(tx: HermesStoreTransaction, project: Project): HermesState {
   const scope = { projectId: project.id };
@@ -507,7 +517,7 @@ function loadState(tx: HermesStoreTransaction, project: Project): HermesState {
     providerCapabilities: records(tx.providerCapabilities),
     interruptedApprovals: records(tx.interruptedApprovals),
     memorySources: records(tx.memorySources),
-    sourceObservations: records(tx.sourceObservations),
+    sourceObservations: latestObservations(tx, project.id).map(({ record: stored }) => stored),
   };
 }
 
@@ -635,7 +645,7 @@ function authorizeRecord(
     reason,
     collection,
     action,
-    ...(path === undefined ? {} : { path }),
+    ...(path === undefined ? {} : { path: redact(path) }),
   });
 }
 
@@ -1206,7 +1216,7 @@ const HANDLERS: {
   memorySourcesAuthorize: {
     apply(context, { data: { label, vault, scope } }) {
       const normalized = normalizeSourceScope(scope);
-      if (!isSafeLabel(label) || !isSafeSegment(vault) || normalized === null) {
+      if (!isSafeLabel(label) || !isSafeName(vault) || normalized === null) {
         throw new HermesValidationError({
           operation: operationOf(context),
           reason: "unsafe_source",
@@ -1268,26 +1278,23 @@ const HANDLERS: {
       const source = requireRecord("memorySources", memorySources(context), id);
       requireAuthorizedSource(context, source);
       if (reading === undefined) throw invalid(context);
-      const observed = applySourceReading(source, state.sourceObservations ?? [], reading, {
-        now,
-        nextId: () => ids.nextId("obs"),
-      });
-      state.memorySources = memorySources(context).map((item) =>
-        item.id === id ? observed.source : item,
+      const known = (state.sourceObservations ??= []);
+      const { source: after, observation } = applySourceReading(
+        source,
+        servedObservation(source, known),
+        reading,
+        { id: ids.nextId("obs"), now },
       );
-      state.sourceObservations = observed.observations.map((item) =>
-        item.source === id && item.checkedAt === now
-          ? { ...item, by: authorization.authorship, account: session.subject }
-          : item,
-      );
-      const own = observed.observations.filter((item) => item.source === id);
-      const seen = own.filter((item) => item.state === "observed").length;
+      state.memorySources = memorySources(context).map((item) => (item.id === id ? after : item));
+      known.push({ ...observation, by: authorization.authorship, account: session.subject });
+      const { observed, omitted } = countSourceItems(observation.items);
       log(context, `Fonte observada · ${source.label}`, {
         entity: id,
-        after: `${seen} observado(s), ${own.length - seen} omitido(s)`,
-        ...(observed.source.reason === undefined ? {} : { reason: observed.source.reason }),
+        // The event names the read, which stays as it was when later ones follow.
+        after: `${observation.id}: ${observed} observado(s), ${omitted} omitido(s)`,
+        ...(after.reason === undefined ? {} : { reason: after.reason }),
       });
-      return observed.source;
+      return after;
     },
   },
 };
@@ -1399,17 +1406,20 @@ const dependencyKey = ({ from, to, source = "local" }: Dependency) =>
   canonicalizeJson([from, to, source]);
 
 function baselineOf(tx: HermesStoreTransaction, projectId: string): Baseline {
-  const of = (collection: RecordCollection) =>
-    new Map(
-      collection === "snapshots"
-        ? []
-        : tx[collection]
-            .list({ projectId })
-            .map(({ record: stored, revision }) => [
-              stored.id,
-              { revision, json: canonicalizeJson(stored) },
-            ]),
+  const of = (collection: RecordCollection) => {
+    const loaded: ReadonlyArray<Versioned<{ readonly id: string }>> =
+      collection === "sourceObservations"
+        ? latestObservations(tx, projectId)
+        : collection === "snapshots"
+          ? []
+          : tx[collection].list({ projectId });
+    return new Map(
+      loaded.map(({ record: stored, revision }) => [
+        stored.id,
+        { revision, json: canonicalizeJson(stored) },
+      ]),
     );
+  };
   return {
     nodes: of("nodes"),
     milestones: of("milestones"),
@@ -2730,20 +2740,21 @@ export function makeLiveHermesService(
         approvals: tx.interruptedApprovals.list({ projectId }),
       })),
     ),
-    memorySourcesList: read("memorySourcesList", ({ projectId }) =>
+    memorySourcesList: read("memorySourcesList", ({ projectId, observation: id }) =>
       readProject(projectId, (tx) => {
         const sources = tx.memorySources.list({ projectId });
-        const observations = tx.sourceObservations.list({ projectId });
-        const served = new Set(
-          servedObservations(
-            sources.map(({ record: source }) => source),
-            observations.map(({ record: item }) => item),
-          ).map(({ id }) => id),
+        const authorized = new Set(
+          sources.flatMap(({ record: item }) => (item.state === "authorized" ? [item.id] : [])),
         );
-        return {
-          sources,
-          observations: observations.filter(({ record: item }) => served.has(item.id)),
-        };
+        const asked = id === undefined ? undefined : tx.sourceObservations.get({ projectId, id });
+        const observations = (
+          asked === undefined ? latestObservations(tx, projectId) : asked === null ? [] : [asked]
+        ).filter(({ record: item }) => authorized.has(item.source));
+        // One of a revoked source gets the same answer as one that does not exist.
+        if (id !== undefined && observations.length === 0) {
+          throw notFound("sourceObservations", id);
+        }
+        return { sources, observations };
       }),
     ),
     projectsCreate: write("projectsCreate", createProject),

@@ -49,21 +49,56 @@
       "id": "t5-core-serve-revoked",
       "target": "packages/hermes-core/src/sources.ts",
       "suite": "sources",
-      "find": "sources.filter((source) => source.state === \"authorized\")",
-      "replace": "sources.filter((source) => source.state !== undefined)"
+      "find": "  source.state === \"authorized\"\n    ? observations",
+      "replace": "  source.state !== undefined\n    ? observations"
     },
     {
       "id": "t5-core-forget-last-digest",
       "target": "packages/hermes-core/src/sources.ts",
       "suite": "sources",
-      "find": "    ...byPath.get(path),\n",
+      "find": "      ...(sha256 === undefined ? {} : { sha256, bytes, observedAt }),\n",
       "replace": ""
     },
     {
       "id": "t5-core-hide-lost-file",
       "target": "packages/hermes-core/src/sources.ts",
       "suite": "sources",
-      "find": "      ...lost(unreadReason, seen),\n",
+      "find": "      ...lost(unreadReason, new Set([...omitted, ...files.map(({ path }) => path)])),\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-core-miss-secret-after-underscore",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "sources",
+      "find": "    /gh[pousr]_",
+      "replace": "    /\\bgh[pousr]_"
+    },
+    {
+      "id": "t5-core-accept-markdown-label",
+      "target": "packages/hermes-core/src/sources.ts",
+      "suite": "sources",
+      "find": "!/[`[\\]<>]|:\\/\\/|www\\.|",
+      "replace": "!/`|"
+    },
+    {
+      "id": "t5-core-accept-hidden-mark",
+      "target": "packages/hermes-core/src/sources.ts",
+      "suite": "sources",
+      "find": "  name !== HIDDEN_NAME &&\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-core-undercount-omissions",
+      "target": "packages/hermes-core/src/sources.ts",
+      "suite": "sources",
+      "find": "(reasons.get(text) ?? 0) + count)",
+      "replace": "(reasons.get(text) ?? 0) + 1)"
+    },
+    {
+      "id": "t5-core-lose-earlier-read",
+      "target": "packages/hermes-core/src/sources.ts",
+      "suite": "sources",
+      "find": "      ...(previous === undefined ? {} : { previous: previous.id }),\n",
       "replace": ""
     },
     {
@@ -74,11 +109,18 @@
       "replace": ""
     },
     {
-      "id": "t5-core-leak-denied-category",
+      "id": "t5-core-forget-source-event",
       "target": "packages/hermes-core/src/briefing.ts",
       "suite": "sources",
       "find": "|Sincronização|Fonte)",
       "replace": "|Sincronização)"
+    },
+    {
+      "id": "t5-core-leak-denied-category",
+      "target": "packages/hermes-core/src/briefing.ts",
+      "suite": "sources",
+      "find": "|Sincronização|Fonte)\\b/, [\"content\"]]",
+      "replace": "|Sincronização|Fonte)\\b/, [\"history\"]]"
     },
     {
       "id": "t5-reader-read-real-vault",
@@ -99,6 +141,48 @@
       "target": "apps/server/src/hermes/hermesSourceReader.ts",
       "suite": "source-reader",
       "find": "      else if (!leadsToItself(absolute(path))) omit(path, \"path_mismatch\");\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-reader-look-beyond-link",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "        if (refused === undefined) continue;",
+      "replace": "        if (refused !== \"\") continue;"
+    },
+    {
+      "id": "t5-reader-accept-swapped-folder",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": ".filter(([, folder]) => !isSteady(folder))",
+      "replace": ".filter(() => false)"
+    },
+    {
+      "id": "t5-reader-accept-swapped-vault",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "    if (!top.every(isSteady)) return unavailable(\"changed_during_read\");\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-reader-accept-restored-folder",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "    sameContent(current, stats) &&\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-reader-merge-hidden-names",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "{ count: count + 1 }",
+      "replace": "{ count: 1 }"
+    },
+    {
+      "id": "t5-reader-read-grown-file",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "    if (grown !== undefined) return { refused: grown };\n",
       "replace": ""
     },
     {
@@ -154,14 +238,28 @@
       "id": "t5-service-list-revoked",
       "target": "apps/server/src/hermes/HermesService.ts",
       "suite": "sources-service",
-      "find": "observations.filter(({ record: item }) => served.has(item.id))",
-      "replace": "observations.filter(({ record: item }) => served.has(item.id) || item.id !== \"\")"
+      "find": "filter(({ record: item }) => authorized.has(item.source))",
+      "replace": "filter(({ record: item }) => item.source !== \"\")"
+    },
+    {
+      "id": "t5-service-overwrite-read",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "sources-service",
+      "find": "{ id: ids.nextId(\"obs\"), now }",
+      "replace": "{ id: source.observation ?? ids.nextId(\"obs\"), now }"
+    },
+    {
+      "id": "t5-service-echo-unknown-field",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "sources-service",
+      "find": "      ...(path === undefined ? {} : { path: redact(path) }),\n    });\n  }",
+      "replace": "      ...(path === undefined ? {} : { path }),\n    });\n  }"
     },
     {
       "id": "t5-service-accept-unsafe-vault",
       "target": "apps/server/src/hermes/HermesService.ts",
       "suite": "sources-service",
-      "find": " || !isSafeSegment(vault)",
+      "find": " || !isSafeName(vault)",
       "replace": ""
     },
     {
@@ -175,8 +273,15 @@
       "id": "t5-restore-offline-authorization",
       "target": "apps/server/src/hermes/HermesSqlite.ts",
       "suite": "sources-service",
-      "find": "      inTransaction(db, () => suspendRestoredSources(db, nowIso));\n",
+      "find": "    inTransaction(db, () => suspendRestoredSources(db, nowIso));\n",
       "replace": ""
+    },
+    {
+      "id": "t5-restore-apply-old-log",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "sources-service",
+      "find": "  removeDatabase(staging);\n  const target",
+      "replace": "  const target"
     },
     {
       "id": "t5-restore-touch-other-projects",

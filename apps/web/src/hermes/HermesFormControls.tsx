@@ -49,6 +49,8 @@ export function HermesTextField({
   step,
   min,
   max,
+  maxLength,
+  pattern,
   onValueChange,
 }: {
   readonly label: string;
@@ -62,6 +64,8 @@ export function HermesTextField({
   readonly step?: string;
   readonly min?: string;
   readonly max?: string;
+  readonly maxLength?: number;
+  readonly pattern?: string;
   readonly onValueChange?: (value: string) => void;
 }) {
   const id = useId();
@@ -82,6 +86,8 @@ export function HermesTextField({
           {...(step === undefined ? {} : { step })}
           {...(min === undefined ? {} : { min })}
           {...(max === undefined ? {} : { max })}
+          {...(maxLength === undefined ? {} : { maxLength })}
+          {...(pattern === undefined ? {} : { pattern })}
         />
       )}
     </div>
