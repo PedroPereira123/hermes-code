@@ -1249,7 +1249,7 @@ const HANDLERS: {
         nature: "human_decision",
         entity: source.id,
         // A name can hold a comma, and the event may outlive the source.
-        after: `${vault}: ${normalized.map((path) => `"${path}"`).join(", ")}`,
+        after: `${normalized.map((path) => `"${path}"`).join(", ")} (${vault})`,
       });
       return source;
     },

@@ -500,17 +500,23 @@ describe("T5-A1 a restore never brings an authorization back", () => {
     }),
   );
 
-  it.effect("tells the scope of a source that a restore removed, although a name has a comma", () =>
+  it.effect("tells the scope of a source that a restore removed, whatever its names are", () =>
     Effect.gen(function* () {
       const { client, authorize } = yield* withVault();
       const { backupId } = (yield* client.write("backupCreate")).value;
       yield* client.refresh();
       const one = yield* authorize({ ...NOTES, scope: ["A, B"] });
       const two = yield* authorize({ ...NOTES, scope: ["A", "B"] });
+      const three = yield* authorize({ ...NOTES, vault: "DesignToken", scope: ["Rascunhos"] });
       expect((yield* client.write("backupRestore", { backupId })).tag).toBe("ok");
       const events = (yield* client.read("eventsList")).value.events as Array<Json>;
       const scopeOf = (id: string) => events.find(({ entity }) => entity === id)?.after;
-      expect([scopeOf(one), scopeOf(two)]).toEqual(['Vault: "A, B"', 'Vault: "A", "B"']);
+      expect([scopeOf(one), scopeOf(two), scopeOf(three)]).toEqual([
+        '"A, B" (Vault)',
+        '"A", "B" (Vault)',
+        // The redactor reads a name like this one, with a colon after it, as the key of a secret.
+        '"Rascunhos" (DesignToken)',
+      ]);
     }),
   );
 
