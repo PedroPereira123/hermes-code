@@ -2,6 +2,7 @@ import { HermesValidationError } from "@t3tools/contracts/hermesDomain";
 import * as Schema from "effect/Schema";
 import { T, useGT, useMessages } from "gt-react";
 import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { Alert, AlertDescription } from "~/components/ui/alert";
 import { Badge } from "~/components/ui/badge";
@@ -139,12 +140,16 @@ function SourceItem({
   const [refusal, setRefusal] = useState<string>();
   // Only the answer to the newest request is shown.
   const seqRef = useRef(0);
+  const statusRef = useRef<HTMLDivElement>(null);
+  const earlierRef = useRef<HTMLButtonElement>(null);
   const shown = earlier === null ? latest : earlier.status === "ready" ? earlier.read : undefined;
   const previous = shown?.previous;
 
   const showEarlier = async (observation: string) => {
     seqRef.current += 1;
     const seq = seqRef.current;
+    // The button that was pressed goes away, so the focus moves to what replaces it.
+    statusRef.current?.focus();
     setEarlier({ status: "loading" });
     let next: Earlier;
     try {
@@ -161,7 +166,8 @@ function SourceItem({
   };
   const showLatest = () => {
     seqRef.current += 1;
-    setEarlier(null);
+    flushSync(() => setEarlier(null));
+    earlierRef.current?.focus();
   };
 
   return (
@@ -192,24 +198,26 @@ function SourceItem({
       </dl>
       {authorized ? (
         <>
-          {earlier === null ? null : earlier.status === "loading" ? (
-            <Spinner size="md" tone="muted" />
-          ) : earlier.status === "gone" ? (
-            <Muted>
-              <T>That earlier check is no longer available.</T>
-            </Muted>
-          ) : earlier.status === "failed" ? (
-            <Muted>
-              <T>These records could not be loaded.</T>
-            </Muted>
-          ) : (
-            <dl className="flex flex-col gap-1">
-              <HermesFact label={<T>Earlier check from</T>}>
-                <HermesDate value={earlier.read.checkedAt} />
-              </HermesFact>
-              <Reason reason={earlier.read.reason} />
-            </dl>
-          )}
+          <div ref={statusRef} role="status" tabIndex={-1} className="empty:sr-only">
+            {earlier === null ? null : earlier.status === "loading" ? (
+              <Spinner size="md" tone="muted" />
+            ) : earlier.status === "gone" ? (
+              <Muted>
+                <T>That earlier check is no longer available.</T>
+              </Muted>
+            ) : earlier.status === "failed" ? (
+              <Muted>
+                <T>These records could not be loaded.</T>
+              </Muted>
+            ) : (
+              <dl className="flex flex-col gap-1">
+                <HermesFact label={<T>Earlier check from</T>}>
+                  <HermesDate value={earlier.read.checkedAt} />
+                </HermesFact>
+                <Reason reason={earlier.read.reason} />
+              </dl>
+            )}
+          </div>
           {shown === undefined || shown.items.length === 0 ? null : (
             <ul aria-label={gt`Referenced files of ${{ label }}`} className="flex flex-col gap-2">
               {shown.items.map((item) => (
@@ -221,6 +229,7 @@ function SourceItem({
           <div className="flex flex-wrap items-start gap-2">
             {previous === undefined ? null : (
               <Button
+                ref={earlierRef}
                 size="sm"
                 variant="outline"
                 aria-label={gt`Earlier check of ${{ label }}`}

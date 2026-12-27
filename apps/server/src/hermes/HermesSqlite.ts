@@ -136,8 +136,8 @@ const COUNTED_TABLES = {
   sourceObservations: "hermes_source_observations",
 };
 /**
- * What a restore replaces. Events are append-only, so it only adds the ones that are missing. The
- * pending briefing dispatches stay out, because no backup knows what is on its way right now.
+ * What a restore replaces. The pending briefing dispatches stay out, because no backup knows what
+ * is on its way right now.
  */
 const REPLACED_TABLES = [
   "hermes_nodes",
@@ -159,8 +159,12 @@ const REPLACED_TABLES = [
   "hermes_provider_capabilities",
   "hermes_interrupted_approvals",
   "hermes_memory_sources",
-  "hermes_source_observations",
 ];
+/**
+ * What is written once and never changed. A restore only adds the ones that are missing, so every
+ * read that an event names is still there.
+ */
+const APPENDED_TABLES = ["hermes_events", "hermes_source_observations"];
 /** What SQLite keeps next to a database, and applies to it when it opens the file. */
 const SIDE_FILES = ["-wal", "-shm"];
 const SAFE_BACKUP_ID = /^[A-Za-z0-9._-]{1,200}$/;
@@ -489,11 +493,15 @@ export function reconcileHermesLinks(
   return inTransaction(db, () => applyLinkAnswers(db, answers, nowIso));
 }
 
+interface TableRows {
+  readonly table: string;
+  readonly rows: ReadonlyArray<Row>;
+}
 interface ProjectRows {
   readonly project: Row;
-  readonly replaced: ReadonlyArray<{ readonly table: string; readonly rows: ReadonlyArray<Row> }>;
+  readonly replaced: ReadonlyArray<TableRows>;
+  readonly appended: ReadonlyArray<TableRows>;
   readonly links: ReadonlyArray<Row>;
-  readonly events: ReadonlyArray<Row>;
 }
 
 /** Reads one project out of a backup that was already verified. */
@@ -506,24 +514,23 @@ function readProjectRows(path: string, projectId: string): ProjectRows {
     // Lists show records in the order of their rows, and the sequence of an event is its row.
     const rowsOf = (table: string) =>
       db.prepare(`SELECT * FROM ${table} WHERE project_id = ? ORDER BY rowid`).all(projectId);
+    const read = (names: ReadonlyArray<string>) =>
+      names.filter((table) => tables.has(table)).map((table) => ({ table, rows: rowsOf(table) }));
     return {
       project,
-      replaced: REPLACED_TABLES.filter((table) => tables.has(table)).map((table) => ({
-        table,
-        rows: rowsOf(table),
-      })),
+      replaced: read(REPLACED_TABLES),
+      appended: read(APPENDED_TABLES),
       links: rowsOf("hermes_links"),
-      events: rowsOf("hermes_events"),
     };
   } finally {
     db.close();
   }
 }
 
-function insertRow(db: NodeSqlite.DatabaseSync, table: string, row: Row): void {
+function insertRow(db: NodeSqlite.DatabaseSync, table: string, row: Row, insert = "INSERT"): void {
   const columns = Object.keys(row);
   const values = columns.map(() => "?").join(", ");
-  db.prepare(`INSERT INTO ${table} (${columns.join(", ")}) VALUES (${values})`).run(
+  db.prepare(`${insert} INTO ${table} (${columns.join(", ")}) VALUES (${values})`).run(
     ...Object.values(row),
   );
 }
@@ -532,7 +539,7 @@ function insertRow(db: NodeSqlite.DatabaseSync, table: string, row: Row): void {
 function replaceProject(
   db: NodeSqlite.DatabaseSync,
   projectId: string,
-  { project, replaced, events }: ProjectRows,
+  { project, replaced, appended }: ProjectRows,
 ): string {
   const lineageId = newLineageId();
   for (const table of [...REPLACED_TABLES, "hermes_idempotency"]) {
@@ -554,10 +561,9 @@ function replaceProject(
     project.updated_at ?? null,
   );
   for (const { table, rows } of replaced) for (const row of rows) insertRow(db, table, row);
-  for (const { id, data_json: json } of events) {
-    db.prepare(
-      "INSERT OR IGNORE INTO hermes_events (project_id, id, data_json) VALUES (?, ?, ?)",
-    ).run(projectId, id ?? null, json ?? null);
+  for (const { table, rows } of appended) {
+    // The sequence of an event belongs to the database it is in.
+    for (const { seq: _seq, ...row } of rows) insertRow(db, table, row, "INSERT OR IGNORE");
   }
   return lineageId;
 }

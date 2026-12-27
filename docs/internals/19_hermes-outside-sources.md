@@ -8,7 +8,7 @@ The vault stays the only place where the content lives. Hermes records where a f
 
 A file that disappears keeps its last known digest and date, but it is shown as an omission. An old record must never read as a current one, and a silent gap would look like "there was nothing there".
 
-Each read is a record of its own that nothing changes later, and it names the read before it. Keeping only the newest digest would leave earlier events pointing to something that no record can explain.
+Each read is a record of its own that nothing changes later, and it names the read before it. Keeping only the newest digest would leave earlier events pointing to something that no record can explain. For the same reason, a live restore never removes a read. It only adds the ones that the backup has and the project lost.
 
 ## An authorization belongs to a person and ends for good
 
@@ -25,6 +25,7 @@ A vault needs a marker file that says it is synthetic. This is a deliberate stop
 - The read happens before the write transaction, because reading files inside it would hold the only writer. The write checks the authorization and the revision again, so a source revoked in between is not updated.
 - A link, a junction, or a second name for a file can lead out of the scope, even when its path looks right. The reader compares the path with where it really leads, before and after it reads.
 - Node cannot open a file relative to an open folder, so a folder can be swapped during a read. The reader takes the state of every folder before it uses it and compares it at the end. A folder that changed in any way loses all that was found in it. So a vault that is being edited can come back as "changed during the read", and the answer is to check it again. The folders above the configured one are trusted, because only the operator chooses them.
+- "Not found" means that a complete list of the folder no longer had the name. A limit, or a disk that fails, says so instead, because nobody knows what is there.
 - A name that holds a secret, or that could forge a line, is replaced by one fixed text. Several such names share that text, so an omission carries a count.
 - A file that seems to hold a credential is left out without its digest. The digest of a short secret can confirm a guess.
 - An observed file is not evidence that work was done or accepted.

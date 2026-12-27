@@ -61,10 +61,12 @@ const available = (
   files: ReadonlyArray<string>,
   omissions: ReadonlyArray<readonly [string, string]> = [],
   sha256 = HASH,
+  gone: ReadonlyArray<string> = [],
 ): SourceReading => ({
   status: "available",
   files: files.map((path) => ({ path, sha256, bytes: 1 })),
   omissions: omissions.map(([path, reason]) => ({ path, reason })),
+  gone,
 });
 const summary = ({ items }: SourceObservation) =>
   items.map(({ path, state, reason, observedAt }) => [path, state, reason, observedAt]);
@@ -196,6 +198,36 @@ describe("applySourceReading", () => {
     ]);
   });
 
+  it("says that a file is gone when its folder was listed, although a limit was reached", () => {
+    const first = read(undefined, available(["Notas/x/a.md", "Notas/x/b.md"])).observation;
+    const cut = read(
+      first,
+      available([], [["Notas", "limit_files"]], HASH, ["Notas/x/a.md"]),
+      LATER,
+    ).observation;
+    NodeAssert.deepEqual(summary(cut).slice(1), [
+      ["Notas/x/a.md", "omitted", "not_found", FIXED_ISO],
+      ["Notas/x/b.md", "omitted", "limit_files", FIXED_ISO],
+    ]);
+  });
+
+  it("gives the reason of the nearest folder that was not read", () => {
+    const first = read(undefined, available(["Notas/x/a.md"])).observation;
+    for (const omissions of [
+      [
+        ["Notas", "limit_files"],
+        ["Notas/x", "read_failed"],
+      ],
+      [
+        ["Notas/x", "read_failed"],
+        ["Notas", "limit_files"],
+      ],
+    ] as const) {
+      const cut = read(first, available([], omissions), LATER).observation;
+      NodeAssert.equal(cut.items.at(-1)?.reason, "read_failed");
+    }
+  });
+
   it("counts everything that a hidden name stands for", () => {
     const { observation } = read(undefined, {
       status: "available",
@@ -204,6 +236,7 @@ describe("applySourceReading", () => {
         { path: `Notas/${HIDDEN_NAME}`, reason: "unsafe_path", count: 3 },
         { path: "Notas/b.png", reason: "unsupported_type" },
       ],
+      gone: [],
     });
     NodeAssert.equal(observation.items[1]?.count, 3);
     NodeAssert.deepEqual(countSourceItems(observation.items), { observed: 1, omitted: 4 });
@@ -288,6 +321,7 @@ describe("sourceReferences", () => {
       status: "available",
       files: [],
       omissions: [{ path: `Notas/${HIDDEN_NAME}`, reason: "unsafe_path", count: 2 }],
+      gone: [],
     });
     const { omitted } = sourceReferences(stateOf(hidden), "p1");
     NodeAssert.equal(omitted[0]?.reason, "2 item(ns) omitido(s): nome não aceito");

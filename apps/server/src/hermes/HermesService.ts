@@ -1257,7 +1257,9 @@ const HANDLERS: {
     current: (context, { id }) => requireRecord("memorySources", memorySources(context), id),
     apply(context, { id }) {
       const source = requireRecord("memorySources", memorySources(context), id);
-      const revoked: MemorySource = { ...source, state: "revoked" };
+      // Why its last read failed is not why it is no longer served.
+      const { reason: _reason, ...rest } = source;
+      const revoked: MemorySource = { ...rest, state: "revoked" };
       stamp(revoked, context);
       context.state.memorySources = memorySources(context).map((item) =>
         item.id === id ? revoked : item,
@@ -1839,15 +1841,20 @@ export function makeLiveHermesService(
   const observeSource = (session: HermesSession, input: Input<"memorySourcesObserve">): unknown => {
     const call = beginCall("memorySourcesObserve", session, input);
     const { projectId } = call;
-    const source = repository.read({ projectId }, (tx) => {
+    const asked = repository.read({ projectId }, (tx) => {
       if (admit(tx, call, input).project === undefined) return undefined;
       const stored = tx.memorySources.get({ projectId, id: input.id });
       if (stored === null) throw notFound("memorySources", input.id);
       authorizeRecord(call, input, { ...stored.record });
       requireAuthorizedSource(call, stored.record);
-      return stored.record;
+      const { vault, scope, observation } = stored.record;
+      const last =
+        observation === undefined
+          ? null
+          : tx.sourceObservations.get({ projectId, id: observation });
+      return { vault, scope, known: last?.record.items.map(({ path }) => path) ?? [] };
     });
-    const reading = source && readSource({ vault: source.vault, scope: source.scope });
+    const reading = asked && readSource(asked);
     return writeExisting("memorySourcesObserve", session, input, undefined, reading);
   };
 

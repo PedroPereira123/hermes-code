@@ -63,6 +63,8 @@ export type SourceReading =
       readonly status: "available";
       readonly files: ReadonlyArray<SourceFile>;
       readonly omissions: ReadonlyArray<SourceOmission>;
+      /** What was known before and is no longer in its folder, whose names were all seen. */
+      readonly gone: ReadonlyArray<string>;
     };
 
 /** The code before the names of the patterns, as in `residual_secret: github_token`. */
@@ -126,9 +128,16 @@ export function applySourceReading(
     if (reading.status === "unavailable") return lost(() => reading.reason, new Set());
     const omitted = new Set(reading.omissions.map(({ path }) => path));
     const files = reading.files.filter(({ path }) => !omitted.has(path));
-    // What lies in a folder that was not read is not gone. Nobody looked.
-    const unreadReason = (path: string): string =>
-      reading.omissions.find((folder) => isWithin(folder.path, path))?.reason ?? "not_found";
+    const gone = new Set(reading.gone);
+    // Anything else in a folder that was not read is not gone. Nobody looked.
+    const lostReason = (path: string): string => {
+      let nearest: SourceOmission | undefined;
+      for (const folder of gone.has(path) ? [] : reading.omissions) {
+        if (!isWithin(folder.path, path)) continue;
+        if (folder.path.length > (nearest?.path.length ?? 0)) nearest = folder;
+      }
+      return nearest?.reason ?? "not_found";
+    };
     return [
       ...files.map(({ path, sha256, bytes }): SourceItem => ({
         path,
@@ -138,7 +147,7 @@ export function applySourceReading(
         observedAt: now,
       })),
       ...reading.omissions.map(({ path, reason, count }) => omit(path, reason, count)),
-      ...lost(unreadReason, new Set([...omitted, ...files.map(({ path }) => path)])),
+      ...lost(lostReason, new Set([...omitted, ...files.map(({ path }) => path)])),
     ];
   };
   const reason = reading.status === "unavailable" ? { reason: reading.reason } : {};

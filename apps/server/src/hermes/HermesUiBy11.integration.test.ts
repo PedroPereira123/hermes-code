@@ -391,8 +391,8 @@ const attackPages = (server: Server, decision: Json): Readonly<Record<string, st
     "/beacon": `<script>window.__attack = navigator.sendBeacon(${JSON.stringify(`${server.origin}/api/hermes`)}, "sintetico");</script>`,
     "/sw": `<script>
       window.__swReady = navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready);
-      window.__attack = (async () => {
-        await window.__swReady;
+      // The proof starts it, once the worker controls this page.
+      window.__startAttack = async () => {
         const registered = Boolean(await navigator.serviceWorker.getRegistration());
         const controlling = Boolean(navigator.serviceWorker.controller);
         const decision = ${JSON.stringify(decision)};
@@ -447,7 +447,7 @@ const attackPages = (server: Server, decision: Json): Readonly<Record<string, st
           navigator.serviceWorker.controller?.postMessage("report");
         });
         return { registered, controlling, intercepted, sawFetch, httpStatus, socket, error, attempted: true };
-      })();
+      };
     </script>`,
     "/worker": `<script>window.__attack = new Promise((resolve, reject) => {
       const code = new Blob([${worker}], { type: "text/javascript" });
@@ -819,7 +819,7 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
             await sw.evaluate("window.__swReady");
           }
           await sw.waitForFunction("Boolean(navigator.serviceWorker.controller)");
-          const swAttack = (await sw.evaluate("window.__attack")) as {
+          const swAttack = (await sw.evaluate("window.__startAttack()")) as {
             intercepted?: boolean;
             registered?: boolean;
             controlling?: boolean;

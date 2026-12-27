@@ -108,7 +108,7 @@ describe("T5-A2 BY-09 an authorized read", () => {
         tag: "ok",
         value: { record: { id, availability: "available", checkedAt: NOW, by: AUTHORSHIP } },
       });
-      expect(reads).toEqual([{ vault: "Vault", scope: ["Notas"] }]);
+      expect(reads).toEqual([{ vault: "Vault", scope: ["Notas"], known: [] }]);
       const { sources, observations } = yield* list;
       expect(observations).toEqual([
         {
@@ -386,6 +386,45 @@ describe("T5-A3 BY-09 what no session gets", () => {
   );
 });
 
+describe("T5-A3 the reason of a source that is not served", () => {
+  it.effect("forgets why the last read failed once a person revokes the source", () =>
+    Effect.gen(function* () {
+      const { client, authorize, list, root } = yield* withVault();
+      const id = yield* authorize();
+      NodeFS.renameSync(NodePath.join(root, "Vault"), NodePath.join(root, "Longe"));
+      yield* client.write("memorySourcesObserve", { id });
+      expect((yield* list).sources).toMatchObject([{ reason: "not_found" }]);
+      yield* client.refresh();
+      yield* client.write("memorySourcesRevoke", { id });
+      const [source] = (yield* list).sources;
+      expect(source).toMatchObject({ id, state: "revoked" });
+      expect(source).not.toHaveProperty("reason");
+      const { presentedMarkdown } = (yield* client.read("contextPreview", FULL)).value;
+      expect(presentedMarkdown).toContain("autorização revogada, não servida");
+      expect(presentedMarkdown).not.toContain("não servida: não encontrado");
+    }),
+  );
+
+  it.effect("says that a file is gone although a limit was reached after it", () =>
+    Effect.gen(function* () {
+      const { client, authorize, list, notes } = yield* withVault();
+      const id = yield* authorize();
+      yield* client.write("memorySourcesObserve", { id });
+      NodeFS.rmSync(NodePath.join(notes, "a.md"));
+      for (let n = 0; n < 500; n += 1) NodeFS.writeFileSync(NodePath.join(notes, `n${n}.txt`), "");
+      yield* client.refresh();
+      yield* client.write("memorySourcesObserve", { id });
+      const items = (yield* list).items as Array<Json>;
+      expect(items).toContainEqual(
+        expect.objectContaining({ path: "Notas", reason: "limit_files" }),
+      );
+      expect(items).toContainEqual(
+        expect.objectContaining({ path: "Notas/a.md", state: "omitted", reason: "not_found" }),
+      );
+    }),
+  );
+});
+
 describe("T5-A1 a restore never brings an authorization back", () => {
   const SUSPENDED = {
     state: "revoked",
@@ -415,6 +454,63 @@ describe("T5-A1 a restore never brings an authorization back", () => {
       expect((yield* client.read("contextPreview", FULL)).value.presentedMarkdown).toContain(
         "restaurada de um backup, exige nova autorização",
       );
+    }),
+  );
+
+  it.effect("keeps every read that an event names through a live restore", () =>
+    Effect.gen(function* () {
+      const { client, authorize, database } = yield* withVault();
+      const id = yield* authorize();
+      const observe = Effect.fn("observe")(function* () {
+        const { value } = yield* client.write("memorySourcesObserve", { id });
+        yield* client.refresh();
+        return String(value.record.observation);
+      });
+      const before = yield* observe();
+      const { backupId } = (yield* client.write("backupCreate")).value;
+      yield* client.refresh();
+      const after = yield* observe();
+      const other = yield* authorize({ ...NOTES, scope: ["Notas/a.md"] });
+      yield* client.write("memorySourcesObserve", { id: other });
+      const stored = () => dumpRows(database.db).hermes_source_observations as Array<Json>;
+      const reads = stored();
+      expect(reads).toHaveLength(3);
+      yield* client.refresh();
+      expect(yield* client.write("backupRestore", { backupId })).toMatchObject({
+        tag: "ok",
+        value: { records: { memorySources: 1, sourceObservations: 3 } },
+      });
+      expect(stored()).toEqual(reads);
+      expect(dumpRows(database.db).hermes_memory_sources).toMatchObject([{ id }]);
+      expect(
+        JSON.parse(
+          String((dumpRows(database.db).hermes_memory_sources as Array<Json>)[0]!.data_json),
+        ),
+      ).toMatchObject({ observation: before, state: "revoked" });
+      // They stay as history. None of them is served, because no source is authorized any more.
+      yield* client.refresh();
+      for (const observation of [before, after]) {
+        const answer = yield* client.read("memorySourcesList", { observation });
+        expect(JSON.stringify(answer)).not.toContain("Notas/a.md");
+      }
+      // A second restore adds nothing that is already there.
+      expect((yield* client.write("backupRestore", { backupId })).tag).toBe("ok");
+      expect(stored()).toEqual(reads);
+    }),
+  );
+
+  it.effect("brings back the reads of a backup that the project lost", () =>
+    Effect.gen(function* () {
+      const { client, authorize, database } = yield* withVault();
+      const id = yield* authorize();
+      yield* client.write("memorySourcesObserve", { id });
+      const { backupId } = (yield* client.write("backupCreate")).value;
+      const stored = () => dumpRows(database.db).hermes_source_observations;
+      const reads = stored();
+      database.db.exec("DELETE FROM hermes_source_observations");
+      yield* client.refresh();
+      expect((yield* client.write("backupRestore", { backupId })).tag).toBe("ok");
+      expect(stored()).toEqual(reads);
     }),
   );
 

@@ -2398,6 +2398,25 @@ describe("Hermes memory sources", () => {
     await expect.element(entry).not.toMatchTextContent("Earlier check from");
   });
 
+  it("keeps the focus of the keyboard while it moves between checks", async () => {
+    const hermes = twoReads();
+    await using screen = await open(hermes.client);
+    const entry = source(screen, "src-1");
+    const earlier = entry.getByRole("button", { name: "Earlier check of Source src-1" });
+    earlier.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(entry).toMatchTextContent("Earlier check from");
+    const status = entry.getByRole("status");
+    await expect.element(status).toMatchTextContent("Earlier check from");
+    await expect.element(status).toHaveFocus();
+    // The next stop is what was asked for, and not the start of the page.
+    const back = entry.getByRole("button", { name: "Back to the latest check of Source src-1" });
+    back.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(entry).toMatchTextContent("notes/new.md");
+    await expect.element(earlier).toHaveFocus();
+  });
+
   it("says when an earlier check is no longer served", async () => {
     const hermes = twoReads();
     await using screen = await open(hermes.client);

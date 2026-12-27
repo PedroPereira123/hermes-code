@@ -46,6 +46,7 @@ const real = {
   openSync: NodeFS.openSync,
   readSync: NodeFS.readSync,
   readdirSync: NodeFS.readdirSync,
+  lstatSync: NodeFS.lstatSync,
 };
 const spyOpen = (work: typeof NodeFS.openSync = real.openSync) => {
   const spy = vi.spyOn(nodeFs, "openSync").mockImplementation(work);
@@ -66,6 +67,16 @@ const spyList = (folder: string, before: () => void, after: () => void = () => {
   }) as unknown as typeof NodeFS.readdirSync);
   NodeModule.syncBuiltinESMExports();
   return spy;
+};
+/** Fails to look at `target` with `code`, from the look number `from` on. */
+const failLook = (target: string, code: string, from = 1) => {
+  let looks = 0;
+  vi.spyOn(nodeFs, "lstatSync").mockImplementation(((path: string, options: object) => {
+    if (path === target) looks += 1;
+    if (path === target && looks >= from) throw Object.assign(new Error(code), { code });
+    return real.lstatSync(path, options);
+  }) as unknown as typeof NodeFS.lstatSync);
+  NodeModule.syncBuiltinESMExports();
 };
 /** A folder next to the vault that no one authorized. */
 const makeOutside = (root: string, files: Record<string, string>): string => {
@@ -105,6 +116,7 @@ describe("BY-09 an authorized read", () => {
             { path: "Notas/a.md", bytes: 23, sha256: sha256(NodePath.join(vault, "Notas/a.md")) },
           ],
           omissions: [],
+          gone: [],
         });
         expect(JSON.stringify(reading)).not.toContain("Conteúdo sintético");
         expect(JSON.stringify(reading)).not.toContain(NodePath.basename(root));
@@ -480,6 +492,102 @@ describe("BY-09 what cannot be served is declared", () => {
         status: "unavailable",
         reason: "changed_during_read",
       });
+    }),
+  );
+});
+
+describe("BY-09 a disk that fails is not a file that is gone", () => {
+  it.effect("tells a failure from an absence at every level", () =>
+    Effect.gen(function* () {
+      const { root, vault } = yield* makeVault({ "Notas/a.md": "a", "Notas/Sub/b.md": "b" });
+      const realRoot = NodeFS.realpathSync.native(root);
+      const at = (...path: Array<string>) => NodePath.join(realRoot, "Vault", ...path);
+      const read = () => makeSourceReader(root)(NOTES);
+      for (const top of [realRoot, at(), at(SYNTHETIC_MARKER)]) {
+        for (const code of ["EIO", "EACCES"]) {
+          failLook(top, code);
+          expect(read()).toEqual({ status: "unavailable", reason: "read_failed" });
+          vi.restoreAllMocks();
+        }
+        // The same when it only fails at the end, where nothing can be proved any more.
+        spyList(at("Notas"), () => failLook(top, "EIO"));
+        expect(read()).toEqual({ status: "unavailable", reason: "read_failed" });
+        vi.restoreAllMocks();
+      }
+      failLook(at("Notas"), "EIO");
+      expect(available(read())).toEqual({ files: [], omissions: [["Notas", "read_failed"]] });
+      vi.restoreAllMocks();
+      failLook(at("Notas", "Sub"), "EIO");
+      expect(available(read())).toEqual({
+        files: ["Notas/a.md"],
+        omissions: [["Notas/Sub", "read_failed"]],
+      });
+      vi.restoreAllMocks();
+      for (const from of [1, 2, 3]) {
+        failLook(at("Notas", "a.md"), "EIO", from);
+        expect(available(read())).toEqual({
+          files: ["Notas/Sub/b.md"],
+          omissions: [["Notas/a.md", "read_failed"]],
+        });
+        vi.restoreAllMocks();
+      }
+      failLook(at("Notas", "a.md"), "ENOENT");
+      expect(available(read()).omissions).toEqual([["Notas/a.md", "not_found"]]);
+      expect(vault.length).toBeGreaterThan(0);
+    }),
+  );
+});
+
+describe("BY-09 what was seen before and is gone", () => {
+  const goneOf = (reading: ReturnType<ReturnType<typeof makeSourceReader>>) =>
+    reading.status === "available" ? reading.gone : expect.unreachable(reading.reason);
+
+  it.effect("tells it from what a limit left unread, by the names of each listed folder", () =>
+    Effect.gen(function* () {
+      const { root } = yield* makeVault({
+        "Notas/a.md": "a",
+        "Notas/x/b.md": "b",
+        "Notas/y": "agora é um arquivo",
+        "Outra/c.md": "c",
+      });
+      const known = [
+        "Notas/a.md",
+        "Notas/antes.md",
+        "Notas/x/b.md",
+        "Notas/x/antes.md",
+        "Notas/y/antes.md",
+        "Notas/z/w/antes.md",
+        "Outra/antes.md",
+      ];
+      const scope = ["Notas", "Outra"];
+      const cut = makeSourceReader(root, { ...SOURCE_LIMITS, items: 2 });
+      // The limit stops at the folder "x", which was not listed, and long before "Outra".
+      expect(goneOf(cut({ vault: "Vault", scope, known }))).toEqual([
+        "Notas/antes.md",
+        "Notas/z/w/antes.md",
+      ]);
+      expect(goneOf(makeSourceReader(root)({ vault: "Vault", scope, known }))).toEqual([
+        "Notas/antes.md",
+        "Notas/x/antes.md",
+        "Notas/y/antes.md",
+        "Notas/z/w/antes.md",
+        "Outra/antes.md",
+      ]);
+      expect(goneOf(makeSourceReader(root)({ vault: "Vault", scope }))).toEqual([]);
+    }),
+  );
+
+  it.effect("tells nothing about a folder that changed while it was listed", () =>
+    Effect.gen(function* () {
+      const { root, vault } = yield* makeVault({ "Notas/a.md": "a", "Notas/x/b.md": "b" });
+      const folder = NodePath.join(vault, "Notas", "x");
+      spyList(
+        folder,
+        () => {},
+        () => NodeFS.writeFileSync(NodePath.join(folder, "antes.md"), "voltou"),
+      );
+      const known = ["Notas/x/antes.md", "Notas/antes.md"];
+      expect(goneOf(makeSourceReader(root)({ ...NOTES, known }))).toEqual(["Notas/antes.md"]);
     }),
   );
 });

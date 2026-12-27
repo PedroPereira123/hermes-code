@@ -63,8 +63,22 @@
       "id": "t5-core-hide-lost-file",
       "target": "packages/hermes-core/src/sources.ts",
       "suite": "sources",
-      "find": "      ...lost(unreadReason, new Set([...omitted, ...files.map(({ path }) => path)])),\n",
+      "find": "      ...lost(lostReason, new Set([...omitted, ...files.map(({ path }) => path)])),\n",
       "replace": ""
+    },
+    {
+      "id": "t5-core-blame-limit-for-gone-file",
+      "target": "packages/hermes-core/src/sources.ts",
+      "suite": "sources",
+      "find": "gone.has(path) ? [] : reading.omissions",
+      "replace": "reading.omissions"
+    },
+    {
+      "id": "t5-core-blame-outer-folder",
+      "target": "packages/hermes-core/src/sources.ts",
+      "suite": "sources",
+      "find": "folder.path.length > (nearest?.path.length ?? 0)",
+      "replace": "nearest === undefined"
     },
     {
       "id": "t5-core-miss-secret-after-underscore",
@@ -126,22 +140,43 @@
       "id": "t5-reader-read-real-vault",
       "target": "apps/server/src/hermes/hermesSourceReader.ts",
       "suite": "source-reader",
-      "find": "if (markerStats === undefined || !isSynthetic(marker))",
-      "replace": "if (markerStats === undefined)"
+      "find": "const refusedMarker = markerRefusal(marker);",
+      "replace": "const refusedMarker = markerRefusal(marker) && undefined;"
     },
     {
-      "id": "t5-reader-follow-vault-link",
+      "id": "t5-reader-follow-link",
       "target": "apps/server/src/hermes/hermesSourceReader.ts",
       "suite": "source-reader",
-      "find": "    if (!leadsToItself(vault)) return unavailable(\"path_mismatch\");\n",
+      "find": "  if (stats.isSymbolicLink()) return { refused: \"path_mismatch\" };\n  const real = realPath(path);\n  if (\"refused\" in real) return real;\n  return real.path === path ? { stats } : { refused: \"path_mismatch\" };\n",
+      "replace": "  return { stats };\n"
+    },
+    {
+      "id": "t5-reader-confuse-failure-with-absence",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "code === \"ENOENT\" || code === \"ENOTDIR\" ? \"not_found\" : \"read_failed\"",
+      "replace": "code !== \"\" ? \"not_found\" : \"read_failed\""
+    },
+    {
+      "id": "t5-reader-hide-late-failure",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "    return current.refused === \"read_failed\" ? current.refused : \"changed_during_read\";\n",
+      "replace": "    return \"changed_during_read\";\n"
+    },
+    {
+      "id": "t5-reader-forget-listed-names",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "      listed.set(path, new Set(names));\n",
       "replace": ""
     },
     {
-      "id": "t5-reader-follow-inner-link",
+      "id": "t5-reader-trust-doubtful-listing",
       "target": "apps/server/src/hermes/hermesSourceReader.ts",
       "suite": "source-reader",
-      "find": "      else if (!leadsToItself(absolute(path))) omit(path, \"path_mismatch\");\n",
-      "replace": ""
+      "find": "isGone(path) && !isDoubtful(path)",
+      "replace": "isGone(path)"
     },
     {
       "id": "t5-reader-look-beyond-link",
@@ -154,22 +189,22 @@
       "id": "t5-reader-accept-swapped-folder",
       "target": "apps/server/src/hermes/hermesSourceReader.ts",
       "suite": "source-reader",
-      "find": ".filter(([, folder]) => !isSteady(folder))",
-      "replace": ".filter(() => false)"
+      "find": "      const reason = unsteadyReason(folder);\n      if (reason === undefined) continue;\n",
+      "replace": "      const reason = unsteadyReason(folder);\n      if (reason !== \"\") continue;\n"
     },
     {
       "id": "t5-reader-accept-swapped-vault",
       "target": "apps/server/src/hermes/hermesSourceReader.ts",
       "suite": "source-reader",
-      "find": "    if (!top.every(isSteady)) return unavailable(\"changed_during_read\");\n",
-      "replace": ""
+      "find": "      if (reason !== undefined) return unavailable(reason);\n",
+      "replace": "      if (reason === \"\") return unavailable(reason);\n"
     },
     {
       "id": "t5-reader-accept-restored-folder",
       "target": "apps/server/src/hermes/hermesSourceReader.ts",
       "suite": "source-reader",
-      "find": "    sameContent(current, stats) &&\n",
-      "replace": ""
+      "find": " && sameContent(current.stats, stats);",
+      "replace": ";"
     },
     {
       "id": "t5-reader-merge-hidden-names",
@@ -182,7 +217,7 @@
       "id": "t5-reader-accept-changed-marker",
       "target": "apps/server/src/hermes/hermesSourceReader.ts",
       "suite": "source-reader",
-      "find": "      { path: marker, stats: markerStats },\n",
+      "find": "      { path: marker, stats: markerFound.stats },\n",
       "replace": ""
     },
     {
@@ -247,6 +282,34 @@
       "suite": "sources-service",
       "find": "      requireAuthorizedSource(call, stored.record);\n",
       "replace": ""
+    },
+    {
+      "id": "t5-service-keep-old-failure",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "sources-service",
+      "find": "const revoked: MemorySource = { ...rest, state",
+      "replace": "const revoked: MemorySource = { ...source, state"
+    },
+    {
+      "id": "t5-service-forget-known-paths",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "sources-service",
+      "find": "last?.record.items.map(({ path }) => path) ?? []",
+      "replace": "last === null ? [] : []"
+    },
+    {
+      "id": "t5-restore-drop-later-reads",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "sources-service",
+      "find": "[...REPLACED_TABLES, \"hermes_idempotency\"]",
+      "replace": "[...REPLACED_TABLES, \"hermes_source_observations\", \"hermes_idempotency\"]"
+    },
+    {
+      "id": "t5-restore-skip-lost-reads",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "sources-service",
+      "find": "const APPENDED_TABLES = [\"hermes_events\", \"hermes_source_observations\"];",
+      "replace": "const APPENDED_TABLES = [\"hermes_events\"];"
     },
     {
       "id": "t5-service-list-revoked",
