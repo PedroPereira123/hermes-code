@@ -1,3 +1,7 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Local CI artifacts are hashed from the linked worktree.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
 import type {
   CiEvidence,
   GitEvidence,
@@ -88,13 +92,44 @@ interface T4Reader {
 }
 
 const nodeOf = (links: ReadonlyArray<T3Link>, worktreePath: string | null): string | undefined =>
-  links.find((link) => link.worktreePath === worktreePath)?.node ?? links[0]?.node;
+  links.find((link) => link.worktreePath === worktreePath)?.node;
+
+const readLocalCiArtifacts = (
+  worktreePath: string,
+  node: string,
+  runId: string,
+): Array<{ node: string; runId: string; bytes: Uint8Array; sourceRef: string }> => {
+  const directory = NodePath.join(worktreePath, ".hermes-ci");
+  if (!NodeFS.existsSync(directory) || !NodeFS.statSync(directory).isDirectory()) return [];
+  return NodeFS.readdirSync(directory)
+    .filter((name) => NodeFS.statSync(NodePath.join(directory, name)).isFile())
+    .map((name) => ({
+      node,
+      runId,
+      bytes: NodeFS.readFileSync(NodePath.join(directory, name)),
+      sourceRef: `local-ci:${name}`,
+    }));
+};
+
+const correlatedRun = (links: ReadonlyArray<T3Link>, worktreePath: string | null): boolean =>
+  worktreePath !== null &&
+  links.some(
+    (link) =>
+      (link.targetKind === "run" || link.targetKind === "child_run") &&
+      link.worktreePath === worktreePath,
+  );
 
 /** Builds the observational graph. An unavailable source never concludes the activity. */
 export function correlateT4Graph(
   links: ReadonlyArray<T3Link>,
   git: T4Capture["git"],
   terminals: T4Capture["terminals"],
+  branches: ReadonlyArray<{
+    readonly environment: string;
+    readonly branch: string;
+    readonly worktreePath: string | null;
+    readonly provenance: string;
+  }> = [],
 ): Array<T4GraphNode> {
   const graph: Array<T4GraphNode> = [];
   for (const link of links) {
@@ -141,6 +176,16 @@ export function correlateT4Graph(
       parentId: item.worktreePath,
     });
   }
+  for (const item of branches) {
+    graph.push({
+      environment: item.environment,
+      id: item.branch,
+      provenance: item.provenance,
+      kind: "branch",
+      state: "active",
+      ...(item.worktreePath ? { parentId: item.worktreePath } : {}),
+    });
+  }
   return graph;
 }
 
@@ -151,6 +196,12 @@ export function makeObserveT4(reader: T4Reader): ObserveT4 {
     capture: Effect.fn("ObserveT4.capture")(function* (links) {
       const now = reader.now();
       const git: Array<T4Capture["git"][number]> = [];
+      const branchesFromGit: Array<{
+        environment: string;
+        branch: string;
+        worktreePath: string | null;
+        provenance: string;
+      }> = [];
       const worktrees = [
         ...new Set(
           links.flatMap((link) => {
@@ -182,12 +233,35 @@ export function makeObserveT4(reader: T4Reader): ObserveT4 {
           readable: observed !== undefined,
           verification: observed === undefined ? "declared" : "verified",
         });
+        if (observed?.branch) {
+          branchesFromGit.push({
+            environment: link.environment,
+            branch: observed.branch,
+            worktreePath,
+            provenance: "git-read-only",
+          });
+        }
       }
+      const localCi = worktrees.flatMap((worktreePath) => {
+        const link =
+          links.find((item) => item.worktreePath === worktreePath) ??
+          links.find((item) => item.targetKind === "worktree" && item.externalId === worktreePath);
+        if (link === undefined) return [];
+        const runId =
+          links.find(
+            (item) =>
+              (item.targetKind === "run" || item.targetKind === "child_run") &&
+              item.worktreePath === worktreePath,
+          )?.externalId ?? worktreePath;
+        return readLocalCiArtifacts(worktreePath, link.node, runId);
+      });
       const listed = yield* reader.terminals.pipe(Effect.catchCause(() => Effect.succeed([])));
       const terminals = listed.map((summary) => {
         const projected = projectTerminalSummary(summary);
+        const node = nodeOf(links, projected.worktreePath);
+        const correlated = correlatedRun(links, projected.worktreePath);
         return {
-          node: nodeOf(links, projected.worktreePath) ?? links[0]?.node ?? "unlinked",
+          node: node ?? "unlinked",
           terminalId: projected.terminalId,
           cwd: projected.cwd,
           worktreePath: projected.worktreePath ?? "",
@@ -195,12 +269,13 @@ export function makeObserveT4(reader: T4Reader): ObserveT4 {
           exitCode: projected.exitCode,
           hasRunningSubprocess: projected.hasRunningSubprocess,
           observedAt: now,
-          readable: true,
-          verification: links.length === 0 ? ("declared" as const) : ("verified" as const),
+          readable: node !== undefined,
+          verification: correlated ? ("verified" as const) : ("declared" as const),
         };
       });
       const policies: Array<T4Capture["policies"][number]> = [];
       const capabilities: Array<T4Capture["capabilities"][number]> = [];
+      const branches = [...branchesFromGit];
       const ceiling = hermesRuntimeCeiling(reader.managedCeiling);
       for (const link of links.filter((item) => item.targetKind === "thread")) {
         const facts = yield* reader
@@ -221,8 +296,16 @@ export function makeObserveT4(reader: T4Reader): ObserveT4 {
           status: facts === null || !facts.available ? "absent" : "unknown",
           observedAt: now,
         });
+        if (facts?.branch) {
+          branches.push({
+            environment: link.environment,
+            branch: facts.branch,
+            worktreePath: facts.worktreePath,
+            provenance: "thread-shell",
+          });
+        }
       }
-      const ci = (reader.ciArtifacts ?? []).map((artifact) => ({
+      const ci = [...localCi, ...(reader.ciArtifacts ?? [])].map((artifact) => ({
         node: artifact.node,
         runId: artifact.runId,
         artifactSha256: reader.sha256(artifact.bytes),
@@ -237,17 +320,25 @@ export function makeObserveT4(reader: T4Reader): ObserveT4 {
         terminals,
         policies,
         capabilities,
-        graph: correlateT4Graph(links, git, terminals),
+        graph: correlateT4Graph(links, git, terminals, branches),
       };
     }),
   };
 }
 
 export function sensitiveOperationAllowed(
-  capabilities: ReadonlyArray<{ readonly capability: string; readonly status: string }>,
+  capabilities: ReadonlyArray<{
+    readonly provider?: string;
+    readonly capability: string;
+    readonly status: string;
+  }>,
   required: string,
+  provider?: string,
 ): boolean {
-  const match = capabilities.find((item) => item.capability === required);
+  const match = capabilities.find(
+    (item) =>
+      item.capability === required && (provider === undefined || item.provider === provider),
+  );
   return hermesCapabilityAllowed(match?.status);
 }
 

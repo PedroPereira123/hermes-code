@@ -145,13 +145,41 @@ describe("BY-02 read-only Git observation", () => {
   });
 
   it("does not fetch when a partial clone is missing an object", async () => {
-    const root = makeRepo();
-    git(root, ["config", "remote.origin.url", "https://example.invalid/hermes.git"]);
-    git(root, ["config", "remote.origin.promisor", "true"]);
-    git(root, ["config", "remote.origin.partialclonefilter", "blob:none"]);
-    const before = fingerprintGit(NodePath.join(root, ".git"));
-    await observeHermesGit(root, run);
-    expect(fingerprintGit(NodePath.join(root, ".git"))).toEqual(before);
+    const source = makeRepo();
+    const clone = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hermes-git-partial-"));
+    const cloned = git(NodeOS.tmpdir(), [
+      "clone",
+      "--filter=blob:none",
+      "--no-local",
+      source,
+      clone,
+    ]);
+    expect(cloned.exitCode).toBe(0);
+    const packDir = NodePath.join(clone, ".git", "objects", "pack");
+    const packs = NodeFS.existsSync(packDir)
+      ? NodeFS.readdirSync(packDir)
+          .filter((name) => name.endsWith(".pack"))
+          .map((name) => NodeFS.readFileSync(NodePath.join(packDir, name)))
+      : [];
+    NodeFS.rmSync(packDir, { recursive: true, force: true });
+    for (const packed of packs) {
+      NodeChildProcess.spawnSync("git", ["unpack-objects"], {
+        cwd: clone,
+        input: packed,
+        windowsHide: true,
+      });
+    }
+    const blob = git(clone, ["rev-parse", "HEAD:README"]).stdout.trim();
+    const object = NodePath.join(clone, ".git", "objects", blob.slice(0, 2), blob.slice(2));
+    expect(NodeFS.existsSync(object)).toBe(true);
+    NodeFS.rmSync(object);
+    expect(NodeFS.existsSync(object)).toBe(false);
+    const before = fingerprintGit(NodePath.join(clone, ".git"));
+    await observeHermesGit(clone, run).catch((error: unknown) => {
+      expect(error).toBeInstanceOf(HermesGitRefusedError);
+    });
+    expect(NodeFS.existsSync(object)).toBe(false);
+    expect(fingerprintGit(NodePath.join(clone, ".git"))).toEqual(before);
   });
 
   it("neutralizes GIT_CONFIG and refuses an inconclusive preinspection", async () => {
@@ -167,6 +195,19 @@ describe("BY-02 read-only Git observation", () => {
     const failing: HermesGitRun = (input) =>
       input.args.includes("--list") ? { exitCode: 6, stdout: "", stderr: "truncated" } : run(input);
     await expect(preinspectHermesGit(root, failing)).rejects.toThrow(HermesGitRefusedError);
+
+    NodeFS.writeFileSync(NodePath.join(root, ".git", "config.worktree"), "");
+    const worktreeOne: HermesGitRun = (input) =>
+      input.args.includes("--worktree") && input.args.includes("--list")
+        ? { exitCode: 1, stdout: "", stderr: "missing" }
+        : run(input);
+    await expect(preinspectHermesGit(root, worktreeOne)).rejects.toThrow(HermesGitRefusedError);
+
+    const worktreeFatal: HermesGitRun = (input) =>
+      input.args.includes("--worktree") && input.args.includes("--list")
+        ? { exitCode: 128, stdout: "", stderr: "fatal" }
+        : run(input);
+    await expect(preinspectHermesGit(root, worktreeFatal)).rejects.toThrow(HermesGitRefusedError);
   });
 
   it("does not consult a gitlink submodule, even without .gitmodules", async () => {

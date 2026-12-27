@@ -105,6 +105,27 @@
       "suite": "hermes-git-observer",
       "find": "const READ_PREFIX = [\"--no-pager\", \"--no-optional-locks\"] as const;",
       "replace": "const READ_PREFIX = [\"--no-pager\"] as const;"
+    },
+    {
+      "id": "t4-a4-ignore-destination-provider",
+      "target": "apps/server/src/hermes/hermesT4Observer.ts",
+      "suite": "hermes-governance",
+      "find": "      item.capability === required && (provider === undefined || item.provider === provider),",
+      "replace": "      item.capability === required,"
+    },
+    {
+      "id": "t4-a2-accept-worktree-list-failure",
+      "target": "apps/server/src/hermes/hermesGitObserver.ts",
+      "suite": "hermes-git-observer",
+      "find": "    if (worktreeListed.stdoutTruncated || worktreeListed.exitCode !== 0) {",
+      "replace": "    if (worktreeListed.stdoutTruncated) {"
+    },
+    {
+      "id": "t4-a9-keep-plaintext-backup",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "hermes-persistence",
+      "find": "    if (encrypted) NodeFS.rmSync(vacuum, { force: true });",
+      "replace": "    if (encrypted) NodeFS.renameSync(vacuum, target.database);"
     }
   ]
 }

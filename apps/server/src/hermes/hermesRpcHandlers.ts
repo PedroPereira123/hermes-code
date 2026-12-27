@@ -81,9 +81,9 @@ export const makeHermesRpcHandlers = (
     [HERMES_WS_METHODS.approvalsDecide]: (input: Input<"approvalsDecide">) =>
       hermes.approvalsDecide(session, input, undefined, observeT4),
     [HERMES_WS_METHODS.decisionsCreate]: (input: Input<"decisionsCreate">) =>
-      hermes.decisionsCreate(session, input),
+      hermes.decisionsCreate(session, input, undefined, observeT4),
     [HERMES_WS_METHODS.decisionsUpdate]: (input: Input<"decisionsUpdate">) =>
-      hermes.decisionsUpdate(session, input),
+      hermes.decisionsUpdate(session, input, undefined, observeT4),
     [HERMES_WS_METHODS.evidenceCreate]: (input: Input<"evidenceCreate">) =>
       hermes.evidenceCreate(session, input),
     [HERMES_WS_METHODS.evidenceVerify]: (input: Input<"evidenceVerify">) =>
@@ -97,7 +97,7 @@ export const makeHermesRpcHandlers = (
     [HERMES_WS_METHODS.backupRestore]: (input: Input<"backupRestore">) =>
       hermes.backupRestore(session, input),
     [HERMES_WS_METHODS.contextSend]: (input: Input<"contextSend">) =>
-      hermes.contextSend(session, input, dispatchToThread),
+      hermes.contextSend(session, input, dispatchToThread, observeT4),
     [HERMES_WS_METHODS.linksCreate]: (input: Input<"linksCreate">) =>
       hermes.linksCreate(session, input),
     [HERMES_WS_METHODS.linksDelete]: (input: Input<"linksDelete">) =>

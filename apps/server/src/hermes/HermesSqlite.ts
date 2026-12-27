@@ -274,7 +274,11 @@ function createBackup(
   nowIso: string,
 ): BackupManifest {
   const target = backupPaths(paths, backupId);
-  if (NodeFS.existsSync(target.database) || NodeFS.existsSync(target.manifest)) {
+  if (
+    NodeFS.existsSync(target.database) ||
+    NodeFS.existsSync(`${target.database}.enc`) ||
+    NodeFS.existsSync(target.manifest)
+  ) {
     throw new HermesInvalidBackupError({ problems: ["already_exists"] });
   }
   NodeFS.mkdirSync(paths.backups, { recursive: true });
@@ -282,11 +286,11 @@ function createBackup(
     const vacuum = `${target.database}.vacuum`;
     db.exec(`VACUUM INTO '${vacuum.replaceAll("'", "''")}'`);
     const passphrase = process.env.HERMES_BACKUP_PASSPHRASE;
-    if (typeof passphrase === "string" && passphrase.length >= 12) {
-      encryptHermesBackupFile(vacuum, `${target.database}.enc`, passphrase);
-    }
-    NodeFS.renameSync(vacuum, target.database);
-    const copy = new NodeSqlite.DatabaseSync(target.database, { readOnly: true });
+    const encrypted = typeof passphrase === "string" && passphrase.length >= 12;
+    if (encrypted) encryptHermesBackupFile(vacuum, `${target.database}.enc`, passphrase);
+    else NodeFS.renameSync(vacuum, target.database);
+    const inspected = encrypted ? vacuum : target.database;
+    const copy = new NodeSqlite.DatabaseSync(inspected, { readOnly: true });
     let summary: ReturnType<typeof projectSummary>;
     try {
       if (!isIntact(copy)) throw new HermesInvalidBackupError({ problems: ["integrity"] });
@@ -299,10 +303,11 @@ function createBackup(
       backupId,
       projectId,
       ...summary,
-      schemaVersion: readSqliteUserVersion(target.database) ?? 0,
+      schemaVersion: readSqliteUserVersion(inspected) ?? 0,
       createdAt: nowIso,
-      sha256: sha256File(target.database),
+      sha256: sha256File(inspected),
     };
+    if (encrypted) NodeFS.rmSync(vacuum, { force: true });
     NodeFS.writeFileSync(target.manifest, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
     return manifest;
   } catch (cause) {
@@ -364,7 +369,7 @@ function verifyBackup(
   const encrypted = `${target.database}.enc`;
   let inspected = target.database;
   let temporary: string | undefined;
-  if (!NodeFS.existsSync(target.database) && NodeFS.existsSync(encrypted)) {
+  if (NodeFS.existsSync(encrypted)) {
     const passphrase = process.env.HERMES_BACKUP_PASSPHRASE;
     if (typeof passphrase !== "string" || passphrase.length < 12) problems.push("missing_file");
     else {
@@ -609,7 +614,7 @@ function savedCopyPath(paths: HermesPaths, nowIso: string): string {
 function copyVerified(paths: HermesPaths, manifest: BackupManifest): string {
   const staging = `${paths.database}.restoring`;
   const target = backupPaths(paths, manifest.backupId);
-  if (!NodeFS.existsSync(target.database) && NodeFS.existsSync(`${target.database}.enc`)) {
+  if (NodeFS.existsSync(`${target.database}.enc`)) {
     const passphrase = process.env.HERMES_BACKUP_PASSPHRASE;
     if (typeof passphrase !== "string" || passphrase.length < 12) {
       throw new HermesInvalidBackupError({ problems: ["missing_file"] });
@@ -778,7 +783,7 @@ export function openHermesDatabase(
       const backup = backupPaths(paths, backupId);
       let source = backup.database;
       let decrypted: string | undefined;
-      if (!NodeFS.existsSync(source) && NodeFS.existsSync(`${source}.enc`)) {
+      if (NodeFS.existsSync(`${source}.enc`)) {
         const passphrase = process.env.HERMES_BACKUP_PASSPHRASE;
         if (typeof passphrase !== "string" || passphrase.length < 12) {
           throw new HermesInvalidBackupError({ problems: ["missing_file"] });

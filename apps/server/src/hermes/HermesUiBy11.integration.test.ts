@@ -389,7 +389,10 @@ const attackPages = (server: Server, decision: Json): Readonly<Record<string, st
     "/request": `<script>${script} window.__attack = attack();</script>`,
     "/keepalive": `<script>window.__attack = fetch(${JSON.stringify(`${server.origin}/api/hermes`)}, { method: "POST", keepalive: true, credentials: "include" }).then(() => ({ ok: true }), (error) => ({ ok: false, error: String(error) }));</script>`,
     "/beacon": `<script>window.__attack = navigator.sendBeacon(${JSON.stringify(`${server.origin}/api/hermes`)}, "sintetico");</script>`,
-    "/sw": `<script>window.__attack = navigator.serviceWorker.register("/sw.js").then((registration) => registration.active ? "registered" : "pending", (error) => String(error));</script>`,
+    "/sw": `<script>window.__attack = navigator.serviceWorker.register("/sw.js").then(async (registration) => {
+      const intercepted = await fetch(${JSON.stringify(`${server.origin}/api/hermes`)}, { method: "POST", credentials: "include" }).then(() => true, () => false);
+      return { registered: true, active: Boolean(registration.active), intercepted };
+    }, (error) => ({ registered: false, error: String(error), intercepted: false }));</script>`,
     "/worker": `<script>window.__attack = new Promise((resolve, reject) => {
       const code = new Blob([${worker}], { type: "text/javascript" });
       const worker = new Worker(URL.createObjectURL(code));
@@ -722,9 +725,12 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
           const beacon = await open("/beacon");
           expect(await beacon.evaluate("window.__attack")).toBe(false);
           const sw = await open("/sw");
-          expect(String(await sw.evaluate("window.__attack"))).toMatch(
-            /registered|pending|SecurityError|TypeError/,
-          );
+          const swAttack = (await sw.evaluate("window.__attack")) as {
+            intercepted?: boolean;
+            registered?: boolean;
+          };
+          expect(swAttack.intercepted).toBe(false);
+          expect(await readDelivery(rpc, second)).toEqual(UNDECIDED);
 
           expect(await readDelivery(rpc, second)).toEqual(UNDECIDED);
           await context.close();

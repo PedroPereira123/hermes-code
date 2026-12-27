@@ -935,6 +935,23 @@ const HANDLERS: {
     apply(context, { id, verdict, reason }) {
       const { state, deps, tx } = context;
       const request = requireRecord("approvals", state.approvals, id);
+      const interrupted = (state.interruptedApprovals ?? []).find(
+        (item) => item.approvalId === id && item.state === "interrupted",
+      );
+      if (interrupted !== undefined) {
+        const approvalRevision = tx.approvals
+          .list({ projectId: context.projectId })
+          .find((item) => item.record.id === id)?.revision;
+        if (approvalRevision !== interrupted.revision) {
+          throw new HermesUnavailableError({
+            operation: HERMES_WS_METHODS.approvalsDecide,
+            reason: "interrupted_revalidation_required",
+          });
+        }
+        state.interruptedApprovals = (state.interruptedApprovals ?? []).map((item) =>
+          item.id === interrupted.id ? { ...item, state: "revalidated" as const } : item,
+        );
+      }
       const currentDeliveryRevision =
         request.kind === DELIVERY_APPROVAL
           ? submittedDelivery(context, request.node).deliveryRevision
@@ -1618,6 +1635,7 @@ export function makeLiveHermesService(
     method: Method,
     session: HermesSession,
     input: Input<Method> & ExistingInput,
+    capture?: T4Capture,
   ): unknown => {
     const call = beginCall(method, session, input);
     const { projectId } = call;
@@ -1633,6 +1651,7 @@ export function makeLiveHermesService(
       const authorization = authorizeRecord(call, input, current && { ...current });
       const loaded: WriteContext = { ...call, tx, state, authorization };
       tx.authorize(authorization);
+      if (capture !== undefined) applyT4Capture(loaded, capture);
       const answer = handler.apply(loaded, input);
       // Everything below checks, hashes, and stores this one copy, which holds no secrets.
       const context: WriteContext = { ...loaded, state: withoutSecrets(state) };
@@ -2036,7 +2055,7 @@ export function makeLiveHermesService(
 
   const contextSend: HermesService["Service"]["contextSend"] = Effect.fn(
     "HermesService.contextSend",
-  )(function* (session, input, dispatchToThread) {
+  )(function* (session, input, dispatchToThread, observeT4) {
     const operation = HERMES_WS_METHODS.contextSend;
     yield* authorizeCall("contextSend", session, input);
     const { target } = input;
@@ -2048,11 +2067,22 @@ export function makeLiveHermesService(
     if (dispatchToThread === undefined) {
       return yield* new HermesUnavailableError({ operation, reason: "thread_dispatch_missing" });
     }
+    if (observeT4 === undefined) {
+      return yield* new HermesUnavailableError({ operation, reason: "capability_not_homologated" });
+    }
+    const facts = yield* observeT4.thread(target.threadId);
+    if (facts === null || !facts.available) {
+      return yield* new HermesUnavailableError({ operation, reason: "thread_unavailable" });
+    }
+    if (!decisionRuntimeAllowed(facts.runtimeMode, observeT4.managedCeiling)) {
+      return yield* new HermesUnavailableError({ operation, reason: "runtime_mode_refused" });
+    }
     const allowed = yield* attempt("contextSend", isWriteFailure, () =>
       repository.read({ projectId: input.projectId }, (tx) =>
         sensitiveOperationAllowed(
           tx.providerCapabilities.list({ projectId: input.projectId }).map(({ record }) => record),
           "thread_dispatch",
+          facts.provider ?? "unknown",
         ),
       ),
     );
@@ -2241,9 +2271,30 @@ export function makeLiveHermesService(
       policies: context.state.runtimePolicies ?? [],
       capabilities: context.state.providerCapabilities ?? [],
     });
+    const previousGit = context.state.gitEvidence ?? [];
     context.state.gitEvidence = mergeObserved<GitEvidence>(
       context.state.gitEvidence,
-      capture.git,
+      capture.git.map((item) => {
+        const known = previousGit.find(
+          (entry) => entry.worktreePath === item.worktreePath && entry.node === item.node,
+        );
+        if (known !== undefined && item.readable === false) {
+          return {
+            ...item,
+            ...(known.headSha === undefined ? {} : { headSha: known.headSha }),
+            sourceRef: known.sourceRef,
+            verification: known.verification,
+          };
+        }
+        if (
+          known?.headSha !== undefined &&
+          item.headSha !== undefined &&
+          known.headSha !== item.headSha
+        ) {
+          return { ...item, sourceRef: "git-sha-diverged", verification: "declared" as const };
+        }
+        return item;
+      }),
       (left, right) => left.worktreePath === right.worktreePath && left.node === right.node,
       "gev",
       context,
@@ -2354,6 +2405,7 @@ export function makeLiveHermesService(
           dispatchKey: pending.dispatchKey.slice(0, 12),
           outcome,
         })),
+        graph: capture.graph,
       });
       remember(context, response);
       return response;
@@ -2528,11 +2580,12 @@ export function makeLiveHermesService(
     approvalsDecide: Effect.fn("HermesService.approvalsDecide")(
       function* (session, input, _port, observeT4) {
         yield* authorizeCall("approvalsDecide", session, input);
+        let capture: T4Capture | undefined;
         if (observeT4 !== undefined) {
           const links = repository.read({ projectId: input.projectId }, (tx) =>
             tx.t3Links.list({ projectId: input.projectId }).map(({ record }) => record),
           );
-          const capture = yield* observeT4.capture(links);
+          capture = yield* observeT4.capture(links);
           for (const policy of capture.policies) {
             if (!decisionRuntimeAllowed(policy.observedMode, observeT4.managedCeiling)) {
               return yield* new HermesUnavailableError({
@@ -2549,13 +2602,74 @@ export function makeLiveHermesService(
               "approvalsDecide",
               session,
               input as Input<"approvalsDecide"> & ExistingInput,
+              capture,
             ),
           ),
         );
       },
     ),
-    decisionsCreate: existing("decisionsCreate"),
-    decisionsUpdate: existing("decisionsUpdate"),
+    decisionsCreate: Effect.fn("HermesService.decisionsCreate")(
+      function* (session, input, _port, observeT4) {
+        yield* authorizeCall("decisionsCreate", session, input);
+        let capture: T4Capture | undefined;
+        if (observeT4 !== undefined) {
+          const links = repository.read({ projectId: input.projectId }, (tx) =>
+            tx.t3Links.list({ projectId: input.projectId }).map(({ record }) => record),
+          );
+          capture = yield* observeT4.capture(links);
+          for (const policy of capture.policies) {
+            if (!decisionRuntimeAllowed(policy.observedMode, observeT4.managedCeiling)) {
+              return yield* new HermesUnavailableError({
+                operation: HERMES_WS_METHODS.decisionsCreate,
+                reason: "runtime_mode_refused",
+              });
+            }
+          }
+        }
+        return yield* attempt("decisionsCreate", isWriteFailure, () =>
+          output(
+            "decisionsCreate",
+            writeExisting(
+              "decisionsCreate",
+              session,
+              input as Input<"decisionsCreate"> & ExistingInput,
+              capture,
+            ),
+          ),
+        );
+      },
+    ),
+    decisionsUpdate: Effect.fn("HermesService.decisionsUpdate")(
+      function* (session, input, _port, observeT4) {
+        yield* authorizeCall("decisionsUpdate", session, input);
+        let capture: T4Capture | undefined;
+        if (observeT4 !== undefined) {
+          const links = repository.read({ projectId: input.projectId }, (tx) =>
+            tx.t3Links.list({ projectId: input.projectId }).map(({ record }) => record),
+          );
+          capture = yield* observeT4.capture(links);
+          for (const policy of capture.policies) {
+            if (!decisionRuntimeAllowed(policy.observedMode, observeT4.managedCeiling)) {
+              return yield* new HermesUnavailableError({
+                operation: HERMES_WS_METHODS.decisionsUpdate,
+                reason: "runtime_mode_refused",
+              });
+            }
+          }
+        }
+        return yield* attempt("decisionsUpdate", isWriteFailure, () =>
+          output(
+            "decisionsUpdate",
+            writeExisting(
+              "decisionsUpdate",
+              session,
+              input as Input<"decisionsUpdate"> & ExistingInput,
+              capture,
+            ),
+          ),
+        );
+      },
+    ),
     evidenceCreate: existing("evidenceCreate"),
     evidenceVerify: existing("evidenceVerify"),
     evidenceDelete: existing("evidenceDelete"),

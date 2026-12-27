@@ -1491,7 +1491,7 @@ describe("T4 interrupted approvals and backup hygiene", () => {
       try {
         const { stateDir, backupId } = yield* closedWithBackup();
         const backups = NodePath.join(stateDir, "hermes-backups");
-        expect(NodeFS.existsSync(NodePath.join(backups, `${backupId}.sqlite`))).toBe(true);
+        expect(NodeFS.existsSync(NodePath.join(backups, `${backupId}.sqlite`))).toBe(false);
         expect(NodeFS.existsSync(NodePath.join(backups, `${backupId}.sqlite.enc`))).toBe(true);
         expect(NodeFS.existsSync(NodePath.join(backups, `${backupId}.sqlite.vacuum`))).toBe(false);
       } finally {

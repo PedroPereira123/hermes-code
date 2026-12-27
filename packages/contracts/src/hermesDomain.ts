@@ -644,6 +644,18 @@ export const HermesReconciliationReport = Schema.Struct({
       outcome: Schema.Literals(["accepted", "not_found", "unavailable"]),
     }),
   ),
+  graph: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        environment: Schema.String,
+        id: Schema.String,
+        provenance: Schema.String,
+        kind: Schema.Literals(["run", "child_run", "worktree", "branch", "sha", "terminal"]),
+        state: Schema.Literals(["active", "orphan", "unavailable"]),
+        parentId: Schema.optional(Schema.String),
+      }),
+    ),
+  ),
 });
 
 /** How often people had to accept the same work again. */

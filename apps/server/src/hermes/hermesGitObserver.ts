@@ -207,18 +207,20 @@ export async function preinspectHermesGit(
   }
   const localNames = new Set(parseNullConfig(localListed.stdout).map(([key]) => key.toLowerCase()));
 
-  const worktreeListed = await invoke(run, {
-    cwd: worktreePath,
-    args: hermesGitArgs(["config", "--worktree", "--includes", "--list", "--null"], lazyFetchFlag),
-    env,
-  });
-  if (worktreeListed.stdoutTruncated) {
-    throw new HermesGitRefusedError("preinspection_inconclusive");
-  }
-  if (worktreeListed.exitCode === 0) {
+  const worktreeConfig = NodePath.join(gitDir, "config.worktree");
+  if (NodeFS.existsSync(worktreeConfig)) {
+    const worktreeListed = await invoke(run, {
+      cwd: worktreePath,
+      args: hermesGitArgs(
+        ["config", "--worktree", "--includes", "--list", "--null"],
+        lazyFetchFlag,
+      ),
+      env,
+    });
+    if (worktreeListed.stdoutTruncated || worktreeListed.exitCode !== 0) {
+      throw new HermesGitRefusedError("preinspection_inconclusive");
+    }
     for (const [key] of parseNullConfig(worktreeListed.stdout)) localNames.add(key.toLowerCase());
-  } else if (worktreeListed.exitCode !== 1 && worktreeListed.exitCode !== 128) {
-    throw new HermesGitRefusedError("preinspection_inconclusive");
   }
 
   const listed = await invoke(run, {
