@@ -185,7 +185,7 @@ export function correlateT4Graph(
   for (const item of terminals) {
     graph.push({
       environment: "local",
-      id: item.terminalId,
+      id: item.threadId === undefined ? item.terminalId : `${item.threadId}:${item.terminalId}`,
       provenance: "TerminalSummary",
       kind: "terminal",
       state: item.readable ? "active" : "unavailable",
@@ -278,6 +278,7 @@ export function makeObserveT4(reader: T4Reader): ObserveT4 {
         return [
           {
             node: run.node,
+            threadId: projected.threadId,
             terminalId: projected.terminalId,
             cwd: projected.cwd,
             worktreePath: projected.worktreePath ?? "",

@@ -2312,7 +2312,11 @@ export function makeLiveHermesService(
     context.state.terminalEvidence = mergeObserved<TerminalEvidence>(
       context.state.terminalEvidence,
       capture.terminals,
-      (left, right) => left.terminalId === right.terminalId,
+      (left, right) =>
+        left.terminalId === right.terminalId &&
+        (left.threadId !== undefined && right.threadId !== undefined
+          ? left.threadId === right.threadId
+          : left.node === right.node),
       "tev",
       context,
     );

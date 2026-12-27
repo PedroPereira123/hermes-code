@@ -411,7 +411,11 @@ export function HermesEvidenceTab({ workspace }: TabProps) {
           <ul aria-label={gt`Terminal`} className="flex flex-col gap-3">
             {terminals.loaded.value.evidence.map(({ record }) => (
               <li key={record.id} className="rounded-lg border border-border p-3">
-                <HermesFact label={<T>Terminal</T>}>{record.terminalId}</HermesFact>
+                <HermesFact label={<T>Terminal</T>}>
+                  {record.threadId === undefined
+                    ? record.terminalId
+                    : `${record.threadId} · ${record.terminalId}`}
+                </HermesFact>
                 <HermesFact label={<T>Status</T>}>{record.status}</HermesFact>
                 <HermesFact label={<T>Worktree</T>}>{record.worktreePath}</HermesFact>
               </li>

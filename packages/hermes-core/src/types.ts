@@ -697,6 +697,7 @@ export interface TerminalEvidence {
   readonly id: string;
   readonly p: string;
   readonly node: string;
+  readonly threadId?: string | undefined;
   readonly terminalId: string;
   readonly cwd: string;
   readonly worktreePath: string;

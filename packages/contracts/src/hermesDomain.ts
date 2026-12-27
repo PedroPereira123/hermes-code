@@ -558,6 +558,7 @@ export const HermesTerminalEvidence = Schema.Struct({
   id: HermesId,
   p: HermesId,
   node: HermesId,
+  threadId: Schema.optional(HermesId),
   terminalId: HermesId,
   cwd: Schema.String,
   worktreePath: Schema.String,

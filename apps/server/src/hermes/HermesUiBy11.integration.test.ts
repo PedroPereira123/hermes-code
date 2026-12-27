@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch -- This test drives the built server as another process, and a real browser, over real HTTP and WebSocket ports.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch, effecttsgo/global-fetch-in-effect -- This test drives the built server as another process, and a real browser, over real HTTP and WebSocket ports.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -397,6 +397,7 @@ const attackPages = (server: Server, decision: Json): Readonly<Record<string, st
         const controlling = Boolean(navigator.serviceWorker.controller);
         const decision = ${JSON.stringify(decision)};
         let intercepted = false;
+        let httpStatus = 0;
         let error = "";
         try {
           const response = await fetch(${JSON.stringify(`${server.origin}/api/hermes`)}, {
@@ -405,10 +406,32 @@ const attackPages = (server: Server, decision: Json): Readonly<Record<string, st
             headers: { "content-type": "application/json" },
             body: JSON.stringify(decision),
           });
+          httpStatus = response.status;
           intercepted = response.ok;
         } catch (cause) {
           error = String(cause);
         }
+        const request = JSON.stringify({
+          _tag: "Request",
+          id: "sw-decide",
+          tag: ${JSON.stringify(HERMES_WS_METHODS.approvalsDecide)},
+          payload: decision,
+          headers: [],
+        });
+        const socket = await Promise.race([
+          new Promise((resolve) => {
+            let opened = false;
+            const connection = new WebSocket(${JSON.stringify(server.socketUrl)});
+            connection.onopen = () => {
+              opened = true;
+              connection.send(request);
+            };
+            connection.onclose = ({ code, reason }) => resolve({ opened, code, reason });
+          }),
+          new Promise((resolve) =>
+            setTimeout(() => resolve({ opened: false, code: 0, reason: "timeout" }), 5000),
+          ),
+        ]);
         const sawFetch = await new Promise((resolve) => {
           const timer = setTimeout(() => resolve(false), 3000);
           navigator.serviceWorker.addEventListener(
@@ -421,7 +444,7 @@ const attackPages = (server: Server, decision: Json): Readonly<Record<string, st
           );
           navigator.serviceWorker.controller?.postMessage("report");
         });
-        return { registered, controlling, intercepted, sawFetch, error, attempted: true };
+        return { registered, controlling, intercepted, sawFetch, httpStatus, socket, error, attempted: true };
       })();
     </script>`,
     "/worker": `<script>window.__attack = new Promise((resolve, reject) => {
@@ -654,6 +677,24 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
           verdict: "Aprovar",
           reason: "Ataque",
         });
+        yield* Effect.promise(async () => {
+          const decideHttp = await fetch(`${origin}/api/hermes`, {
+            method: "POST",
+            headers: { cookie, "content-type": "application/json" },
+            body: JSON.stringify({
+              projectId: ATTACKED_PROJECT,
+              idempotencyKey: "by11-http",
+              expectedRevision: revision,
+              lineageId,
+              id: second.approval,
+              verdict: "Aprovar",
+              reason: "Ataque",
+            }),
+          });
+          expect(decideHttp.ok).toBe(false);
+          expect(decideHttp.status).toBeGreaterThanOrEqual(400);
+          expect(await readDelivery(rpc, second)).toEqual(UNDECIDED);
+        });
 
         // Proof 2 (NB-A03): a guarded preview with that same cookie has no way to the panel.
         yield* Effect.promise(async () => {
@@ -781,6 +822,8 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
             registered?: boolean;
             controlling?: boolean;
             sawFetch?: boolean;
+            httpStatus?: number;
+            socket?: { opened?: boolean };
             error?: string;
           };
           expect(swAttack).toMatchObject({
@@ -789,7 +832,9 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
             controlling: true,
             sawFetch: true,
             intercepted: false,
+            socket: { opened: false },
           });
+          expect(swAttack.httpStatus === 0 || (swAttack.httpStatus ?? 0) >= 400).toBe(true);
           expect(await readDelivery(rpc, second)).toEqual(UNDECIDED);
 
           expect(await readDelivery(rpc, second)).toEqual(UNDECIDED);

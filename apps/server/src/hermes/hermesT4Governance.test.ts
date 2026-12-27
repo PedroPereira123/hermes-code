@@ -199,6 +199,7 @@ describe("T4-A11 governance negatives", () => {
       [
         {
           node: "n1",
+          threadId: "thread-1",
           terminalId: "term-1",
           cwd: "C:/sintetico",
           worktreePath: "C:/sintetico",
@@ -605,6 +606,7 @@ describe("T4-A11 governance negatives", () => {
       ]);
       expect(capture.terminals).toEqual([
         expect.objectContaining({
+          threadId: "thread-a",
           terminalId: "term-a",
           node: "n2",
           verification: "verified",
@@ -733,6 +735,164 @@ describe("T4-A11 governance negatives", () => {
           }),
           expect.objectContaining({
             record: expect.objectContaining({ sourceRef: "local-ci:two.txt", runId: "run-1" }),
+          }),
+        ]),
+      );
+    }),
+  );
+
+  it.effect("keeps terminals of distinct threads apart when they share a terminal id", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* temporaryDirectory;
+      const listed = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const first = yield* openHermes(stateDir);
+          const client = makeClient(first.service, "p1");
+          yield* client.create();
+          const nodeA = String(
+            (yield* client.write("nodesCreate", { data: { title: "Folha A", parent: "p1" } })).value
+              .record.id,
+          );
+          const nodeB = String(
+            (yield* client.write("nodesCreate", { data: { title: "Folha B", parent: "p1" } })).value
+              .record.id,
+          );
+          for (const [node, thread, run] of [
+            [nodeA, "thread-a", "run-a"],
+            [nodeB, "thread-b", "run-b"],
+          ] as const) {
+            yield* client.write("linksCreate", {
+              data: {
+                node,
+                environment: "local",
+                targetKind: "worktree",
+                externalId: "C:/obra",
+                role: "primary",
+                worktreePath: "C:/obra",
+              },
+            });
+            yield* client.write("linksCreate", {
+              data: {
+                node,
+                environment: "local",
+                targetKind: "run",
+                externalId: run,
+                role: "additional",
+                parentThreadId: thread,
+              },
+            });
+          }
+          const terminals = [
+            {
+              threadId: "thread-a",
+              terminalId: "term-1",
+              cwd: "C:/obra",
+              worktreePath: "C:/obra",
+              status: "running" as const,
+              exitCode: null,
+              hasRunningSubprocess: true,
+            },
+            {
+              threadId: "thread-b",
+              terminalId: "term-1",
+              cwd: "C:/obra",
+              worktreePath: "C:/obra",
+              status: "exited" as const,
+              exitCode: 0,
+              hasRunningSubprocess: false,
+            },
+          ];
+          const observe = makeObserveT4({
+            now: () => "2026-01-02T03:04:05.000Z",
+            gitRun: async () => ({ exitCode: 1, stdout: "", stderr: "none" }),
+            terminals: Effect.succeed(terminals),
+            thread: () => Effect.succeed(null),
+            managedCeiling: undefined,
+            sha256: () => "a".repeat(64),
+          });
+          yield* first.service.linksReconcile(
+            operator,
+            client.input() as never,
+            undefined,
+            observe,
+          );
+          const stored = (yield* call(first.service, "terminalEvidenceList", { projectId: "p1" }))
+            .value.evidence;
+          expect(stored).toHaveLength(2);
+          expect(stored).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                record: expect.objectContaining({
+                  threadId: "thread-a",
+                  terminalId: "term-1",
+                  node: nodeA,
+                  status: "running",
+                }),
+              }),
+              expect.objectContaining({
+                record: expect.objectContaining({
+                  threadId: "thread-b",
+                  terminalId: "term-1",
+                  node: nodeB,
+                  status: "exited",
+                }),
+              }),
+            ]),
+          );
+          const updated = makeObserveT4({
+            now: () => "2026-01-02T03:05:05.000Z",
+            gitRun: async () => ({ exitCode: 1, stdout: "", stderr: "none" }),
+            terminals: Effect.succeed([
+              { ...terminals[0]!, status: "exited", exitCode: 0, hasRunningSubprocess: false },
+              terminals[1]!,
+            ]),
+            thread: () => Effect.succeed(null),
+            managedCeiling: undefined,
+            sha256: () => "a".repeat(64),
+          });
+          yield* client.refresh();
+          yield* first.service.linksReconcile(
+            operator,
+            client.input() as never,
+            undefined,
+            updated,
+          );
+          return (yield* call(first.service, "terminalEvidenceList", { projectId: "p1" })).value
+            .evidence;
+        }),
+      );
+      expect(listed).toHaveLength(2);
+      expect(listed).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            record: expect.objectContaining({
+              threadId: "thread-a",
+              terminalId: "term-1",
+              status: "exited",
+            }),
+          }),
+          expect.objectContaining({
+            record: expect.objectContaining({
+              threadId: "thread-b",
+              terminalId: "term-1",
+              status: "exited",
+              exitCode: 0,
+            }),
+          }),
+        ]),
+      );
+      const reopened = yield* openHermes(stateDir);
+      const afterRestart = (yield* call(reopened.service, "terminalEvidenceList", {
+        projectId: "p1",
+      })).value.evidence;
+      expect(afterRestart).toHaveLength(2);
+      expect(afterRestart).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            record: expect.objectContaining({ threadId: "thread-a", terminalId: "term-1" }),
+          }),
+          expect.objectContaining({
+            record: expect.objectContaining({ threadId: "thread-b", terminalId: "term-1" }),
           }),
         ]),
       );

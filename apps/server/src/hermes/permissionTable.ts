@@ -495,7 +495,16 @@ export const HERMES_PERMISSIONS: Readonly<Record<HermesCollection, CollectionPol
     acts: {},
     fields: {
       ...all("key", "id", "p"),
-      ...all("server", "node", "terminalId", "cwd", "worktreePath", "status", "exitCode"),
+      ...all(
+        "server",
+        "node",
+        "threadId",
+        "terminalId",
+        "cwd",
+        "worktreePath",
+        "status",
+        "exitCode",
+      ),
       ...all("server", "hasRunningSubprocess", "observedAt", "readable"),
       verification: transitions(VERIFICATION, never),
       ...all("stamp", "by", "account"),

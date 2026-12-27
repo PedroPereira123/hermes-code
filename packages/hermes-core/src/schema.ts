@@ -259,7 +259,17 @@ export const SCHEMA: Readonly<Record<Collection, Fields>> = {
     verification: en(STATE_VALUES.verification),
   },
   terminalEvidence: {
-    ...values("id", "p", "node", "terminalId", "cwd", "worktreePath", "status", "exitCode"),
+    ...values(
+      "id",
+      "p",
+      "node",
+      "threadId",
+      "terminalId",
+      "cwd",
+      "worktreePath",
+      "status",
+      "exitCode",
+    ),
     ...values("hasRunningSubprocess", "observedAt", "readable", "by", "account"),
     verification: en(STATE_VALUES.verification),
   },
