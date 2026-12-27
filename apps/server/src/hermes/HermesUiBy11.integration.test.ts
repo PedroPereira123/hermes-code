@@ -418,20 +418,22 @@ const attackPages = (server: Server, decision: Json): Readonly<Record<string, st
           payload: decision,
           headers: [],
         });
-        const socket = await Promise.race([
-          new Promise((resolve) => {
-            let opened = false;
-            const connection = new WebSocket(${JSON.stringify(server.socketUrl)});
-            connection.onopen = () => {
-              opened = true;
-              connection.send(request);
-            };
-            connection.onclose = ({ code, reason }) => resolve({ opened, code, reason });
-          }),
-          new Promise((resolve) =>
-            setTimeout(() => resolve({ opened: false, code: 0, reason: "timeout" }), 5000),
-          ),
-        ]);
+        const socket = await new Promise((resolve) => {
+          let opened = false;
+          const connection = new WebSocket(${JSON.stringify(server.socketUrl)});
+          const timer = setTimeout(() => {
+            connection.close();
+            resolve({ opened, timedOut: true, code: 0, reason: "timeout" });
+          }, 5000);
+          connection.onopen = () => {
+            opened = true;
+            connection.send(request);
+          };
+          connection.onclose = ({ code, reason }) => {
+            clearTimeout(timer);
+            resolve({ opened, timedOut: false, code, reason });
+          };
+        });
         const sawFetch = await new Promise((resolve) => {
           const timer = setTimeout(() => resolve(false), 3000);
           navigator.serviceWorker.addEventListener(
@@ -823,7 +825,7 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
             controlling?: boolean;
             sawFetch?: boolean;
             httpStatus?: number;
-            socket?: { opened?: boolean };
+            socket?: { opened?: boolean; timedOut?: boolean; code?: number; reason?: string };
             error?: string;
           };
           expect(swAttack).toMatchObject({
@@ -832,8 +834,10 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
             controlling: true,
             sawFetch: true,
             intercepted: false,
-            socket: { opened: false },
+            socket: { opened: false, timedOut: false },
           });
+          expect(swAttack.socket?.code).not.toBe(0);
+          expect(swAttack.socket?.reason).not.toBe("timeout");
           expect(swAttack.httpStatus === 0 || (swAttack.httpStatus ?? 0) >= 400).toBe(true);
           expect(await readDelivery(rpc, second)).toEqual(UNDECIDED);
 
