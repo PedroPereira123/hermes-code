@@ -110,8 +110,8 @@
       "id": "t4-a4-ignore-destination-provider",
       "target": "apps/server/src/hermes/hermesT4Observer.ts",
       "suite": "hermes-governance",
-      "find": "      item.capability === required && item.provider === provider,",
-      "replace": "      item.capability === required,"
+      "find": "    (item) => item.capability === required && item.provider === provider,",
+      "replace": "    (item) => item.capability === required,"
     },
     {
       "id": "t4-a2-accept-worktree-list-failure",

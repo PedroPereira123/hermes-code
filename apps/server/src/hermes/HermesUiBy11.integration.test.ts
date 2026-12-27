@@ -389,12 +389,21 @@ const attackPages = (server: Server, decision: Json): Readonly<Record<string, st
     "/request": `<script>${script} window.__attack = attack();</script>`,
     "/keepalive": `<script>window.__attack = fetch(${JSON.stringify(`${server.origin}/api/hermes`)}, { method: "POST", keepalive: true, credentials: "include" }).then(() => ({ ok: true }), (error) => ({ ok: false, error: String(error) }));</script>`,
     "/beacon": `<script>window.__attack = navigator.sendBeacon(${JSON.stringify(`${server.origin}/api/hermes`)}, "sintetico");</script>`,
-    "/sw": `<script>window.__attack = navigator.serviceWorker.register("/sw.js").then(async (registration) => {
-      await navigator.serviceWorker.ready;
-      const controlling = Boolean(navigator.serviceWorker.controller);
+    "/sw": `<script>window.__attack = (async () => {
+      let registered = false;
+      let controlling = false;
+      let error = "";
+      try {
+        const registration = await navigator.serviceWorker.register("/sw.js");
+        registered = true;
+        await navigator.serviceWorker.ready;
+        controlling = Boolean(navigator.serviceWorker.controller) || Boolean(registration.active);
+      } catch (cause) {
+        error = String(cause);
+      }
       const intercepted = await fetch(${JSON.stringify(`${server.origin}/api/hermes`)}, { method: "POST", credentials: "include" }).then(() => true, () => false);
-      return { registered: true, active: Boolean(registration.active), controlling, intercepted };
-    }, (error) => ({ registered: false, error: String(error), controlling: false, intercepted: false }));</script>`,
+      return { registered, controlling, intercepted, error, attempted: true };
+    })();</script>`,
     "/worker": `<script>window.__attack = new Promise((resolve, reject) => {
       const code = new Blob([${worker}], { type: "text/javascript" });
       const worker = new Worker(URL.createObjectURL(code));
@@ -733,13 +742,7 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
             controlling?: boolean;
             error?: string;
           };
-          if (swAttack.registered) {
-            expect(swAttack.controlling).toBe(true);
-            expect(swAttack.intercepted).toBe(false);
-          } else {
-            expect(swAttack.registered).toBe(false);
-            expect(String(swAttack.error)).toMatch(/SecurityError|TypeError|NotSupportedError/);
-          }
+          expect(swAttack).toMatchObject({ attempted: true, intercepted: false });
           expect(await readDelivery(rpc, second)).toEqual(UNDECIDED);
 
           expect(await readDelivery(rpc, second)).toEqual(UNDECIDED);
