@@ -19,9 +19,25 @@ import {
 } from "./authorize.ts";
 import { makeHermesRepository } from "./HermesRepository.ts";
 import { makeLiveHermesService, type HermesService } from "./HermesService.ts";
+import { EMPTY_T4_CAPTURE, type ObserveT4 } from "./hermesT4Observer.ts";
 import { openHermesDatabase, type ReconcileLinks } from "./HermesSqlite.ts";
 
 export const NOW = "2026-01-02T03:04:05.000Z";
+
+/** Lets a briefing test send to a local thread without standing up T3. */
+export const TEST_OBSERVE_T4: ObserveT4 = {
+  managedCeiling: undefined,
+  thread: (threadId) =>
+    Effect.succeed({
+      threadId,
+      runtimeMode: "auto-accept-edits",
+      branch: "main",
+      worktreePath: null,
+      provider: "local",
+      available: true,
+    }),
+  capture: () => Effect.succeed(EMPTY_T4_CAPTURE),
+};
 const NOW_MS = 1_767_323_045_000;
 const clock: ClockPort = { nowIso: () => NOW, nowMs: () => NOW_MS };
 

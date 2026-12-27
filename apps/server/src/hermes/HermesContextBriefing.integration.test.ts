@@ -23,6 +23,7 @@ import {
   openHermes,
   operator,
   temporaryDirectory,
+  TEST_OBSERVE_T4,
 } from "./HermesTestSupport.ts";
 import {
   HermesThreadDispatchError,
@@ -138,7 +139,8 @@ const sendWith = (
 ) => {
   const bound = {
     ...service,
-    contextSend: (from: HermesSession, sent: never) => service.contextSend(from, sent, dispatch),
+    contextSend: (from: HermesSession, sent: never) =>
+      service.contextSend(from, sent, dispatch, TEST_OBSERVE_T4),
   } as HermesService["Service"];
   return call(bound, "contextSend", input, session);
 };

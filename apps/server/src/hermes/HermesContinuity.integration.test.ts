@@ -18,6 +18,7 @@ import {
   openHermes,
   operator,
   temporaryDirectory,
+  TEST_OBSERVE_T4,
 } from "./HermesTestSupport.ts";
 import { HermesT3ReadError, makeObserveT3, type ObserveT3 } from "./hermesT3Observer.ts";
 import {
@@ -112,7 +113,8 @@ const reconcileWith = (
 const sendWith = (service: HermesService["Service"], input: Json, dispatch: DispatchToThread) => {
   const bound = {
     ...service,
-    contextSend: (from: HermesSession, sent: never) => service.contextSend(from, sent, dispatch),
+    contextSend: (from: HermesSession, sent: never) =>
+      service.contextSend(from, sent, dispatch, TEST_OBSERVE_T4),
   } as HermesService["Service"];
   return call(bound, "contextSend", input);
 };
@@ -921,12 +923,16 @@ describe("R-01 briefing that a crash left unfinished", () => {
       const bound = {
         ...service,
         contextSend: (from: HermesSession, sent: never) =>
-          service.contextSend(from, sent, () =>
-            Effect.gen(function* () {
-              expect(reserved(database)).toHaveLength(2);
-              during.push(yield* reconcileWith(service, client.input(), t3.observer));
-              expect(reserved(database)).toHaveLength(2);
-            }),
+          service.contextSend(
+            from,
+            sent,
+            () =>
+              Effect.gen(function* () {
+                expect(reserved(database)).toHaveLength(2);
+                during.push(yield* reconcileWith(service, client.input(), t3.observer));
+                expect(reserved(database)).toHaveLength(2);
+              }),
+            TEST_OBSERVE_T4,
           ),
       } as HermesService["Service"];
       expect((yield* call(bound, "contextSend", input)).tag).toBe("ok");

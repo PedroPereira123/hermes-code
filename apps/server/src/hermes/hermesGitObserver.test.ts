@@ -195,19 +195,22 @@ describe("BY-02 read-only Git observation", () => {
     const failing: HermesGitRun = (input) =>
       input.args.includes("--list") ? { exitCode: 6, stdout: "", stderr: "truncated" } : run(input);
     await expect(preinspectHermesGit(root, failing)).rejects.toThrow(HermesGitRefusedError);
+  });
 
-    NodeFS.writeFileSync(NodePath.join(root, ".git", "config.worktree"), "");
+  it("refuses a worktree config list that does not exit 0", async () => {
+    const clean = makeRepo();
+    NodeFS.writeFileSync(NodePath.join(clean, ".git", "config.worktree"), "");
     const worktreeOne: HermesGitRun = (input) =>
       input.args.includes("--worktree") && input.args.includes("--list")
         ? { exitCode: 1, stdout: "", stderr: "missing" }
         : run(input);
-    await expect(preinspectHermesGit(root, worktreeOne)).rejects.toThrow(HermesGitRefusedError);
+    await expect(preinspectHermesGit(clean, worktreeOne)).rejects.toThrow(HermesGitRefusedError);
 
     const worktreeFatal: HermesGitRun = (input) =>
       input.args.includes("--worktree") && input.args.includes("--list")
         ? { exitCode: 128, stdout: "", stderr: "fatal" }
         : run(input);
-    await expect(preinspectHermesGit(root, worktreeFatal)).rejects.toThrow(HermesGitRefusedError);
+    await expect(preinspectHermesGit(clean, worktreeFatal)).rejects.toThrow(HermesGitRefusedError);
   });
 
   it("does not consult a gitlink submodule, even without .gitmodules", async () => {
