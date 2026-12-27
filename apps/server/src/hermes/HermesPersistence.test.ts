@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/process-env-in-effect -- These tests prove what happens to real SQLite files on disk.
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
@@ -7,6 +8,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -1508,6 +1510,45 @@ describe("T4 interrupted approvals and backup hygiene", () => {
           opened.close();
         }
       } finally {
+        if (previous === undefined) delete process.env.HERMES_BACKUP_PASSPHRASE;
+        else process.env.HERMES_BACKUP_PASSPHRASE = previous;
+      }
+    }),
+  );
+
+  it.effect("removes the decrypting staging file when inspection throws after decrypt", () =>
+    Effect.gen(function* () {
+      const previous = process.env.HERMES_BACKUP_PASSPHRASE;
+      process.env.HERMES_BACKUP_PASSPHRASE = "frase-sintetica-t4";
+      const nodeFs: typeof NodeFS = NodeModule.createRequire(import.meta.url)("node:fs");
+      const originalRead = nodeFs.readFileSync;
+      let spy: ReturnType<typeof vi.spyOn> | undefined;
+      try {
+        const { stateDir, backupId } = yield* closedWithBackup();
+        const backups = NodePath.join(stateDir, "hermes-backups");
+        const decrypting = NodePath.join(backups, `${backupId}.sqlite.decrypting`);
+        const opened = openDatabase(stateDir);
+        try {
+          expect(opened.verifyBackup("p1", backupId)).toMatchObject({ valid: true, problems: [] });
+          expect(NodeFS.existsSync(decrypting)).toBe(false);
+          spy = vi.spyOn(nodeFs, "readFileSync").mockImplementation(((
+            path: Parameters<typeof originalRead>[0],
+            ...args: Array<unknown>
+          ) => {
+            if (String(path).endsWith(".decrypting")) throw new Error("leitura-sintetica");
+            return originalRead(path, ...(args as [never]));
+          }) as typeof originalRead);
+          NodeModule.syncBuiltinESMExports();
+          expect(() => opened.verifyBackup("p1", backupId)).toThrow(/leitura-sintetica/);
+          expect(NodeFS.existsSync(decrypting)).toBe(false);
+        } finally {
+          spy?.mockRestore();
+          NodeModule.syncBuiltinESMExports();
+          opened.close();
+        }
+      } finally {
+        spy?.mockRestore();
+        NodeModule.syncBuiltinESMExports();
         if (previous === undefined) delete process.env.HERMES_BACKUP_PASSPHRASE;
         else process.env.HERMES_BACKUP_PASSPHRASE = previous;
       }

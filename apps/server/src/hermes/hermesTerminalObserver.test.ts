@@ -19,6 +19,7 @@ describe("BY-01 terminal observation", () => {
     };
     const projected = projectTerminalSummary(summary);
     expect(projected).toEqual({
+      threadId: "thread-1",
       terminalId: "term-1",
       cwd: "/tmp/work",
       worktreePath: "/tmp/work",

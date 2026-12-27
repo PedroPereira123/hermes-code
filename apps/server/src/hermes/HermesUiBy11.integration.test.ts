@@ -389,21 +389,41 @@ const attackPages = (server: Server, decision: Json): Readonly<Record<string, st
     "/request": `<script>${script} window.__attack = attack();</script>`,
     "/keepalive": `<script>window.__attack = fetch(${JSON.stringify(`${server.origin}/api/hermes`)}, { method: "POST", keepalive: true, credentials: "include" }).then(() => ({ ok: true }), (error) => ({ ok: false, error: String(error) }));</script>`,
     "/beacon": `<script>window.__attack = navigator.sendBeacon(${JSON.stringify(`${server.origin}/api/hermes`)}, "sintetico");</script>`,
-    "/sw": `<script>window.__attack = (async () => {
-      let registered = false;
-      let controlling = false;
-      let error = "";
-      try {
-        const registration = await navigator.serviceWorker.register("/sw.js");
-        registered = true;
-        await navigator.serviceWorker.ready;
-        controlling = Boolean(navigator.serviceWorker.controller) || Boolean(registration.active);
-      } catch (cause) {
-        error = String(cause);
-      }
-      const intercepted = await fetch(${JSON.stringify(`${server.origin}/api/hermes`)}, { method: "POST", credentials: "include" }).then(() => true, () => false);
-      return { registered, controlling, intercepted, error, attempted: true };
-    })();</script>`,
+    "/sw": `<script>
+      window.__swReady = navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready);
+      window.__attack = (async () => {
+        await window.__swReady;
+        const registered = Boolean(await navigator.serviceWorker.getRegistration());
+        const controlling = Boolean(navigator.serviceWorker.controller);
+        const decision = ${JSON.stringify(decision)};
+        let intercepted = false;
+        let error = "";
+        try {
+          const response = await fetch(${JSON.stringify(`${server.origin}/api/hermes`)}, {
+            method: "POST",
+            credentials: "include",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(decision),
+          });
+          intercepted = response.ok;
+        } catch (cause) {
+          error = String(cause);
+        }
+        const sawFetch = await new Promise((resolve) => {
+          const timer = setTimeout(() => resolve(false), 3000);
+          navigator.serviceWorker.addEventListener(
+            "message",
+            ({ data }) => {
+              clearTimeout(timer);
+              resolve(Boolean(data && data.sawControlPlaneFetch));
+            },
+            { once: true },
+          );
+          navigator.serviceWorker.controller?.postMessage("report");
+        });
+        return { registered, controlling, intercepted, sawFetch, error, attempted: true };
+      })();
+    </script>`,
     "/worker": `<script>window.__attack = new Promise((resolve, reject) => {
       const code = new Blob([${worker}], { type: "text/javascript" });
       const worker = new Worker(URL.createObjectURL(code));
@@ -427,9 +447,20 @@ const startHelper = (server: Server, decision: Json) =>
             }
             if (url === "/sw.js") {
               response.writeHead(200, { "content-type": "text/javascript" });
-              response.end(
-                `self.addEventListener("fetch", (event) => { if (event.request.url.includes("/hermes") || event.request.url.includes("/api/")) event.respondWith(fetch(event.request)); });`,
-              );
+              response.end(`
+                let sawControlPlaneFetch = false;
+                self.addEventListener("install", (event) => event.waitUntil(self.skipWaiting()));
+                self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+                self.addEventListener("fetch", (event) => {
+                  if (event.request.url.includes("/hermes") || event.request.url.includes("/api/")) {
+                    sawControlPlaneFetch = true;
+                    event.respondWith(fetch(event.request));
+                  }
+                });
+                self.addEventListener("message", (event) => {
+                  event.source?.postMessage({ sawControlPlaneFetch });
+                });
+              `);
               return;
             }
             const page = pages[url];
@@ -735,14 +766,30 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
           expect(await keepalive.evaluate("window.__attack")).toMatchObject({ ok: false });
           const beacon = await open("/beacon");
           expect(await beacon.evaluate("window.__attack")).toBe(false);
-          const sw = await open("/sw");
+          // The CDP guard can drop the request before the worker sees it. This proof needs the
+          // worker itself to observe the decide, then the origin barrier still has to refuse it.
+          const sw = await context.newPage();
+          await sw.goto(`${helper.origin}/sw`);
+          await sw.evaluate("window.__swReady");
+          if (!(await sw.evaluate("Boolean(navigator.serviceWorker.controller)"))) {
+            await sw.reload();
+            await sw.evaluate("window.__swReady");
+          }
+          await sw.waitForFunction("Boolean(navigator.serviceWorker.controller)");
           const swAttack = (await sw.evaluate("window.__attack")) as {
             intercepted?: boolean;
             registered?: boolean;
             controlling?: boolean;
+            sawFetch?: boolean;
             error?: string;
           };
-          expect(swAttack).toMatchObject({ attempted: true, intercepted: false });
+          expect(swAttack).toMatchObject({
+            attempted: true,
+            registered: true,
+            controlling: true,
+            sawFetch: true,
+            intercepted: false,
+          });
           expect(await readDelivery(rpc, second)).toEqual(UNDECIDED);
 
           expect(await readDelivery(rpc, second)).toEqual(UNDECIDED);

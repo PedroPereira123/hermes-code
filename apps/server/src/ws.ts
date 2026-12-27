@@ -3615,6 +3615,7 @@ const layerHermesWsRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
         terminals: terminals.listMetadata.pipe(
           Effect.map((listed) =>
             listed.map((item) => ({
+              threadId: item.threadId,
               terminalId: item.terminalId,
               cwd: item.cwd,
               worktreePath: item.worktreePath,

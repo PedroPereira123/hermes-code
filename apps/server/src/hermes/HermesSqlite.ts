@@ -368,34 +368,33 @@ function verifyBackup(
   }
   const encrypted = `${target.database}.enc`;
   let inspected = target.database;
-  let temporary: string | undefined;
-  if (NodeFS.existsSync(encrypted)) {
-    const passphrase = process.env.HERMES_BACKUP_PASSPHRASE;
-    if (typeof passphrase !== "string" || passphrase.length < 12) problems.push("missing_file");
-    else {
-      temporary = `${target.database}.decrypting`;
-      try {
-        NodeFS.rmSync(temporary, { force: true });
-        decryptHermesBackupFile(encrypted, temporary, passphrase);
-        inspected = temporary;
-      } catch {
-        problems.push("unreadable");
-        NodeFS.rmSync(temporary, { force: true });
-        temporary = undefined;
+  const temporary = `${target.database}.decrypting`;
+  try {
+    if (NodeFS.existsSync(encrypted)) {
+      const passphrase = process.env.HERMES_BACKUP_PASSPHRASE;
+      if (typeof passphrase !== "string" || passphrase.length < 12) problems.push("missing_file");
+      else {
+        try {
+          NodeFS.rmSync(temporary, { force: true });
+          decryptHermesBackupFile(encrypted, temporary, passphrase);
+          inspected = temporary;
+        } catch {
+          problems.push("unreadable");
+        }
       }
     }
+    if (!NodeFS.existsSync(inspected)) problems.push("missing_file");
+    else if (problems.length === 0) {
+      if (sha256File(inspected) !== manifest.value.sha256) problems.push("sha256_mismatch");
+      // The checksum covers the main file alone, so SQLite must not open it next to a foreign WAL.
+      if (SIDE_FILES.some((suffix) => NodeFS.existsSync(inspected + suffix))) {
+        problems.push("unexpected_side_files");
+      } else problems.push(...contentProblems(inspected, manifest.value));
+    }
+    return { manifest: manifest.value, valid: problems.length === 0, problems };
+  } finally {
+    NodeFS.rmSync(temporary, { force: true });
   }
-  if (!NodeFS.existsSync(inspected)) problems.push("missing_file");
-  else if (problems.length === 0) {
-    if (sha256File(inspected) !== manifest.value.sha256) problems.push("sha256_mismatch");
-    // The checksum covers the main file alone, so SQLite must not open it next to a foreign WAL.
-    if (SIDE_FILES.some((suffix) => NodeFS.existsSync(inspected + suffix))) {
-      problems.push("unexpected_side_files");
-    } else problems.push(...contentProblems(inspected, manifest.value));
-  }
-  if (temporary !== undefined) NodeFS.rmSync(temporary, { force: true });
-  NodeFS.rmSync(`${target.database}.decrypting`, { force: true });
-  return { manifest: manifest.value, valid: problems.length === 0, problems };
 }
 
 function requireValidBackup(paths: HermesPaths, projectId: string | undefined, backupId: string) {

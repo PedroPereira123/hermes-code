@@ -140,5 +140,10 @@ export function decryptHermesBackupFile(
   passphrase: string,
 ): void {
   const plain = decryptHermesBackup(NodeFS.readFileSync(source), passphrase);
-  NodeFS.writeFileSync(destination, plain, { flag: "wx" });
+  try {
+    NodeFS.writeFileSync(destination, plain, { flag: "wx" });
+  } catch (cause) {
+    NodeFS.rmSync(destination, { force: true });
+    throw cause;
+  }
 }

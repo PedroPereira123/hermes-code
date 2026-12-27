@@ -72,6 +72,7 @@ interface T4Reader {
   readonly gitRun: HermesGitRun;
   readonly terminals: Effect.Effect<
     ReadonlyArray<{
+      readonly threadId: string;
       readonly terminalId: string;
       readonly cwd: string;
       readonly worktreePath: string | null;
@@ -91,18 +92,31 @@ interface T4Reader {
   readonly sha256: (bytes: Uint8Array) => string;
 }
 
-const runOnPath = (links: ReadonlyArray<T3Link>, worktreePath: string | null) =>
+const pathOf = (link: T3Link): string | undefined =>
+  link.worktreePath ?? (link.targetKind === "worktree" ? link.externalId : undefined);
+
+const worktreePathOfNode = (links: ReadonlyArray<T3Link>, node: string): string | undefined => {
+  const match = links.find((link) => link.node === node && pathOf(link) !== undefined);
+  return match === undefined ? undefined : pathOf(match);
+};
+
+const runOnNode = (links: ReadonlyArray<T3Link>, node: string) =>
+  links.find(
+    (link) => (link.targetKind === "run" || link.targetKind === "child_run") && link.node === node,
+  );
+
+const runForTerminal = (
+  links: ReadonlyArray<T3Link>,
+  threadId: string,
+  worktreePath: string | null,
+) =>
   worktreePath === null
     ? undefined
-    : links.find(
-        (link) =>
-          (link.targetKind === "run" || link.targetKind === "child_run") &&
-          link.worktreePath === worktreePath,
-      );
-
-const nodeOf = (links: ReadonlyArray<T3Link>, worktreePath: string | null): string | undefined =>
-  runOnPath(links, worktreePath)?.node ??
-  links.find((link) => link.worktreePath === worktreePath)?.node;
+    : links.find((link) => {
+        if (link.targetKind !== "run" && link.targetKind !== "child_run") return false;
+        if (link.parentThreadId !== threadId) return false;
+        return (link.worktreePath ?? worktreePathOfNode(links, link.node)) === worktreePath;
+      });
 
 const readLocalCiArtifacts = (
   worktreePath: string,
@@ -120,20 +134,6 @@ const readLocalCiArtifacts = (
       sourceRef: `local-ci:${name}`,
     }));
 };
-
-const correlatedRun = (
-  links: ReadonlyArray<T3Link>,
-  worktreePath: string | null,
-  node: string | undefined,
-): boolean =>
-  node !== undefined &&
-  worktreePath !== null &&
-  links.some(
-    (link) =>
-      (link.targetKind === "run" || link.targetKind === "child_run") &&
-      link.worktreePath === worktreePath &&
-      link.node === node,
-  );
 
 /** Builds the observational graph. An unavailable source never concludes the activity. */
 export function correlateT4Graph(
@@ -221,14 +221,14 @@ export function makeObserveT4(reader: T4Reader): ObserveT4 {
       const worktrees = [
         ...new Set(
           links.flatMap((link) => {
-            if (link.worktreePath !== undefined) return [link.worktreePath];
-            return link.targetKind === "worktree" ? [link.externalId] : [];
+            const path = pathOf(link);
+            return path === undefined ? [] : [path];
           }),
         ),
       ];
       for (const worktreePath of worktrees) {
         const link =
-          links.find((item) => item.worktreePath === worktreePath) ??
+          links.find((item) => pathOf(item) === worktreePath) ??
           links.find((item) => item.targetKind === "worktree" && item.externalId === worktreePath);
         if (link === undefined) continue;
         let observed: HermesGitObservation | undefined;
@@ -259,23 +259,25 @@ export function makeObserveT4(reader: T4Reader): ObserveT4 {
         }
       }
       const localCi = worktrees.flatMap((worktreePath) => {
-        const link =
-          links.find((item) => item.worktreePath === worktreePath) ??
-          links.find((item) => item.targetKind === "worktree" && item.externalId === worktreePath);
-        if (link === undefined) return [];
-        const run = runOnPath(links, worktreePath);
-        if (run === undefined || run.node !== link.node) return [];
-        return readLocalCiArtifacts(worktreePath, link.node, run.externalId);
+        const nodes = [
+          ...new Set(
+            links.filter((item) => pathOf(item) === worktreePath).map((item) => item.node),
+          ),
+        ];
+        return nodes.flatMap((node) => {
+          const run = runOnNode(links, node);
+          if (run === undefined) return [];
+          return readLocalCiArtifacts(worktreePath, node, run.externalId);
+        });
       });
       const listed = yield* reader.terminals.pipe(Effect.catchCause(() => Effect.succeed([])));
       const terminals = listed.flatMap((summary) => {
         const projected = projectTerminalSummary(summary);
-        const node = nodeOf(links, projected.worktreePath);
-        if (node === undefined) return [];
-        const correlated = correlatedRun(links, projected.worktreePath, node);
+        const run = runForTerminal(links, projected.threadId, projected.worktreePath);
+        if (run === undefined) return [];
         return [
           {
-            node,
+            node: run.node,
             terminalId: projected.terminalId,
             cwd: projected.cwd,
             worktreePath: projected.worktreePath ?? "",
@@ -284,7 +286,7 @@ export function makeObserveT4(reader: T4Reader): ObserveT4 {
             hasRunningSubprocess: projected.hasRunningSubprocess,
             observedAt: now,
             readable: true,
-            verification: correlated ? ("verified" as const) : ("declared" as const),
+            verification: "verified" as const,
           },
         ];
       });

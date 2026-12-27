@@ -525,6 +525,7 @@ describe("T4-A11 governance negatives", () => {
         gitRun: async () => ({ exitCode: 1, stdout: "", stderr: "none" }),
         terminals: Effect.succeed([
           {
+            threadId: "thread-a",
             terminalId: "term-a",
             cwd: "C:/a",
             worktreePath: "C:/a",
@@ -533,6 +534,16 @@ describe("T4-A11 governance negatives", () => {
             hasRunningSubprocess: false,
           },
           {
+            threadId: "thread-other",
+            terminalId: "term-other",
+            cwd: "C:/a",
+            worktreePath: "C:/a",
+            status: "exited",
+            exitCode: 0,
+            hasRunningSubprocess: false,
+          },
+          {
+            threadId: "thread-a",
             terminalId: "term-b",
             cwd: "C:/b",
             worktreePath: "C:/b",
@@ -547,21 +558,6 @@ describe("T4-A11 governance negatives", () => {
       });
       const capture = yield* observe.capture([
         {
-          id: "lnk-run",
-          p: "p1",
-          node: "n2",
-          environment: "local",
-          targetKind: "run",
-          externalId: "run-2",
-          provenance: "Declarado no Hermes",
-          role: "primary",
-          state: "active",
-          worktreePath: "C:/a",
-          createdAt: "2026-01-02T03:04:05.000Z",
-          by: "sessao",
-          account: "local",
-        },
-        {
           id: "lnk-wt",
           p: "p1",
           node: "n1",
@@ -572,6 +568,36 @@ describe("T4-A11 governance negatives", () => {
           role: "additional",
           state: "active",
           worktreePath: "C:/a",
+          createdAt: "2026-01-02T03:04:05.000Z",
+          by: "sessao",
+          account: "local",
+        },
+        {
+          id: "lnk-wt-run",
+          p: "p1",
+          node: "n2",
+          environment: "local",
+          targetKind: "worktree",
+          externalId: "C:/a",
+          provenance: "Declarado no Hermes",
+          role: "primary",
+          state: "active",
+          worktreePath: "C:/a",
+          createdAt: "2026-01-02T03:04:05.000Z",
+          by: "sessao",
+          account: "local",
+        },
+        {
+          id: "lnk-run",
+          p: "p1",
+          node: "n2",
+          environment: "local",
+          targetKind: "run",
+          externalId: "run-2",
+          provenance: "Declarado no Hermes",
+          role: "primary",
+          state: "active",
+          parentThreadId: "thread-a",
           createdAt: "2026-01-02T03:04:05.000Z",
           by: "sessao",
           account: "local",
@@ -627,7 +653,7 @@ describe("T4-A11 governance negatives", () => {
           provenance: "Declarado no Hermes",
           role: "additional",
           state: "active",
-          worktreePath: repo,
+          parentThreadId: "thread-1",
           createdAt: "2026-01-02T03:04:05.000Z",
           by: "sessao",
           account: "local",
@@ -653,6 +679,63 @@ describe("T4-A11 governance negatives", () => {
         },
       ]);
       expect(uncorrelated.ci).toEqual([]);
+    }),
+  );
+
+  it.effect("persists both local CI artifacts after reconcile without a run worktree path", () =>
+    Effect.gen(function* () {
+      const repo = makeRepo();
+      NodeFS.mkdirSync(NodePath.join(repo, ".hermes-ci"));
+      NodeFS.writeFileSync(NodePath.join(repo, ".hermes-ci", "one.txt"), "um");
+      NodeFS.writeFileSync(NodePath.join(repo, ".hermes-ci", "two.txt"), "dois");
+      const { service } = yield* openHermes();
+      const client = makeClient(service, "p1");
+      yield* client.create();
+      const node = String(
+        (yield* client.write("nodesCreate", { data: { title: "Folha", parent: "p1" } })).value
+          .record.id,
+      );
+      yield* client.write("linksCreate", {
+        data: {
+          node,
+          environment: "local",
+          targetKind: "worktree",
+          externalId: repo,
+          role: "primary",
+          worktreePath: repo,
+        },
+      });
+      yield* client.write("linksCreate", {
+        data: {
+          node,
+          environment: "local",
+          targetKind: "run",
+          externalId: "run-1",
+          role: "additional",
+          parentThreadId: "thread-1",
+        },
+      });
+      const observe = makeObserveT4({
+        now: () => "2026-01-02T03:04:05.000Z",
+        gitRun,
+        terminals: Effect.succeed([]),
+        thread: () => Effect.succeed(null),
+        managedCeiling: undefined,
+        sha256: (bytes) => `${bytes.byteLength.toString(16)}${"0".repeat(64)}`.slice(0, 64),
+      });
+      yield* service.linksReconcile(operator, client.input() as never, undefined, observe);
+      const stored = (yield* call(service, "ciEvidenceList", { projectId: "p1" })).value.evidence;
+      expect(stored).toHaveLength(2);
+      expect(stored).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            record: expect.objectContaining({ sourceRef: "local-ci:one.txt", runId: "run-1" }),
+          }),
+          expect.objectContaining({
+            record: expect.objectContaining({ sourceRef: "local-ci:two.txt", runId: "run-1" }),
+          }),
+        ]),
+      );
     }),
   );
 
