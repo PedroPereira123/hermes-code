@@ -1494,6 +1494,19 @@ describe("T4 interrupted approvals and backup hygiene", () => {
         expect(NodeFS.existsSync(NodePath.join(backups, `${backupId}.sqlite`))).toBe(false);
         expect(NodeFS.existsSync(NodePath.join(backups, `${backupId}.sqlite.enc`))).toBe(true);
         expect(NodeFS.existsSync(NodePath.join(backups, `${backupId}.sqlite.vacuum`))).toBe(false);
+        const encrypted = NodePath.join(backups, `${backupId}.sqlite.enc`);
+        const bytes = NodeFS.readFileSync(encrypted);
+        bytes[bytes.length - 1] = bytes[bytes.length - 1]! ^ 0xff;
+        NodeFS.writeFileSync(encrypted, bytes);
+        const opened = openDatabase(stateDir);
+        try {
+          expect(opened.verifyBackup("p1", backupId)).toMatchObject({ valid: false });
+          expect(NodeFS.existsSync(NodePath.join(backups, `${backupId}.sqlite.decrypting`))).toBe(
+            false,
+          );
+        } finally {
+          opened.close();
+        }
       } finally {
         if (previous === undefined) delete process.env.HERMES_BACKUP_PASSPHRASE;
         else process.env.HERMES_BACKUP_PASSPHRASE = previous;

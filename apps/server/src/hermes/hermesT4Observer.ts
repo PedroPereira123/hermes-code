@@ -91,7 +91,17 @@ interface T4Reader {
   readonly sha256: (bytes: Uint8Array) => string;
 }
 
+const runOnPath = (links: ReadonlyArray<T3Link>, worktreePath: string | null) =>
+  worktreePath === null
+    ? undefined
+    : links.find(
+        (link) =>
+          (link.targetKind === "run" || link.targetKind === "child_run") &&
+          link.worktreePath === worktreePath,
+      );
+
 const nodeOf = (links: ReadonlyArray<T3Link>, worktreePath: string | null): string | undefined =>
+  runOnPath(links, worktreePath)?.node ??
   links.find((link) => link.worktreePath === worktreePath)?.node;
 
 const readLocalCiArtifacts = (
@@ -111,12 +121,18 @@ const readLocalCiArtifacts = (
     }));
 };
 
-const correlatedRun = (links: ReadonlyArray<T3Link>, worktreePath: string | null): boolean =>
+const correlatedRun = (
+  links: ReadonlyArray<T3Link>,
+  worktreePath: string | null,
+  node: string | undefined,
+): boolean =>
+  node !== undefined &&
   worktreePath !== null &&
   links.some(
     (link) =>
       (link.targetKind === "run" || link.targetKind === "child_run") &&
-      link.worktreePath === worktreePath,
+      link.worktreePath === worktreePath &&
+      link.node === node,
   );
 
 /** Builds the observational graph. An unavailable source never concludes the activity. */
@@ -247,31 +263,30 @@ export function makeObserveT4(reader: T4Reader): ObserveT4 {
           links.find((item) => item.worktreePath === worktreePath) ??
           links.find((item) => item.targetKind === "worktree" && item.externalId === worktreePath);
         if (link === undefined) return [];
-        const runId =
-          links.find(
-            (item) =>
-              (item.targetKind === "run" || item.targetKind === "child_run") &&
-              item.worktreePath === worktreePath,
-          )?.externalId ?? worktreePath;
-        return readLocalCiArtifacts(worktreePath, link.node, runId);
+        const run = runOnPath(links, worktreePath);
+        if (run === undefined || run.node !== link.node) return [];
+        return readLocalCiArtifacts(worktreePath, link.node, run.externalId);
       });
       const listed = yield* reader.terminals.pipe(Effect.catchCause(() => Effect.succeed([])));
-      const terminals = listed.map((summary) => {
+      const terminals = listed.flatMap((summary) => {
         const projected = projectTerminalSummary(summary);
         const node = nodeOf(links, projected.worktreePath);
-        const correlated = correlatedRun(links, projected.worktreePath);
-        return {
-          node: node ?? "unlinked",
-          terminalId: projected.terminalId,
-          cwd: projected.cwd,
-          worktreePath: projected.worktreePath ?? "",
-          status: projected.status,
-          exitCode: projected.exitCode,
-          hasRunningSubprocess: projected.hasRunningSubprocess,
-          observedAt: now,
-          readable: node !== undefined,
-          verification: correlated ? ("verified" as const) : ("declared" as const),
-        };
+        if (node === undefined) return [];
+        const correlated = correlatedRun(links, projected.worktreePath, node);
+        return [
+          {
+            node,
+            terminalId: projected.terminalId,
+            cwd: projected.cwd,
+            worktreePath: projected.worktreePath ?? "",
+            status: projected.status,
+            exitCode: projected.exitCode,
+            hasRunningSubprocess: projected.hasRunningSubprocess,
+            observedAt: now,
+            readable: true,
+            verification: correlated ? ("verified" as const) : ("declared" as const),
+          },
+        ];
       });
       const policies: Array<T4Capture["policies"][number]> = [];
       const capabilities: Array<T4Capture["capabilities"][number]> = [];
@@ -305,15 +320,23 @@ export function makeObserveT4(reader: T4Reader): ObserveT4 {
           });
         }
       }
-      const ci = [...localCi, ...(reader.ciArtifacts ?? [])].map((artifact) => ({
-        node: artifact.node,
-        runId: artifact.runId,
-        artifactSha256: reader.sha256(artifact.bytes),
-        sourceRef: artifact.sourceRef,
-        observedAt: now,
-        readable: true,
-        verification: "verified" as const,
-      }));
+      const ci = [...localCi, ...(reader.ciArtifacts ?? [])].map((artifact) => {
+        const correlated = links.some(
+          (link) =>
+            (link.targetKind === "run" || link.targetKind === "child_run") &&
+            link.externalId === artifact.runId &&
+            link.node === artifact.node,
+        );
+        return {
+          node: artifact.node,
+          runId: artifact.runId,
+          artifactSha256: reader.sha256(artifact.bytes),
+          sourceRef: artifact.sourceRef,
+          observedAt: now,
+          readable: true,
+          verification: correlated ? ("verified" as const) : ("declared" as const),
+        };
+      });
       return {
         git,
         ci,
@@ -333,11 +356,10 @@ export function sensitiveOperationAllowed(
     readonly status: string;
   }>,
   required: string,
-  provider?: string,
+  provider: string,
 ): boolean {
   const match = capabilities.find(
-    (item) =>
-      item.capability === required && (provider === undefined || item.provider === provider),
+    (item) => item.capability === required && item.provider === provider,
   );
   return hermesCapabilityAllowed(match?.status);
 }

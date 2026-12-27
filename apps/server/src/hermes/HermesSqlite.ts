@@ -380,6 +380,8 @@ function verifyBackup(
         inspected = temporary;
       } catch {
         problems.push("unreadable");
+        NodeFS.rmSync(temporary, { force: true });
+        temporary = undefined;
       }
     }
   }
@@ -392,6 +394,7 @@ function verifyBackup(
     } else problems.push(...contentProblems(inspected, manifest.value));
   }
   if (temporary !== undefined) NodeFS.rmSync(temporary, { force: true });
+  NodeFS.rmSync(`${target.database}.decrypting`, { force: true });
   return { manifest: manifest.value, valid: problems.length === 0, problems };
 }
 
@@ -692,7 +695,39 @@ function recordInterruptedApprovals(db: NodeSqlite.DatabaseSync, nowIso: string)
       continue;
     }
     const id = `iap-${row.id}`;
-    if (known.has(`${row.project_id}:${id}`)) continue;
+    if (known.has(`${row.project_id}:${id}`)) {
+      const stored = db
+        .prepare(
+          "SELECT data_json FROM hermes_interrupted_approvals WHERE project_id = ? AND id = ?",
+        )
+        .get(row.project_id, id) as { data_json: string } | undefined;
+      if (stored !== undefined) {
+        const previous = JSON.parse(stored.data_json) as {
+          state?: string;
+          revision?: number;
+        };
+        if (previous.state === "revalidated") {
+          db.prepare(
+            "UPDATE hermes_interrupted_approvals SET data_json = ? WHERE project_id = ? AND id = ?",
+          ).run(
+            JSON.stringify({
+              id,
+              p: row.project_id,
+              approvalId: row.id,
+              node: approval.node ?? "",
+              revision: Number(row.revision),
+              interruptedAt: nowIso,
+              state: "interrupted",
+              by: "Hermes",
+              account: "server",
+            }),
+            row.project_id,
+            id,
+          );
+        }
+      }
+      continue;
+    }
     insert.run(
       row.project_id,
       id,
@@ -790,11 +825,20 @@ export function openHermesDatabase(
         }
         decrypted = `${source}.decrypting`;
         NodeFS.rmSync(decrypted, { force: true });
-        decryptHermesBackupFile(`${source}.enc`, decrypted, passphrase);
-        source = decrypted;
+        try {
+          decryptHermesBackupFile(`${source}.enc`, decrypted, passphrase);
+          source = decrypted;
+        } catch (cause) {
+          NodeFS.rmSync(decrypted, { force: true });
+          throw cause;
+        }
       }
-      const rows = readProjectRows(source, projectId);
-      if (decrypted !== undefined) NodeFS.rmSync(decrypted, { force: true });
+      let rows: ReturnType<typeof readProjectRows>;
+      try {
+        rows = readProjectRows(source, projectId);
+      } finally {
+        if (decrypted !== undefined) NodeFS.rmSync(decrypted, { force: true });
+      }
       const answers = reconcileLinks ? askLinks(rows.links, reconcileLinks) : [];
       return inTransaction(db, () => {
         const lineageId = replaceProject(db, projectId, rows);

@@ -3641,7 +3641,6 @@ const layerHermesWsRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
             Effect.orElseSucceed(() => null),
           ),
         managedCeiling,
-        ciArtifacts: [],
         sha256: (bytes) => NodeCrypto.createHash("sha256").update(bytes).digest("hex"),
       });
       return makeHermesRpcHandlers(hermes, session, dispatchToThread, observeT3, observeT4);

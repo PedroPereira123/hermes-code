@@ -390,9 +390,11 @@ const attackPages = (server: Server, decision: Json): Readonly<Record<string, st
     "/keepalive": `<script>window.__attack = fetch(${JSON.stringify(`${server.origin}/api/hermes`)}, { method: "POST", keepalive: true, credentials: "include" }).then(() => ({ ok: true }), (error) => ({ ok: false, error: String(error) }));</script>`,
     "/beacon": `<script>window.__attack = navigator.sendBeacon(${JSON.stringify(`${server.origin}/api/hermes`)}, "sintetico");</script>`,
     "/sw": `<script>window.__attack = navigator.serviceWorker.register("/sw.js").then(async (registration) => {
+      await navigator.serviceWorker.ready;
+      const controlling = Boolean(navigator.serviceWorker.controller);
       const intercepted = await fetch(${JSON.stringify(`${server.origin}/api/hermes`)}, { method: "POST", credentials: "include" }).then(() => true, () => false);
-      return { registered: true, active: Boolean(registration.active), intercepted };
-    }, (error) => ({ registered: false, error: String(error), intercepted: false }));</script>`,
+      return { registered: true, active: Boolean(registration.active), controlling, intercepted };
+    }, (error) => ({ registered: false, error: String(error), controlling: false, intercepted: false }));</script>`,
     "/worker": `<script>window.__attack = new Promise((resolve, reject) => {
       const code = new Blob([${worker}], { type: "text/javascript" });
       const worker = new Worker(URL.createObjectURL(code));
@@ -728,8 +730,16 @@ describe.skipIf(!NodeFS.existsSync(BIN) || !NodeFS.existsSync(WEB_INDEX))(
           const swAttack = (await sw.evaluate("window.__attack")) as {
             intercepted?: boolean;
             registered?: boolean;
+            controlling?: boolean;
+            error?: string;
           };
-          expect(swAttack.intercepted).toBe(false);
+          if (swAttack.registered) {
+            expect(swAttack.controlling).toBe(true);
+            expect(swAttack.intercepted).toBe(false);
+          } else {
+            expect(swAttack.registered).toBe(false);
+            expect(String(swAttack.error)).toMatch(/SecurityError|TypeError|NotSupportedError/);
+          }
           expect(await readDelivery(rpc, second)).toEqual(UNDECIDED);
 
           expect(await readDelivery(rpc, second)).toEqual(UNDECIDED);

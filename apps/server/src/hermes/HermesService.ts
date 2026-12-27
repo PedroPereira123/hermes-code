@@ -2302,7 +2302,10 @@ export function makeLiveHermesService(
     context.state.ciEvidence = mergeObserved<CiEvidence>(
       context.state.ciEvidence,
       capture.ci,
-      (left, right) => left.runId === right.runId && left.node === right.node,
+      (left, right) =>
+        left.runId === right.runId &&
+        left.node === right.node &&
+        left.sourceRef === right.sourceRef,
       "cev",
       context,
     );
