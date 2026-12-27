@@ -10,6 +10,8 @@ import type {
   HermesEvent,
   HermesNode,
   InterruptedApproval,
+  MemorySource,
+  SourceObservation,
   Link,
   Milestone,
   Project,
@@ -150,6 +152,8 @@ export interface HermesTransaction {
   readonly runtimePolicies: EntityRepository<RuntimePolicy>;
   readonly providerCapabilities: EntityRepository<ProviderCapability>;
   readonly interruptedApprovals: EntityRepository<InterruptedApproval>;
+  readonly memorySources: EntityRepository<MemorySource>;
+  readonly sourceObservations: EntityRepository<SourceObservation>;
   readonly links: EntityRepository<Link>;
   readonly events: EventRepository;
   readonly idempotency: IdempotencyRepository;

@@ -18,7 +18,7 @@ import { HERMES_WS_METHODS } from "@t3tools/contracts/hermesRpc";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 
-import { SECRETS, dumpRows, temporaryDirectory } from "./HermesTestSupport.ts";
+import { SECRETS, dumpRows, fingerprint, temporaryDirectory } from "./HermesTestSupport.ts";
 
 const BIN = NodePath.resolve(import.meta.dirname, "../../dist/bin.mjs");
 const SYSTEM_VARIABLES = [
@@ -67,6 +67,19 @@ const hermesFiles = (base: string) =>
     .map((name) => NodePath.join(stateDirOf(base), name))
     .filter((path) => NodeFS.statSync(path).isFile());
 
+/** A synthetic vault outside the state of the server, which must stay exactly as it is. */
+const vaultRootOf = (base: string) => NodePath.join(base, "vaults");
+function writeVault(base: string): void {
+  const notes = NodePath.join(vaultRootOf(base), "Vault Sintético", "Notas");
+  NodeFS.mkdirSync(notes, { recursive: true });
+  NodeFS.writeFileSync(
+    NodePath.join(notes, "..", ".hermes-synthetic.json"),
+    JSON.stringify({ synthetic: true }),
+  );
+  NodeFS.writeFileSync(NodePath.join(notes, "decisao.md"), "# Decisão sintética\n");
+  NodeFS.writeFileSync(NodePath.join(notes, "credencial.md"), `chave ${SECRETS.github}\n`);
+}
+
 /** Built from nothing, so no credential or setting of the host reaches the server. */
 function isolatedEnvironment(host: NodeJS.ProcessEnv, base: string): Record<string, string> {
   const system = SYSTEM_VARIABLES.flatMap((name) => {
@@ -82,6 +95,7 @@ function isolatedEnvironment(host: NodeJS.ProcessEnv, base: string): Record<stri
     T3CODE_TELEMETRY_ENABLED: "false",
     T3CODE_DISABLE_AUTO_UPDATE: "true",
     T3CODE_ISOLATED_ENVIRONMENT: "1",
+    HERMES_SYNTHETIC_SOURCES_ROOT: vaultRootOf(base),
     HOME: profile,
     USERPROFILE: profile,
     APPDATA: NodePath.join(profile, "roaming"),
@@ -384,6 +398,31 @@ async function followSessions(
   return String(evidence.id);
 }
 
+/** BY-09: only an authorized source is read, and what it cannot serve is declared. */
+async function observeSources({ read, write, create }: Client) {
+  const authorize = (label: string, vault: string) =>
+    create("memorySourcesAuthorize", { label, vault, scope: ["Notas"] });
+  const source = await authorize("Notas sintéticas", "Vault Sintético");
+  const { record } = await write("memorySourcesObserve", { id: source });
+  expect(record).toMatchObject({ state: "authorized", availability: "available" });
+  const missing = await authorize("Fonte ausente", "Vault Ausente");
+  expect((await write("memorySourcesObserve", { id: missing })).record).toMatchObject({
+    availability: "unavailable",
+    reason: "not_found",
+  });
+  await write("memorySourcesRevoke", { id: missing });
+  const { sources, observations } = await read("memorySourcesList");
+  expect(sources.map(({ record: item }: Json) => item.state)).toEqual(["authorized", "revoked"]);
+  expect(observations.map(({ record: item }: Json) => item)).toMatchObject([
+    {
+      path: "Notas/decisao.md",
+      state: "observed",
+      sha256: NodeCrypto.createHash("sha256").update("# Decisão sintética\n").digest("hex"),
+    },
+    { path: "Notas/credencial.md", state: "omitted", reason: "residual_secret: provider_token" },
+  ]);
+}
+
 /** A8: one person takes a whole project from its creation to its formal conclusion. */
 async function completeProject(
   client: Client,
@@ -503,6 +542,7 @@ async function completeProject(
 
   const candidate = await followSessions(client, { ...place, node: w3, manifest: briefing });
 
+  await observeSources(client);
   await write("snapshotsCreate", { data: { label: "Entrega" } });
   const { backupId } = await write("backupCreate");
   expect(await read("backupVerify", { backupId })).toMatchObject({ valid: true, problems: [] });
@@ -523,6 +563,7 @@ async function completeProject(
     runtimePolicy: await read("runtimePolicyGet"),
     capabilities: await read("capabilitiesList"),
     interruptedApprovals: await read("interruptedApprovalsList"),
+    memorySources: await read("memorySourcesList"),
     events: (await read("eventsList", { limit: 200 })).events as ReadonlyArray<Json>,
   };
 }
@@ -602,6 +643,7 @@ async function readProjectBack({ succeed, read, refresh }: Client, before: Compl
   expect(await read("runtimePolicyGet")).toEqual(before.runtimePolicy);
   expect(await read("capabilitiesList")).toEqual(before.capabilities);
   expect(await read("interruptedApprovalsList")).toEqual(before.interruptedApprovals);
+  expect(await read("memorySourcesList")).toEqual(before.memorySources);
   expect(await read("backupVerify", { backupId })).toMatchObject({ valid: true, problems: [] });
 }
 
@@ -632,6 +674,14 @@ async function restoreLive({ position, send, read, write }: Client, before: Comp
   expect(restored).toMatchObject(content);
   expect(restored.nodes).toHaveLength(3);
   expect(restored.lineageId).toBe(report.lineageId);
+  // An authorization does not come back from a backup.
+  expect(await read("memorySourcesList")).toMatchObject({
+    sources: [
+      { record: { state: "revoked", reason: "restored_requires_authorization" } },
+      { record: { state: "revoked" } },
+    ],
+    observations: [],
+  });
   expect(await send("nodesGet", { projectId: PROJECT, id: extra.record.id })).toMatchObject({
     ok: false,
     error: { _tag: "HermesNotFoundError" },
@@ -669,6 +719,8 @@ describe.skipIf(!NodeFS.existsSync(BIN))("built server, two runs", () => {
     Effect.gen(function* () {
       const base = yield* temporaryDirectory;
       const journal: Journal = { tags: new Set(), answers: [] };
+      writeVault(base);
+      const vault = fingerprint(vaultRootOf(base));
 
       const completed = yield* Effect.scoped(
         Effect.gen(function* () {
@@ -711,7 +763,8 @@ describe.skipIf(!NodeFS.existsSync(BIN))("built server, two runs", () => {
       expect(leaking.map((path) => NodePath.basename(path))).toEqual([]);
 
       expect([...journal.tags].toSorted()).toEqual(Object.values(HERMES_WS_METHODS).toSorted());
-      expect(journal.tags.size).toBe(45);
+      expect(journal.tags.size).toBe(49);
+      expect(fingerprint(vaultRootOf(base))).toEqual(vault);
     }),
   );
 });

@@ -47,6 +47,10 @@ export const STATE_VALUES = {
   runtimeMode: ["approval-required", "auto-accept-edits", "auto", "full-access"],
   capabilityStatus: ["unknown", "absent", "homologated"],
   interruptedApprovalState: ["interrupted", "revalidated"],
+  memorySourceKind: ["vault"],
+  memorySourceState: ["authorized", "revoked"],
+  memorySourceAvailability: ["unchecked", "available", "unavailable"],
+  sourceObservationState: ["observed", "omitted"],
 };
 
 const snapshotNode = obj({
@@ -284,6 +288,19 @@ export const SCHEMA: Readonly<Record<Collection, Fields>> = {
   interruptedApprovals: {
     ...values("id", "p", "approvalId", "node", "revision", "interruptedAt", "by", "account"),
     state: en(STATE_VALUES.interruptedApprovalState),
+  },
+  memorySources: {
+    ...values("id", "p", "label", "vault", "reason", "checkedAt", "at", "by", "account"),
+    ...values("revokedAt", "revokedBy", "revokedAccount"),
+    scope: scalars,
+    kind: en(STATE_VALUES.memorySourceKind),
+    state: en(STATE_VALUES.memorySourceState),
+    availability: en(STATE_VALUES.memorySourceAvailability),
+  },
+  sourceObservations: {
+    ...values("id", "p", "source", "path", "sha256", "bytes", "observedAt", "reason"),
+    ...values("checkedAt", "by", "account"),
+    state: en(STATE_VALUES.sourceObservationState),
   },
 };
 

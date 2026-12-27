@@ -54,6 +54,8 @@ export const makeHermesRpcHandlers = (
       hermes.capabilitiesList(session, input),
     [HERMES_WS_METHODS.interruptedApprovalsList]: (input: Input<"interruptedApprovalsList">) =>
       hermes.interruptedApprovalsList(session, input),
+    [HERMES_WS_METHODS.memorySourcesList]: (input: Input<"memorySourcesList">) =>
+      hermes.memorySourcesList(session, input),
     [HERMES_WS_METHODS.projectsCreate]: (input: Input<"projectsCreate">) =>
       hermes.projectsCreate(session, input),
     [HERMES_WS_METHODS.projectsUpdate]: (input: Input<"projectsUpdate">) =>
@@ -108,5 +110,11 @@ export const makeHermesRpcHandlers = (
       hermes.linksCaptureEvidence(session, input),
     [HERMES_WS_METHODS.handoffsCreate]: (input: Input<"handoffsCreate">) =>
       hermes.handoffsCreate(session, input),
+    [HERMES_WS_METHODS.memorySourcesAuthorize]: (input: Input<"memorySourcesAuthorize">) =>
+      hermes.memorySourcesAuthorize(session, input),
+    [HERMES_WS_METHODS.memorySourcesRevoke]: (input: Input<"memorySourcesRevoke">) =>
+      hermes.memorySourcesRevoke(session, input),
+    [HERMES_WS_METHODS.memorySourcesObserve]: (input: Input<"memorySourcesObserve">) =>
+      hermes.memorySourcesObserve(session, input),
   };
 };

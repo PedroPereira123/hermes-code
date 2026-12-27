@@ -75,7 +75,7 @@ const twoProjects = Effect.fn("twoProjects")(function* () {
 type Seeded = Effect.Success<ReturnType<typeof twoProjects>>;
 
 describe("every method", () => {
-  it.effect("creates, reads, changes, and deletes through all 45 methods", () =>
+  it.effect("creates, reads, changes, and deletes through all 49 methods", () =>
     Effect.gen(function* () {
       const { service } = yield* openHermes();
       const client = makeClient(service, "p1");
@@ -258,6 +258,20 @@ describe("every method", () => {
         ],
       });
       expect(yield* read("interruptedApprovalsList")).toEqual({ approvals: [] });
+      const source = recordId(
+        yield* write("memorySourcesAuthorize", {
+          data: { label: "Notas", vault: "Vault", scope: ["Notas"] },
+        }),
+      );
+      // Nothing can read a source in this test, so it is declared as unavailable.
+      expect(yield* write("memorySourcesObserve", { id: source })).toMatchObject({
+        value: { record: { availability: "unavailable", reason: "source_reader_missing" } },
+      });
+      yield* write("memorySourcesRevoke", { id: source });
+      expect(yield* read("memorySourcesList")).toMatchObject({
+        sources: [{ record: { id: source, state: "revoked", revokedBy: AUTHORSHIP } }],
+        observations: [],
+      });
 
       const backup = yield* write("backupCreate");
       yield* client.refresh();

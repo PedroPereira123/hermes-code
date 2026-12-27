@@ -97,6 +97,7 @@ const T3_LINK_STATE = ["active", "orphan", "unavailable"];
 const RUNTIME_MODE = ["approval-required", "auto-accept-edits", "auto", "full-access"];
 const CAPABILITY_STATUS = ["unknown", "absent", "homologated"];
 const INTERRUPTED_APPROVAL_STATE = ["interrupted", "revalidated"];
+const MEMORY_SOURCE_AVAILABILITY = ["unchecked", "available", "unavailable"];
 
 const transitions = (
   values: ReadonlyArray<EnumValue>,
@@ -555,6 +556,56 @@ export const HERMES_PERMISSIONS: Readonly<Record<HermesCollection, CollectionPol
       ...all("key", "id", "p"),
       ...all("server", "approvalId", "node", "revision", "interruptedAt"),
       state: transitions(INTERRUPTED_APPROVAL_STATE, never),
+      ...all("stamp", "by", "account"),
+    },
+    locks: [],
+    stamps: [{ action: "append", set: { by: "authorship", account: "subject" } }],
+  },
+  memorySources: {
+    rpcAccess: "human",
+    read: true,
+    create: true,
+    update: false,
+    delete: false,
+    acts: {
+      revoke: { access: "write", fields: ["state"] },
+      // It names no field, because a session never says what was read.
+      observe: { access: "write", fields: [] },
+    },
+    fields: {
+      ...all("key", "id", "p"),
+      ...all("fixed", "label", "vault", "scope"),
+      kind: transitions(["vault"], never),
+      // A revoked source never comes back. A person authorizes a new one.
+      state: transitions(
+        ["authorized", "revoked"],
+        (from, to) => from === "authorized" && to === "revoked",
+      ),
+      availability: transitions(MEMORY_SOURCE_AVAILABILITY, never),
+      ...all("server", "reason", "checkedAt"),
+      ...all("stamp", "at", "by", "account", "revokedAt", "revokedBy", "revokedAccount"),
+    },
+    locks: [],
+    stamps: [
+      { action: "create", set: { at: "now", by: "authorship", account: "subject" } },
+      {
+        action: "revoke",
+        to: "revoked",
+        set: { revokedAt: "now", revokedBy: "authorship", revokedAccount: "subject" },
+      },
+    ],
+  },
+  sourceObservations: {
+    rpcAccess: "read_only",
+    read: true,
+    create: false,
+    update: false,
+    delete: false,
+    acts: {},
+    fields: {
+      ...all("key", "id", "p"),
+      ...all("server", "source", "path", "sha256", "bytes", "observedAt", "reason", "checkedAt"),
+      state: transitions(["observed", "omitted"], never),
       ...all("stamp", "by", "account"),
     },
     locks: [],

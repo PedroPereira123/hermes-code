@@ -1,0 +1,915 @@
+# Non-publishing T5 Validation on free standard runners. No secrets, no releases, no packages.
+# Raw logs stay in the job output; artifacts only carry sanitized summaries and checksums.
+name: T5 Validation
+
+on:
+  push:
+    branches:
+      - t5/hermes-memory-sources
+  workflow_dispatch:
+    inputs:
+      refresh_lockfile:
+        description: Only regenerate pnpm-lock.yaml and upload it as an artifact
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: t5-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Usage: node -e "$SUMMARIZE_VITEST" <name> <output> <suite>=<exit code>=<report>...
+  # A filter that matches nothing still exits 0, so every suite must report passed tests.
+  SUMMARIZE_VITEST: |
+    const fs = require("node:fs");
+    const [name, output, ...runs] = process.argv.slice(1);
+    const cleanText = (text) =>
+      String(text)
+        .replace(/(?:file:\/+)?(?:[A-Za-z]:)?[\\/]+(?:home[\\/]+runner|Users[\\/]+[^\\/\s"'`:]+)/gi, "<home>")
+        .replace(/(?:file:\/+)?\b[A-Za-z]:[\\/]+a(?=[\\/])(?:[\\/]+[^\\/\s"'`:]+){0,2}/gi, "<workspace>");
+    const suites = runs.map((run) => {
+      const [suite, exitCode, file] = run.split("=");
+      let report;
+      try {
+        report = JSON.parse(fs.readFileSync(file, "utf8"));
+      } catch {
+        return { suite, ok: false, exitCode: Number(exitCode), reason: "no report" };
+      }
+      const tests = report.testResults.flatMap((result) => result.assertionResults);
+      const skippedPowerShell = suite.startsWith("setup-")
+        ? tests.filter((t) => !["passed", "failed"].includes(t.status) && /PowerShell/.test(t.fullName)).length
+        : 0;
+      const counts = {
+        files: report.testResults.length,
+        total: report.numTotalTests,
+        passed: report.numPassedTests,
+        failed: report.numFailedTests,
+        skipped: report.numPendingTests + report.numTodoTests,
+      };
+      const ok =
+        exitCode === "0" && report.success && counts.total > 0 && counts.passed > 0 &&
+        counts.failed === 0 && skippedPowerShell === 0;
+      const failures = tests.filter((t) => t.status === "failed").map((t) => cleanText(t.fullName)).slice(0, 50);
+      return { suite, ok, exitCode: Number(exitCode), ...counts, skippedPowerShell, failures };
+    });
+    const sum = (key) => suites.reduce((total, suite) => total + (suite[key] ?? 0), 0);
+    const status = suites.length > 0 && suites.every((suite) => suite.ok) ? "PASS" : "FAIL";
+    const totals = Object.fromEntries(["files", "total", "passed", "failed", "skipped"].map((key) => [key, sum(key)]));
+    const summary = { name, status, ...totals, suites };
+    fs.writeFileSync(output, JSON.stringify(summary, null, 2) + "\n");
+    console.log(JSON.stringify(summary, null, 2));
+    process.exitCode = status === "PASS" ? 0 : 1;
+
+jobs:
+  lockfile-refresh:
+    name: Refresh lockfile
+    if: (github.event_name == 'workflow_dispatch' && inputs.refresh_lockfile == true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[refresh-lockfile]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+
+      - name: Regenerate the lockfile
+        run: |
+          set -euo pipefail
+          vp install --no-frozen-lockfile --lockfile-only
+          grep -q '^  packages/hermes-core:$' pnpm-lock.yaml
+          git diff --stat -- pnpm-lock.yaml
+
+      - name: Upload lockfile
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t5-lockfile
+          path: pnpm-lock.yaml
+          if-no-files-found: error
+
+  boundaries:
+    name: Protected paths
+    if: (github.event_name != 'workflow_dispatch' || inputs.refresh_lockfile != true) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[refresh-lockfile]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+
+      - name: Compare with the approved candidate of T4
+        env:
+          BASE: be798a869033c54d82ea5be300889685d2bb7332
+        run: |
+          set -euo pipefail
+          mkdir -p t5-summary
+          git fetch --no-tags --depth=1 origin "$BASE"
+          git diff --no-renames --name-only -z "$BASE" HEAD |
+            node scripts/hermes/protected-paths.ts t5-summary/boundaries-summary.json
+
+      - name: Upload summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t5-summary-boundaries
+          path: t5-summary/boundaries-summary.json
+          if-no-files-found: warn
+
+  checks:
+    name: Checks
+    if: (github.event_name != 'workflow_dispatch' || inputs.refresh_lockfile != true) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[refresh-lockfile]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        id: setup
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Check unused code
+        id: knip
+        run: vp run knip:check
+
+      - name: Check i18n catalogs
+        id: i18n
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: vp run i18n:check
+
+      - name: Check (format, lint and typecheck with Effect diagnostics)
+        id: check
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: vpr check
+
+      - name: Summarize
+        if: always()
+        env:
+          KNIP: ${{ steps.knip.outcome }}
+          I18N: ${{ steps.i18n.outcome }}
+          CHECK: ${{ steps.check.outcome }}
+        run: |
+          set -euo pipefail
+          mkdir -p t5-summary
+          node -e '
+            const read = (outcome) => ({ success: "PASS", failure: "FAIL" })[outcome] ?? "BLOCKED";
+            const { KNIP, I18N, CHECK } = process.env;
+            const checks = { "knip:check": read(KNIP), "i18n:check": read(I18N), "vpr check": read(CHECK) };
+            const results = Object.values(checks);
+            const status = ["FAIL", "BLOCKED"].find((value) => results.includes(value)) ?? "PASS";
+            const summary = { name: "checks", status, checks };
+            require("node:fs").writeFileSync("t5-summary/checks-summary.json", JSON.stringify(summary, null, 2) + "\n");
+            console.log(summary);
+          '
+
+      - name: Upload summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t5-summary-checks
+          path: t5-summary/checks-summary.json
+          if-no-files-found: warn
+
+  hermes-core:
+    name: hermes-core (${{ matrix.os }})
+    if: (github.event_name != 'workflow_dispatch' || inputs.refresh_lockfile != true) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[refresh-lockfile]'))
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+ (Ubuntu)
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Setup Vite+ (Windows)
+        if: runner.os == 'Windows'
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Install (Windows)
+        if: runner.os == 'Windows'
+        run: vp install --frozen-lockfile
+
+      - name: Test the package and its boundary rule
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          if [[ "$RUNNER_OS" == Windows ]]; then root="$(cygpath -m "$PWD")"; fi
+          mkdir -p t5-raw t5-summary
+          runs=()
+          suite() {
+            local name="$1" dir="$2" status=0
+            shift 2
+            (cd "$dir" && vp test run "$@" --reporter=verbose --reporter=json \
+              --outputFile.json="$root/t5-raw/$name.json") || status=$?
+            runs+=("$name=$status=t5-raw/$name.json")
+          }
+          suite hermes-core packages/hermes-core
+          suite boundary-rule oxlint-plugin-t3code rules/no-hermes-core-runtime-imports.test.ts
+          node -e "$SUMMARIZE_VITEST" hermes-core t5-summary/hermes-core-summary.json "${runs[@]}"
+
+      - name: Upload summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t5-summary-hermes-core-${{ matrix.os }}
+          path: t5-summary/hermes-core-summary.json
+          if-no-files-found: warn
+
+  contracts-auth:
+    name: Contracts and authorization
+    if: (github.event_name != 'workflow_dispatch' || inputs.refresh_lockfile != true) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[refresh-lockfile]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Test the contracts, the authorization, and the mutation runner
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          mkdir -p t5-raw t5-summary
+          runs=()
+          suite() {
+            local name="$1" dir="$2" status=0
+            shift 2
+            (cd "$dir" && vp test run "$@" --reporter=verbose --reporter=json \
+              --outputFile.json="$root/t5-raw/$name.json") || status=$?
+            runs+=("$name=$status=t5-raw/$name.json")
+          }
+          suite contracts packages/contracts
+          suite rpc-authorization apps/server src/auth/RpcAuthorization.test.ts
+          suite permission-table apps/server src/hermes/permissionTable.test.ts
+          suite hermes-rpc-auth apps/server src/hermes/hermesRpcAuth.test.ts
+          suite preview-origin-guard apps/server src/hermes/previewOriginGuard.test.ts
+          suite server-browser-by11 apps/server src/hermes/previewOriginGuardServerBrowser.test.ts
+          suite mutation-runner scripts --config ../vite.config.ts --dir . \
+            hermes/mutation-runner.test.ts hermes/mutation-catalogs.test.ts
+          node -e "$SUMMARIZE_VITEST" contracts-auth t5-summary/contracts-auth-summary.json "${runs[@]}"
+
+      - name: Upload summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t5-summary-contracts-auth
+          path: t5-summary/contracts-auth-summary.json
+          if-no-files-found: warn
+
+  mutations:
+    name: Mutations (${{ matrix.catalog }})
+    if: (github.event_name != 'workflow_dispatch' || inputs.refresh_lockfile != true) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[refresh-lockfile]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      # Every catalog always runs, so a survivor in one never hides the result of another.
+      fail-fast: false
+      matrix:
+        # The catalog of T4 raises the schema that T5 raised, so its anchors follow the new number.
+        catalog: [t2-mutations, t3-mutations, t4-mutations-on-v6, t5-mutations]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Run the mutations
+        env:
+          CATALOG: ${{ matrix.catalog }}
+        run: |
+          set -euo pipefail
+          node scripts/hermes/mutation-runner.mjs \
+            --catalog "scripts/hermes/$CATALOG.json" \
+            --output "t5-summary/$CATALOG-summary.json"
+
+      - name: Upload summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t5-summary-${{ matrix.catalog }}
+          path: t5-summary/${{ matrix.catalog }}-summary.json
+          if-no-files-found: warn
+
+  hermes-web:
+    name: Hermes panel (web)
+    if: (github.event_name != 'workflow_dispatch' || inputs.refresh_lockfile != true) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[refresh-lockfile]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Build the web app
+        run: |
+          set -euo pipefail
+          vp run --filter @t3tools/web build
+          test -f apps/web/dist/index.html
+
+      - name: Check the web app's startup chunk budget
+        run: node apps/web/scripts/verify-eager-chunks.ts
+
+      # Same browser setup as test_web in ci.yml.
+      - name: Install Chromium for web browser tests
+        run: node apps/web/node_modules/playwright/cli.js install --only-shell chromium
+
+      - name: Install missing Chromium system dependencies
+        run: |
+          set -euo pipefail
+          browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            node apps/web/node_modules/playwright/cli.js install-deps chromium
+          fi
+
+      - name: Boot the built web client
+        run: timeout -k 10 3m node apps/web/scripts/verify-built-boot.ts
+
+      - name: Test the Hermes panel
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          mkdir -p t5-raw t5-summary
+          runs=()
+          suite() {
+            local name="$1" dir="$2" status=0
+            shift 2
+            (cd "$dir" && vp test run "$@" --reporter=verbose --reporter=json \
+              --outputFile.json="$root/t5-raw/$name.json") || status=$?
+            runs+=("$name=$status=t5-raw/$name.json")
+          }
+          suite hermes-web-unit apps/web --project unit src/hermes/hermesRpc.test.ts
+          suite hermes-web-browser apps/web --project browser \
+            src/hermes/HermesManagementPage.browser.test.tsx \
+            src/components/sidebar/mainAppLocation.browser.test.tsx
+          node -e "$SUMMARIZE_VITEST" hermes-web t5-summary/hermes-web-summary.json "${runs[@]}"
+
+      - name: Upload summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t5-summary-hermes-web
+          path: t5-summary/hermes-web-summary.json
+          if-no-files-found: warn
+
+  hermes-server:
+    name: Hermes server (${{ matrix.os }})
+    if: (github.event_name != 'workflow_dispatch' || inputs.refresh_lockfile != true) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[refresh-lockfile]'))
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+ (Ubuntu)
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Setup Vite+ (Windows)
+        if: runner.os == 'Windows'
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Install (Windows)
+        if: runner.os == 'Windows'
+        run: vp install --frozen-lockfile
+
+      # The panel's test skips without either build, so both must be there.
+      - name: Build the web app and the server
+        run: |
+          set -euo pipefail
+          vp run --filter @t3tools/web build
+          vp run --filter t3 build:bundle
+          test -f apps/web/dist/index.html
+          test -f apps/server/dist/bin.mjs
+
+      # The BY-11 barrier is proven in a real browser on both systems, and fails without one.
+      - name: Install Chromium for the preview barrier
+        run: node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+
+      - name: Install missing Chromium system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            node apps/server/node_modules/playwright-core/cli.js install-deps chromium
+          fi
+
+      - name: Test the persistence, the service, and the built server
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          if [[ "$RUNNER_OS" == Windows ]]; then root="$(cygpath -m "$PWD")"; fi
+          mkdir -p t5-raw t5-summary
+          runs=()
+          suite() {
+            local name="$1" dir="$2" status=0
+            shift 2
+            (cd "$dir" && vp test run "$@" --reporter=verbose --reporter=json \
+              --outputFile.json="$root/t5-raw/$name.json") || status=$?
+            runs+=("$name=$status=t5-raw/$name.json")
+          }
+          suite hermes-persistence apps/server src/hermes/HermesPersistence.test.ts
+          suite hermes-service apps/server src/hermes/HermesService.test.ts
+          suite hermes-git-observer apps/server src/hermes/hermesGitObserver.test.ts
+          suite hermes-governance apps/server src/hermes/hermesGovernance.test.ts
+          suite hermes-terminal-observer apps/server src/hermes/hermesTerminalObserver.test.ts
+          suite hermes-source-reader apps/server src/hermes/hermesSourceReader.test.ts
+          suite hermes-t5-sources apps/server src/hermes/hermesT5Sources.test.ts
+          suite hermes-by05 apps/server src/hermes/hermesBy05.test.ts
+          suite hermes-t4-governance apps/server src/hermes/hermesT4Governance.test.ts
+          suite hermes-backup-crypto apps/server src/hermes/HermesBackupCrypto.test.ts
+          suite hermes-context-briefing apps/server src/hermes/HermesContextBriefing.integration.test.ts
+          suite hermes-continuity apps/server src/hermes/HermesContinuity.integration.test.ts
+          HERMES_LOAD_METRICS_PATH="$root/t5-summary/hermes-load-metrics.json" \
+            suite hermes-real-server apps/server src/hermes/HermesRealServer.integration.test.ts
+          suite hermes-wave4-e2e apps/server src/hermes/HermesWave4E2E.integration.test.ts
+          suite hermes-by11-barrier apps/server src/hermes/HermesBy11Barrier.integration.test.ts
+          HERMES_UI_EVIDENCE_DIR="$root/t5-summary/screenshots" \
+            suite hermes-ui-by11 apps/server src/hermes/HermesUiBy11.integration.test.ts
+          node -e "$SUMMARIZE_VITEST" hermes-server t5-summary/hermes-server-summary.json "${runs[@]}"
+
+      - name: Upload summary, load metrics, and screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t5-summary-hermes-server-${{ matrix.os }}
+          path: t5-summary/
+          if-no-files-found: warn
+
+  t1-ubuntu-regression:
+    name: T1 server tests ${{ matrix.shard }}/4 (Ubuntu)
+    if: (github.event_name != 'workflow_dispatch' || inputs.refresh_lockfile != true) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[refresh-lockfile]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      # Same browser setup as test_server in ci.yml.
+      - name: Install Chromium for server browser integration tests
+        run: node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+
+      - name: Install missing Chromium system dependencies
+        run: |
+          set -euo pipefail
+          browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            node apps/server/node_modules/playwright-core/cli.js install-deps chromium
+          fi
+
+      - name: Test apps/server
+        timeout-minutes: 25
+        env:
+          T3CODE_TRANSFER_BUDGET_REPORT_PATH: ${{ runner.temp }}/t3code-transfer-budget.md
+          T3CODE_TRANSFER_BUDGET_RESULT_PATH: ${{ runner.temp }}/thread-transfer-result.json
+          T3CODE_TRANSFER_BUDGET_SCENARIOS_PATH: ${{ runner.temp }}/thread-transfer-scenarios.json
+          T3CODE_WIRE_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/t3code-wire-benchmark.md
+          T3CODE_WIRE_BENCHMARK_RESULT_PATH: ${{ runner.temp }}/wire-transfer-benchmark.json
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          mkdir -p t5-raw t5-summary
+          status=0
+          (cd apps/server && vp test run --shard "$SHARD/4" --reporter=verbose --reporter=json \
+            --outputFile.json="$root/t5-raw/server.json") || status=$?
+          node -e "$SUMMARIZE_VITEST" "t1-ubuntu-shard-$SHARD" "t5-summary/t1-ubuntu-shard-$SHARD-summary.json" \
+            "server-shard-$SHARD=$status=t5-raw/server.json"
+
+      - name: Upload summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t5-summary-t1-ubuntu-shard-${{ matrix.shard }}
+          path: t5-summary/t1-ubuntu-shard-${{ matrix.shard }}-summary.json
+          if-no-files-found: warn
+
+  t1-windows-regression:
+    name: T1 mandatory suites (Windows 2025)
+    if: (github.event_name != 'workflow_dispatch' || inputs.refresh_lockfile != true) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[refresh-lockfile]'))
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Install
+        run: vp install --frozen-lockfile
+
+      - name: Mandatory T1 suites
+        run: |
+          set -euo pipefail
+          root="$(cygpath -m "$PWD")"
+          mkdir -p t5-raw t5-summary
+          runs=()
+          suite() {
+            local name="$1" dir="$2" status=0
+            shift 2
+            echo "::group::$name"
+            (cd "$dir" && vp test run "$@" --reporter=verbose --reporter=json \
+              --outputFile.json="$root/t5-raw/$name.json") || status=$?
+            echo "::endgroup::"
+            runs+=("$name=$status=t5-raw/$name.json")
+          }
+
+          suite git-r01 apps/server src/vcs/GitVcsDriverCore.r01.test.ts
+          suite storage-r01 apps/server src/storageCleanup.test.ts -t R01
+          suite ws-worktree-removal apps/server src/ws.worktreeRemoval.test.ts
+          suite setup-conpty apps/server src/project/ProjectSetupScriptRunner.conpty.test.ts
+          suite setup-runner apps/server src/project/ProjectSetupScriptRunner.test.ts
+          suite spawn-worker apps/server src/process/SpawnWorker.test.ts
+          suite server-stop apps/server src/cli/serverStop.test.ts
+          suite launcher-client-stop apps/server src/cloud/serviceLauncherClient.test.ts -t "stops the server"
+          suite git-manager-deleted-worktree apps/server src/git/GitManager.test.ts -t "deleted-worktree"
+          suite rpc-authorization apps/server src/auth/RpcAuthorization.test.ts
+          suite runtime-layer apps/server src/orchestration-v2/runtimeLayer.test.ts
+          suite os-jank-isolated apps/server src/os-jank.test.ts -t isolated
+          suite shared-shell packages/shared src/shell.test.ts
+          suite thread-execution packages/client-runtime src/state/threadExecution.test.ts
+          suite web-confirm-unregister apps/web src/confirmMissingWorktreeUnregister.test.ts
+          suite contracts-all packages/contracts
+          suite compile-cache-script . scripts/lib/server-compile-cache.test.ts
+
+          test "${#runs[@]}" -eq 17
+          node -e "$SUMMARIZE_VITEST" t1-windows t5-summary/t1-windows-summary.json "${runs[@]}"
+
+      - name: Upload summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t5-summary-t1-windows
+          path: t5-summary/t1-windows-summary.json
+          if-no-files-found: warn
+
+  evidence:
+    name: Evidence
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.refresh_lockfile != true) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[refresh-lockfile]'))
+    needs:
+      - boundaries
+      - checks
+      - hermes-core
+      - contracts-auth
+      - mutations
+      - hermes-web
+      - hermes-server
+      - t1-ubuntu-regression
+      - t1-windows-regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download summaries
+        # With no artifact at all, every result below is recorded as BLOCKED.
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: t5-summary-*
+          path: t5-download
+
+      - name: Build sanitized evidence
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          mkdir -p t5-evidence
+          node <<'SCRIPT'
+          const fs = require("node:fs");
+          const needs = JSON.parse(process.env.NEEDS);
+          const expected = {
+            boundaries: "boundaries",
+            checks: "checks",
+            "hermes-core-ubuntu-latest": "hermes-core",
+            "hermes-core-windows-2025": "hermes-core",
+            "contracts-auth": "contracts-auth",
+            "t2-mutations": "mutations",
+            "t3-mutations": "mutations",
+            "t4-mutations-on-v6": "mutations",
+            "t5-mutations": "mutations",
+            "hermes-web": "hermes-web",
+            "hermes-server-ubuntu-latest": "hermes-server",
+            "hermes-server-windows-2025": "hermes-server",
+            "t1-ubuntu-shard-1": "t1-ubuntu-regression",
+            "t1-ubuntu-shard-2": "t1-ubuntu-regression",
+            "t1-ubuntu-shard-3": "t1-ubuntu-regression",
+            "t1-ubuntu-shard-4": "t1-ubuntu-regression",
+            "t1-windows": "t1-windows-regression",
+          };
+          const mutationTotals = {
+            "t2-mutations": 22,
+            "t3-mutations": 49,
+            "t4-mutations-on-v6": 14,
+            "t5-mutations": 26,
+          };
+          const inactive = [];
+          const statuses = ["PASS", "FAIL", "NOT_RUN", "BLOCKED"];
+
+          const cleanText = (text) =>
+            text
+              .replace(/(?:file:\/+)?(?:[A-Za-z]:)?[\\/]+(?:home[\\/]+runner|Users[\\/]+[^\\/\s"'`:]+)/gi, "<home>")
+              .replace(/(?:file:\/+)?\b[A-Za-z]:[\\/]+a(?=[\\/])(?:[\\/]+[^\\/\s"'`:]+){0,2}/gi, "<workspace>");
+          const clean = (value) => {
+            if (typeof value === "string") return cleanText(value);
+            if (Array.isArray(value)) return value.map(clean);
+            if (value === null || typeof value !== "object") return value;
+            return Object.fromEntries(Object.entries(value).map(([key, item]) => [cleanText(key), clean(item)]));
+          };
+          const read = (name) => {
+            const directory = `t5-download/t5-summary-${name}`;
+            try {
+              const [file] = fs
+                .readdirSync(directory)
+                .filter((entry) => entry.endsWith("-summary.json"));
+              const summary = clean(JSON.parse(fs.readFileSync(`${directory}/${file}`, "utf8")));
+              if (statuses.includes(summary.status)) return summary;
+              return { status: "BLOCKED", reason: "The summary has no valid status" };
+            } catch {
+              return { status: "BLOCKED", reason: "The job uploaded no summary" };
+            }
+          };
+
+          const problems = [];
+          const results = Object.entries(expected).map(([name, job]) => {
+            const summary = { ...read(name), name };
+            fs.writeFileSync(`t5-evidence/${name}-summary.json`, JSON.stringify(summary, null, 2) + "\n");
+            const { status, reason, files, total, passed, failed, skipped } = summary;
+            const wanted = mutationTotals[name];
+            if (wanted !== undefined) {
+              const { killed, targetsUnchanged, mutants } = summary;
+              const allKilled = Array.isArray(mutants) && mutants.every(({ outcome }) => outcome === "killed");
+              if (total !== wanted || killed !== wanted || mutants?.length !== wanted || !allKilled) {
+                problems.push(`${name}: ${killed ?? 0} of ${wanted} killed`);
+              }
+              if (targetsUnchanged !== true) problems.push(`${name}: the sources changed`);
+            }
+            return { name, job, jobResult: needs[job].result, status, reason, files, total, passed, failed, skipped };
+          });
+          // A job can fail after its summary says PASS, and only a placeholder may answer NOT_RUN.
+          for (const { name, status } of results) {
+            const allowed = inactive.includes(name) ? ["PASS", "NOT_RUN"] : ["PASS"];
+            if (!allowed.includes(status)) problems.push(`${name}: ${status}`);
+          }
+          for (const [job, { result }] of Object.entries(needs)) {
+            if (result !== "success") problems.push(`job ${job}: ${result}`);
+          }
+          // Only the known fields are copied, so nothing else can enter the evidence through here.
+          const metricChecks = {
+            writes: ({ writes }) => Number.isInteger(writes) && writes >= 200,
+            p50Ms: ({ p50Ms }) => Number.isFinite(p50Ms) && p50Ms >= 0,
+            p95Ms: ({ p50Ms, p95Ms }) => Number.isFinite(p95Ms) && p95Ms >= p50Ms,
+            maxMs: ({ p95Ms, maxMs }) => Number.isFinite(maxMs) && maxMs >= p95Ms,
+            rssMb: ({ rssMb }) => Number.isFinite(rssMb) && rssMb > 0,
+            p95AlertOver50ms: ({ p95Ms, p95AlertOver50ms }) => p95AlertOver50ms === (p95Ms > 50),
+          };
+          for (const os of ["ubuntu-latest", "windows-2025"]) {
+            const file = `hermes-load-metrics-${os}.json`;
+            try {
+              const source = `t5-download/t5-summary-hermes-server-${os}/hermes-load-metrics.json`;
+              const metrics = JSON.parse(fs.readFileSync(source, "utf8"));
+              const invalid = Object.keys(metricChecks).filter((key) => !metricChecks[key](metrics));
+              if (invalid.length > 0) {
+                problems.push(`${file}: invalid ${invalid.join(", ")}`);
+                continue;
+              }
+              const kept = Object.keys(metricChecks).map((key) => [key, metrics[key]]);
+              fs.writeFileSync(`t5-evidence/${file}`, JSON.stringify(Object.fromEntries(kept), null, 2) + "\n");
+            } catch {
+              problems.push(`${file}: missing or unreadable`);
+            }
+          }
+          // What a person saw on Ubuntu. The run's own data fills these pages, and no one else's.
+          const pngMagic = Buffer.from("89504e470d0a1a0a", "hex");
+          const screenshots = [
+            "01-hermes-da01-roadmap-100-25.png",
+            "02-hermes-group-100-100-awaiting.png",
+            "03-hermes-approvals-before.png",
+            "04-hermes-approvals-after.png",
+          ];
+          fs.mkdirSync("t5-evidence/screenshots", { recursive: true });
+          for (const name of screenshots) {
+            try {
+              const source = `t5-download/t5-summary-hermes-server-ubuntu-latest/screenshots/${name}`;
+              const image = fs.readFileSync(source);
+              if (image.length <= pngMagic.length || !image.subarray(0, 8).equals(pngMagic)) {
+                problems.push(`screenshots/${name}: not a PNG`);
+                continue;
+              }
+              fs.writeFileSync(`t5-evidence/screenshots/${name}`, image);
+            } catch {
+              problems.push(`screenshots/${name}: missing or unreadable`);
+            }
+          }
+          const { COMMIT: commit, RUN_ID: runId, RUN_ATTEMPT: runAttempt } = process.env;
+          const status = problems.length === 0 ? "PASS" : "FAIL";
+          const report = { status, commit, runId, runAttempt, problems, results };
+          fs.writeFileSync("t5-evidence/t5-validation-summary.json", JSON.stringify(report, null, 2) + "\n");
+          const row = (cells) => `| ${cells.map((cell) => cell ?? "").join(" | ")} |`;
+          const markdown = [
+            `# T5 Validation: ${status}`,
+            "",
+            `Commit ${commit}, run ${runId}, attempt ${runAttempt}.`,
+            "",
+            row(["Result", "Status", "Files", "Total", "Passed", "Failed", "Skipped", "Reason"]),
+            row(Array(8).fill("---")),
+            ...results.map((r) => row([r.name, r.status, r.files, r.total, r.passed, r.failed, r.skipped, r.reason])),
+            "",
+            ...(problems.length > 0 ? ["## Problems", "", ...problems.map((problem) => `- ${problem}`), ""] : []),
+          ].join("\n");
+          fs.writeFileSync("t5-evidence/t5-validation-summary.md", markdown);
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown);
+          SCRIPT
+
+      # Names the file and the pattern, never the match. A hit stops the upload.
+      - name: Scan for secrets, emails, and runner paths
+        run: |
+          set -euo pipefail
+          node <<'SCRIPT'
+          const fs = require("node:fs");
+          const patterns = {
+            "GitHub token": /gh[pousr]_[A-Za-z0-9]|github_pat_/,
+            "private key": /BEGIN (?:[A-Z]+ )*PRIVATE KEY/,
+            "bearer token": /Bearer [A-Za-z0-9._-]{20,}/,
+            // `name@1.2.3` is a version, not an address.
+            email: /[A-Za-z0-9._%+-]+@(?!\d+\.)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/,
+            "runner path": /[\\/]home[\\/]+runner|[\\/]Users[\\/]+\w|\b[A-Za-z]:[\\/]+a[\\/]/i,
+          };
+          const pngMagic = Buffer.from("89504e470d0a1a0a", "hex");
+          const files = fs
+            .readdirSync("t5-evidence", { recursive: true, withFileTypes: true })
+            .filter((entry) => !entry.isDirectory())
+            .map((entry) => `${entry.parentPath}/${entry.name}`);
+          const hits = files.flatMap((file) => {
+            const content = fs.readFileSync(file);
+            if (file.endsWith(".png")) {
+              return content.subarray(0, 8).equals(pngMagic) ? [] : [`${file}: not a PNG`];
+            }
+            // Nothing else belongs here, and a file that no rule reads must not go out.
+            if (!/\.(?:json|md|txt)$/.test(file)) return [`${file}: unexpected file type`];
+            const text = content.toString("utf8");
+            return Object.keys(patterns).filter((name) => patterns[name].test(text)).map((name) => `${file}: ${name}`);
+          });
+          for (const hit of hits) console.log(`::error::Refused evidence. ${hit}`);
+          console.log(`Scanned ${files.length} files, ${hits.length} hits.`);
+          process.exitCode = files.length > 0 && hits.length === 0 ? 0 : 1;
+          SCRIPT
+
+      - name: Checksum and verify
+        run: |
+          set -euo pipefail
+          cd t5-evidence
+          find . -type f ! -name SHA256SUMS.txt -printf '%P\0' | sort -z |
+            xargs -0 -r sha256sum --text -- > SHA256SUMS.txt
+          test -s SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Upload evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t5-evidence
+          path: t5-evidence/
+          if-no-files-found: error
+
+      - name: Require every active result to pass
+        run: |
+          set -euo pipefail
+          node -e '
+            const { status, problems } = require("./t5-evidence/t5-validation-summary.json");
+            for (const problem of problems) console.log(`::error::${problem}`);
+            process.exitCode = status === "PASS" ? 0 : 1;
+          '

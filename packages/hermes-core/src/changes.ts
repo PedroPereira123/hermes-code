@@ -28,6 +28,8 @@ export const COLLECTIONS = [
   "runtimePolicies",
   "providerCapabilities",
   "interruptedApprovals",
+  "memorySources",
+  "sourceObservations",
 ] as const;
 export type Collection = (typeof COLLECTIONS)[number];
 

@@ -137,6 +137,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.runtimePolicyGet]: AuthOrchestrationReadScope,
   [WS_METHODS.capabilitiesList]: AuthOrchestrationReadScope,
   [WS_METHODS.interruptedApprovalsList]: AuthOrchestrationReadScope,
+  [WS_METHODS.memorySourcesList]: AuthOrchestrationReadScope,
   [WS_METHODS.projectsCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectsUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectsDelete]: AuthOrchestrationOperateScope,
@@ -164,6 +165,9 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.linksReconcile]: AuthOrchestrationOperateScope,
   [WS_METHODS.linksCaptureEvidence]: AuthOrchestrationOperateScope,
   [WS_METHODS.handoffsCreate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memorySourcesAuthorize]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memorySourcesRevoke]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memorySourcesObserve]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

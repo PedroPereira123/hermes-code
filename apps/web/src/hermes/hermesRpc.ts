@@ -57,6 +57,7 @@ const HERMES_BINDINGS = {
   runtimePolicyGet: bind(HERMES_WS_METHODS.runtimePolicyGet),
   capabilitiesList: bind(HERMES_WS_METHODS.capabilitiesList),
   interruptedApprovalsList: bind(HERMES_WS_METHODS.interruptedApprovalsList),
+  memorySourcesList: bind(HERMES_WS_METHODS.memorySourcesList),
 
   projectsCreate: bind(HERMES_WS_METHODS.projectsCreate),
   projectsUpdate: bind(HERMES_WS_METHODS.projectsUpdate),
@@ -85,6 +86,9 @@ const HERMES_BINDINGS = {
   linksReconcile: bind(HERMES_WS_METHODS.linksReconcile),
   linksCaptureEvidence: bind(HERMES_WS_METHODS.linksCaptureEvidence),
   handoffsCreate: bind(HERMES_WS_METHODS.handoffsCreate),
+  memorySourcesAuthorize: bind(HERMES_WS_METHODS.memorySourcesAuthorize),
+  memorySourcesRevoke: bind(HERMES_WS_METHODS.memorySourcesRevoke),
+  memorySourcesObserve: bind(HERMES_WS_METHODS.memorySourcesObserve),
 };
 
 /** Whether the session of an environment may send briefings. The server decides again on each send. */
@@ -151,6 +155,7 @@ export function createLiveHermesClient(
     runtimePolicyGet: call(HERMES_BINDINGS.runtimePolicyGet),
     capabilitiesList: call(HERMES_BINDINGS.capabilitiesList),
     interruptedApprovalsList: call(HERMES_BINDINGS.interruptedApprovalsList),
+    memorySourcesList: call(HERMES_BINDINGS.memorySourcesList),
 
     projectsCreate: call(HERMES_BINDINGS.projectsCreate),
     projectsUpdate: call(HERMES_BINDINGS.projectsUpdate),
@@ -179,6 +184,9 @@ export function createLiveHermesClient(
     linksReconcile: call(HERMES_BINDINGS.linksReconcile),
     linksCaptureEvidence: call(HERMES_BINDINGS.linksCaptureEvidence),
     handoffsCreate: call(HERMES_BINDINGS.handoffsCreate),
+    memorySourcesAuthorize: call(HERMES_BINDINGS.memorySourcesAuthorize),
+    memorySourcesRevoke: call(HERMES_BINDINGS.memorySourcesRevoke),
+    memorySourcesObserve: call(HERMES_BINDINGS.memorySourcesObserve),
   };
 }
 

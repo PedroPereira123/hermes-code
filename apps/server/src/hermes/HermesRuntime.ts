@@ -18,6 +18,7 @@ import {
   makeLiveHermesService,
   makeUnavailableLayer,
 } from "./HermesService.ts";
+import { makeSourceReader } from "./hermesSourceReader.ts";
 import { openHermesDatabase } from "./HermesSqlite.ts";
 import { HermesWriterBusyError } from "./HermesWriterLock.ts";
 
@@ -111,6 +112,11 @@ export const layer = Layer.unwrap(
     if (pausePath) {
       yield* Effect.sync(() => ingestForCrashTest(repository, pausePath, clock.nowIso()));
     }
-    return Layer.succeed(HermesService, makeLiveHermesService(opened.database, repository, clock));
+    // Without the variable, no source can be read. It never comes from a client.
+    const readSource = makeSourceReader(env.HERMES_SYNTHETIC_SOURCES_ROOT);
+    return Layer.succeed(
+      HermesService,
+      makeLiveHermesService(opened.database, repository, clock, { readSource }),
+    );
   }),
 );

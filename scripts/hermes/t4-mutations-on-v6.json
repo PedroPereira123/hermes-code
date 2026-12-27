@@ -1,0 +1,131 @@
+{
+  "command": ["vp", "test", "run"],
+  "timeoutMs": 180000,
+  "suites": {
+    "hermes-persistence": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes", "packages/hermes-core"],
+      "tests": ["src/hermes/HermesPersistence.test.ts"]
+    },
+    "permission-table": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes", "packages/hermes-core", "packages/contracts"],
+      "tests": ["src/hermes/permissionTable.test.ts"]
+    },
+    "hermes-rpc-auth": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes", "packages/contracts"],
+      "tests": ["src/hermes/hermesRpcAuth.test.ts"]
+    },
+    "hermes-governance": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes"],
+      "tests": ["src/hermes/hermesGovernance.test.ts", "src/hermes/hermesT4Governance.test.ts"]
+    },
+    "hermes-git-observer": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes", "apps/server/src/vcs"],
+      "tests": ["src/hermes/hermesGitObserver.test.ts"]
+    }
+  },
+  "mutations": [
+    {
+      "id": "t4-a1-alter-v5-sql",
+      "target": "apps/server/src/hermes/HermesMigrations.ts",
+      "suite": "hermes-persistence",
+      "find": "const V5 = `${recordTable(\"hermes_git_evidence\")}${recordTable(\"hermes_ci_evidence\")}${recordTable(\"hermes_terminal_evidence\")}${recordTable(\"hermes_runtime_policies\")}${recordTable(\"hermes_provider_capabilities\")}${recordTable(\"hermes_interrupted_approvals\")}`;",
+      "replace": "const V5 = `${recordTable(\"hermes_git_evidence\")}${recordTable(\"hermes_ci_evidence\")}${recordTable(\"hermes_terminal_evidence\")}${recordTable(\"hermes_runtime_policies\")}${recordTable(\"hermes_provider_capabilities\")}${recordTable(\"hermes_interrupted_approvals\")} `;"
+    },
+    {
+      "id": "t4-a1-raise-schema-to-6",
+      "target": "apps/server/src/hermes/HermesMigrations.ts",
+      "suite": "hermes-persistence",
+      "find": "export const CURRENT_SCHEMA_VERSION = 6;",
+      "replace": "export const CURRENT_SCHEMA_VERSION = 7;"
+    },
+    {
+      "id": "t4-a1-edit-published-v4",
+      "target": "apps/server/src/hermes/HermesMigrations.ts",
+      "suite": "hermes-persistence",
+      "find": "const V4 = `${recordTable(\"hermes_t3_links\")}${recordTable(\"hermes_handoff_checkpoints\")}`;",
+      "replace": "const V4 = `${recordTable(\"hermes_t3_links\")}${recordTable(\"hermes_handoff_checkpoints\")} `;"
+    },
+    {
+      "id": "t4-a1-omit-git-evidence-count",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "hermes-persistence",
+      "find": "  gitEvidence: \"hermes_git_evidence\",\n",
+      "replace": ""
+    },
+    {
+      "id": "t4-a1-accept-schema-6",
+      "target": "apps/server/src/hermes/HermesMigrations.ts",
+      "suite": "hermes-persistence",
+      "find": "  if (userVersion !== null && userVersion > CURRENT_SCHEMA_VERSION) {",
+      "replace": "  if (userVersion !== null && userVersion > CURRENT_SCHEMA_VERSION + 1) {"
+    },
+    {
+      "id": "t4-deny-client-git-evidence-write",
+      "target": "apps/server/src/hermes/permissionTable.ts",
+      "suite": "permission-table",
+      "find": "  gitEvidence: {\n    rpcAccess: \"read_only\",\n    read: true,\n    create: false,",
+      "replace": "  gitEvidence: {\n    rpcAccess: \"human\",\n    read: true,\n    create: true,"
+    },
+    {
+      "id": "t4-deny-mcp-client",
+      "target": "apps/server/src/hermes/authorize.ts",
+      "suite": "hermes-rpc-auth",
+      "find": "  if (session.subject === MCP_CLIENT_SUBJECT) return deny(\"mcp_client\");",
+      "replace": "  if (false && session.subject === MCP_CLIENT_SUBJECT) return deny(\"mcp_client\");"
+    },
+    {
+      "id": "t4-a1-drop-v5-name",
+      "target": "apps/server/src/hermes/HermesMigrations.ts",
+      "suite": "hermes-persistence",
+      "find": "  { version: 5, name: \"t4_evidence_and_governance\", sql: V5 },",
+      "replace": "  { version: 5, name: \"t4_evidence\", sql: V5 },"
+    },
+    {
+      "id": "t4-a4-allow-full-access-ceiling",
+      "target": "apps/server/src/hermes/hermesGovernance.ts",
+      "suite": "hermes-governance",
+      "find": "export const HERMES_RESTRICTED_CEILING: RuntimeMode = \"auto-accept-edits\";",
+      "replace": "export const HERMES_RESTRICTED_CEILING: RuntimeMode = \"full-access\";"
+    },
+    {
+      "id": "t4-a4-allow-unknown-capability",
+      "target": "apps/server/src/hermes/hermesGovernance.ts",
+      "suite": "hermes-governance",
+      "find": "  return status === \"homologated\";",
+      "replace": "  return status !== \"absent\";"
+    },
+    {
+      "id": "t4-a2-drop-no-optional-locks",
+      "target": "apps/server/src/hermes/hermesGitObserver.ts",
+      "suite": "hermes-git-observer",
+      "find": "const READ_PREFIX = [\"--no-pager\", \"--no-optional-locks\"] as const;",
+      "replace": "const READ_PREFIX = [\"--no-pager\"] as const;"
+    },
+    {
+      "id": "t4-a4-ignore-destination-provider",
+      "target": "apps/server/src/hermes/hermesT4Observer.ts",
+      "suite": "hermes-governance",
+      "find": "    (item) => item.capability === required && item.provider === provider,",
+      "replace": "    (item) => item.capability === required,"
+    },
+    {
+      "id": "t4-a2-accept-worktree-list-failure",
+      "target": "apps/server/src/hermes/hermesGitObserver.ts",
+      "suite": "hermes-git-observer",
+      "find": "    if (worktreeListed.stdoutTruncated || worktreeListed.exitCode !== 0) {",
+      "replace": "    if (worktreeListed.stdoutTruncated) {"
+    },
+    {
+      "id": "t4-a9-keep-plaintext-backup",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "hermes-persistence",
+      "find": "    if (encrypted) NodeFS.rmSync(vacuum, { force: true });",
+      "replace": "    if (encrypted) NodeFS.renameSync(vacuum, target.database);"
+    }
+  ]
+}

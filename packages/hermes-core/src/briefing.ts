@@ -112,7 +112,7 @@ const EVENT_TITLES: ReadonlyArray<readonly [RegExp, ReadonlyArray<BriefingCatego
   [/^(?:Aprovada|Rejeitada|Revisão solicitada|Aguardando) · /, ["requirements"]],
   [/^Decisão\b/, ["decisions"]],
   [/^(?:Evidência|CI|Resultados de CI)\b/, ["evidence"]],
-  [/^(?:Issue|Documento|Link|Vínculo|Sync|Sincronização)\b/, ["content"]],
+  [/^(?:Issue|Documento|Link|Vínculo|Sync|Sincronização|Fonte)\b/, ["content"]],
 ];
 
 const APPROVAL_EVENT =
@@ -138,6 +138,7 @@ function eventCategories(
   add("decisions", state.decisions);
   add("evidence", state.evidence);
   add("content", state.docs);
+  add("content", state.memorySources ?? []);
   const approvalById = new Map(state.approvals.map((approval) => [approval.id, approval]));
   return ({ title, entity, node }) => {
     const matched = EVENT_TITLES.find(([opening]) => opening.test(title))?.[1] ?? [];

@@ -607,6 +607,61 @@ export const HermesInterruptedApproval = Schema.Struct({
   account: Schema.String,
 });
 
+export const HermesMemorySourceState = Schema.Literals(["authorized", "revoked"]);
+export const HermesMemorySourceAvailability = Schema.Literals([
+  "unchecked",
+  "available",
+  "unavailable",
+]);
+export const HermesSourceObservationState = Schema.Literals(["observed", "omitted"]);
+export const HermesSourceLabel = TrimmedNonEmptyString.check(Schema.isMaxLength(120));
+/** The name of a vault folder, and never a path. The server checks every character of it. */
+export const HermesVaultName = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(200),
+  Schema.isPattern(/^[^\\/:]+$/),
+);
+/** A path inside the vault, with `/` between its names. */
+export const HermesSourcePath = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(400),
+  Schema.isPattern(/^[^\\:]+$/),
+);
+
+/** An outside vault that a person allowed Hermes to read, and only inside `scope`. */
+export const HermesMemorySource = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  label: Schema.String,
+  kind: Schema.Literal("vault"),
+  vault: Schema.String,
+  scope: Texts,
+  state: HermesMemorySourceState,
+  availability: HermesMemorySourceAvailability,
+  reason: Text,
+  checkedAt: Schema.optional(IsoDateTime),
+  at: IsoDateTime,
+  by: Schema.String,
+  account: Schema.String,
+  revokedAt: Schema.optional(IsoDateTime),
+  revokedBy: Text,
+  revokedAccount: Text,
+});
+
+/** A reference to one file. There is no field for its content, which stays at its origin. */
+export const HermesSourceObservation = Schema.Struct({
+  id: HermesId,
+  p: HermesId,
+  source: HermesId,
+  path: Schema.String,
+  state: HermesSourceObservationState,
+  sha256: Schema.optional(HermesSha256),
+  bytes: Schema.optional(NonNegativeInt),
+  observedAt: Schema.optional(IsoDateTime),
+  reason: Text,
+  checkedAt: IsoDateTime,
+  by: Schema.String,
+  account: Schema.String,
+});
+
 /** What a reconciliation found. None of it says that any work was done or accepted. */
 export const HermesReconciliationReport = Schema.Struct({
   projectId: HermesId,

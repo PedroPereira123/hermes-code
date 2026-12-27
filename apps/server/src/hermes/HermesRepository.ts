@@ -73,6 +73,8 @@ const RECORD_TABLES = {
   runtimePolicies: "hermes_runtime_policies",
   providerCapabilities: "hermes_provider_capabilities",
   interruptedApprovals: "hermes_interrupted_approvals",
+  memorySources: "hermes_memory_sources",
+  sourceObservations: "hermes_source_observations",
 } as const;
 export type RecordCollection = keyof typeof RECORD_TABLES;
 // Apart from the records above, because no patch or generic write can reach a manifest.
@@ -533,6 +535,8 @@ function makeTransaction(
     runtimePolicies: entities(RECORD_TABLES.runtimePolicies),
     providerCapabilities: entities(RECORD_TABLES.providerCapabilities),
     interruptedApprovals: entities(RECORD_TABLES.interruptedApprovals),
+    memorySources: entities(RECORD_TABLES.memorySources),
+    sourceObservations: entities(RECORD_TABLES.sourceObservations),
     links,
     events,
     idempotency,

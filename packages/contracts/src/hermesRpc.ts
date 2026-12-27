@@ -34,6 +34,7 @@ import {
   HermesTerminalEvidence,
   HermesLineageError,
   HermesLinkState,
+  HermesMemorySource,
   HermesMilestone,
   HermesNode,
   HermesNotFoundError,
@@ -46,11 +47,15 @@ import {
   HermesRoadmapSummary,
   HermesSha256,
   HermesSnapshot,
+  HermesSourceLabel,
+  HermesSourceObservation,
+  HermesSourcePath,
   HermesT3Link,
   HermesT3LinkRole,
   HermesT3TargetKind,
   HermesUnavailableError,
   HermesValidationError,
+  HermesVaultName,
   HermesWorktreePath,
 } from "./hermesDomain.ts";
 
@@ -73,6 +78,7 @@ export const HERMES_WS_METHODS = {
   runtimePolicyGet: "hermes.policy.runtime.get",
   capabilitiesList: "hermes.capabilities.list",
   interruptedApprovalsList: "hermes.approvals.interrupted.list",
+  memorySourcesList: "hermes.memory.sources.list",
 
   projectsCreate: "hermes.projects.create",
   projectsUpdate: "hermes.projects.update",
@@ -101,6 +107,9 @@ export const HERMES_WS_METHODS = {
   linksReconcile: "hermes.links.reconcile",
   linksCaptureEvidence: "hermes.links.captureEvidence",
   handoffsCreate: "hermes.handoffs.create",
+  memorySourcesAuthorize: "hermes.memory.sources.authorize",
+  memorySourcesRevoke: "hermes.memory.sources.revoke",
+  memorySourcesObserve: "hermes.memory.sources.observe",
 } as const;
 
 /**
@@ -200,6 +209,7 @@ const HermesRpcInputs = {
   runtimePolicyGet: Schema.Struct(project),
   capabilitiesList: Schema.Struct(project),
   interruptedApprovalsList: Schema.Struct(project),
+  memorySourcesList: Schema.Struct(project),
 
   projectsCreate: Schema.Struct({
     ...initialProjectCreate,
@@ -338,6 +348,16 @@ const HermesRpcInputs = {
       summary: TrimmedNonEmptyString.check(Schema.isMaxLength(2000)),
     }),
   }),
+  memorySourcesAuthorize: Schema.Struct({
+    ...projectWrite,
+    data: Schema.Struct({
+      label: HermesSourceLabel,
+      vault: HermesVaultName,
+      scope: Schema.Array(HermesSourcePath).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+    }),
+  }),
+  memorySourcesRevoke: Schema.Struct(existing),
+  memorySourcesObserve: Schema.Struct(existing),
 };
 
 const readErrors = [
@@ -374,8 +394,10 @@ const InterruptedApprovalEntry = Schema.Struct({
   ...revision,
   record: HermesInterruptedApproval,
 });
+const MemorySourceEntry = Schema.Struct({ ...revision, record: HermesMemorySource });
+const SourceObservationEntry = Schema.Struct({ ...revision, record: HermesSourceObservation });
 
-/** Every Hermes RPC, eighteen reads and then twenty-seven writes. */
+/** Every Hermes RPC, nineteen reads and then thirty writes. */
 export const HermesWsRpcDefinitions = [
   Rpc.make(HERMES_WS_METHODS.projectsList, {
     payload: HermesRpcInputs.projectsList,
@@ -472,6 +494,15 @@ export const HermesWsRpcDefinitions = [
   Rpc.make(HERMES_WS_METHODS.interruptedApprovalsList, {
     payload: HermesRpcInputs.interruptedApprovalsList,
     success: Schema.Struct({ approvals: Schema.Array(InterruptedApprovalEntry) }),
+    error: HermesReadError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.memorySourcesList, {
+    payload: HermesRpcInputs.memorySourcesList,
+    // The observations of a revoked source are not in here.
+    success: Schema.Struct({
+      sources: Schema.Array(MemorySourceEntry),
+      observations: Schema.Array(SourceObservationEntry),
+    }),
     error: HermesReadError,
   }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
   Rpc.make(HERMES_WS_METHODS.projectsCreate, {
@@ -607,6 +638,21 @@ export const HermesWsRpcDefinitions = [
   Rpc.make(HERMES_WS_METHODS.handoffsCreate, {
     payload: HermesRpcInputs.handoffsCreate,
     success: written(HermesHandoffCheckpoint),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.memorySourcesAuthorize, {
+    payload: HermesRpcInputs.memorySourcesAuthorize,
+    success: written(HermesMemorySource),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.memorySourcesRevoke, {
+    payload: HermesRpcInputs.memorySourcesRevoke,
+    success: written(HermesMemorySource),
+    error: HermesWriteError,
+  }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
+  Rpc.make(HERMES_WS_METHODS.memorySourcesObserve, {
+    payload: HermesRpcInputs.memorySourcesObserve,
+    success: written(HermesMemorySource),
     error: HermesWriteError,
   }).annotate(Rpc.ParseOptions, HERMES_PARSE_OPTIONS),
 ] as const;

@@ -2,6 +2,7 @@ import { nextActions, type ActionGroup, type ActionItem } from "./actions.ts";
 import { contextualDocs } from "./memory.ts";
 import { ancestors, childIndex, descendants, nodeIndex, progressOf } from "./progress.ts";
 import { redact, redactDeep } from "./redact.ts";
+import { sourceReferences } from "./sources.ts";
 import { APPROVAL, EXECUTION, REVIEW, normalizeNode } from "./states.ts";
 import type {
   Decision,
@@ -573,7 +574,9 @@ export function constructContext(s: HermesState, options: CompileOptions): Const
       const issues = issueNodes
         .filter((node) => node.external?.url)
         .map((node) => `${title(node.id)}: ${node.external?.url}`);
-      return bullet([...links, ...issues]);
+      const sources = sourceReferences(s, p);
+      omitted.push(...sources.omitted);
+      return bullet([...links, ...issues, ...sources.lines]);
     },
   };
 

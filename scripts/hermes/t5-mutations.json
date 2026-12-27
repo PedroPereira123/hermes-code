@@ -1,0 +1,210 @@
+{
+  "command": ["vp", "test", "run"],
+  "timeoutMs": 180000,
+  "suites": {
+    "sources": {
+      "cwd": "packages/hermes-core",
+      "copy": ["packages/hermes-core"],
+      "tests": ["test/sources.test.ts"]
+    },
+    "source-reader": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes", "packages/hermes-core"],
+      "tests": ["src/hermes/hermesSourceReader.test.ts"]
+    },
+    "sources-service": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes", "packages/hermes-core"],
+      "tests": ["src/hermes/hermesT5Sources.test.ts"]
+    },
+    "permission-table": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes", "packages/hermes-core", "packages/contracts"],
+      "tests": ["src/hermes/permissionTable.test.ts"]
+    }
+  },
+  "mutations": [
+    {
+      "id": "t5-core-accept-parent-folder",
+      "target": "packages/hermes-core/src/sources.ts",
+      "suite": "sources",
+      "find": "  !/^\\s|[. ]$/.test(name) &&\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-core-accept-hidden-folder",
+      "target": "packages/hermes-core/src/sources.ts",
+      "suite": "sources",
+      "find": " && !name.startsWith(\".\")",
+      "replace": ""
+    },
+    {
+      "id": "t5-core-scope-by-prefix",
+      "target": "packages/hermes-core/src/sources.ts",
+      "suite": "sources",
+      "find": "path.startsWith(`${entry}/`)",
+      "replace": "path.startsWith(entry)"
+    },
+    {
+      "id": "t5-core-serve-revoked",
+      "target": "packages/hermes-core/src/sources.ts",
+      "suite": "sources",
+      "find": "sources.filter((source) => source.state === \"authorized\")",
+      "replace": "sources.filter((source) => source.state !== undefined)"
+    },
+    {
+      "id": "t5-core-forget-last-digest",
+      "target": "packages/hermes-core/src/sources.ts",
+      "suite": "sources",
+      "find": "    ...byPath.get(path),\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-core-hide-lost-file",
+      "target": "packages/hermes-core/src/sources.ts",
+      "suite": "sources",
+      "find": "      ...lost(unreadReason, seen),\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-core-hide-briefing-omission",
+      "target": "packages/hermes-core/src/context.ts",
+      "suite": "sources",
+      "find": "      omitted.push(...sources.omitted);\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-core-leak-denied-category",
+      "target": "packages/hermes-core/src/briefing.ts",
+      "suite": "sources",
+      "find": "|Sincronização|Fonte)",
+      "replace": "|Sincronização)"
+    },
+    {
+      "id": "t5-reader-read-real-vault",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "    if (!isSynthetic(vault)) return unavailable(\"not_synthetic\");\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-reader-follow-vault-link",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "    if (!leadsToItself(vault)) return unavailable(\"path_mismatch\");\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-reader-follow-inner-link",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "      else if (!leadsToItself(absolute(path))) omit(path, \"path_mismatch\");\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-reader-accept-hard-link",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "  if (before.nlink !== 1n) return { refused: \"hard_link\" };\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-reader-accept-swapped-file",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "if (!opened.isFile() || !sameFile(before, opened))",
+      "replace": "if (!opened.isFile())"
+    },
+    {
+      "id": "t5-reader-accept-changing-file",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "    return steady ? {",
+      "replace": "    return steady || length > 0 ? {"
+    },
+    {
+      "id": "t5-reader-open-for-writing",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "  NodeFS.constants.O_RDONLY |",
+      "replace": "  NodeFS.constants.O_RDWR |"
+    },
+    {
+      "id": "t5-reader-serve-credential",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "      if (secrets.length > 0) {",
+      "replace": "      if (secrets.length > 99) {"
+    },
+    {
+      "id": "t5-reader-ignore-item-limit",
+      "target": "apps/server/src/hermes/hermesSourceReader.ts",
+      "suite": "source-reader",
+      "find": "      return items <= limits.items;",
+      "replace": "      return items > 0;"
+    },
+    {
+      "id": "t5-service-read-revoked",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "sources-service",
+      "find": "      requireAuthorizedSource(call, stored.record);\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-service-list-revoked",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "sources-service",
+      "find": "observations.filter(({ record: item }) => served.has(item.id))",
+      "replace": "observations.filter(({ record: item }) => served.has(item.id) || item.id !== \"\")"
+    },
+    {
+      "id": "t5-service-accept-unsafe-vault",
+      "target": "apps/server/src/hermes/HermesService.ts",
+      "suite": "sources-service",
+      "find": " || !isSafeSegment(vault)",
+      "replace": ""
+    },
+    {
+      "id": "t5-restore-live-authorization",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "sources-service",
+      "find": "        suspendRestoredSources(db, nowIso, projectId);\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-restore-offline-authorization",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "sources-service",
+      "find": "      inTransaction(db, () => suspendRestoredSources(db, nowIso));\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-restore-touch-other-projects",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "sources-service",
+      "find": "    if (projectId !== undefined && row.project_id !== projectId) continue;\n",
+      "replace": ""
+    },
+    {
+      "id": "t5-permission-revive-source",
+      "target": "apps/server/src/hermes/permissionTable.ts",
+      "suite": "permission-table",
+      "find": "        (from, to) => from === \"authorized\" && to === \"revoked\",",
+      "replace": "        (from, to) => from !== to,"
+    },
+    {
+      "id": "t5-permission-client-observation",
+      "target": "apps/server/src/hermes/permissionTable.ts",
+      "suite": "permission-table",
+      "find": "  sourceObservations: {\n    rpcAccess: \"read_only\",",
+      "replace": "  sourceObservations: {\n    rpcAccess: \"human\","
+    },
+    {
+      "id": "t5-migration-alter-v6-sql",
+      "target": "apps/server/src/hermes/HermesMigrations.ts",
+      "suite": "sources-service",
+      "find": "${recordTable(\"hermes_source_observations\")}`;",
+      "replace": "${recordTable(\"hermes_source_observations\")} `;"
+    }
+  ]
+}

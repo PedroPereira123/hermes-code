@@ -33,14 +33,15 @@ const READS = [
   "hermes.policy.runtime.get",
   "hermes.capabilities.list",
   "hermes.approvals.interrupted.list",
+  "hermes.memory.sources.list",
 ];
 
 describe("Hermes RPC bindings", () => {
-  it("binds every contract method exactly once: 18 reads and 27 writes", () => {
+  it("binds every contract method exactly once: 19 reads and 30 writes", () => {
     expect(HERMES_RPC_METHOD_LIST.toSorted()).toEqual(Object.values(HERMES_WS_METHODS).toSorted());
-    expect(HERMES_RPC_METHOD_LIST).toHaveLength(45);
+    expect(HERMES_RPC_METHOD_LIST).toHaveLength(49);
     const writes = HERMES_RPC_METHOD_LIST.filter((tag) => !READS.includes(tag));
-    expect(writes).toHaveLength(27);
+    expect(writes).toHaveLength(30);
   });
 });
 

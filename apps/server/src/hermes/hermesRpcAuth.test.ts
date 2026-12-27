@@ -132,6 +132,7 @@ const reads: Array<[Tag, unknown]> = [
   [HERMES_WS_METHODS.runtimePolicyGet, project],
   [HERMES_WS_METHODS.capabilitiesList, project],
   [HERMES_WS_METHODS.interruptedApprovalsList, project],
+  [HERMES_WS_METHODS.memorySourcesList, project],
 ];
 // Each input fills in every field of its contract, so a field the table refuses would show.
 const writes: Array<[Tag, unknown]> = [
@@ -222,6 +223,12 @@ const writes: Array<[Tag, unknown]> = [
     { ...projectWrite, node: "n1", source: { kind: "link", id: "lnk-1" } },
   ],
   [HERMES_WS_METHODS.handoffsCreate, { ...projectWrite, data: handoffData }],
+  [
+    HERMES_WS_METHODS.memorySourcesAuthorize,
+    { ...projectWrite, data: { label: "Notas", vault: "Vault", scope: ["Notas"] } },
+  ],
+  [HERMES_WS_METHODS.memorySourcesRevoke, existing],
+  [HERMES_WS_METHODS.memorySourcesObserve, existing],
 ];
 
 const existingProjectWrites = writes.filter(([tag]) => tag !== HERMES_WS_METHODS.projectsCreate);
@@ -287,9 +294,9 @@ const decodes = (tag: Tag, input: unknown) => {
 };
 
 describe("Hermes RPC authorization", () => {
-  it("covers all 45 methods: 18 reads and 27 writes", () => {
-    expect(reads).toHaveLength(18);
-    expect(writes).toHaveLength(27);
+  it("covers all 49 methods: 19 reads and 30 writes", () => {
+    expect(reads).toHaveLength(19);
+    expect(writes).toHaveLength(30);
     expect([...reads, ...writes].map(([tag]) => tag).sort()).toEqual(
       Object.values(HERMES_WS_METHODS).sort(),
     );
@@ -428,8 +435,8 @@ describe("Hermes RPC inputs are strict", () => {
     );
   });
 
-  it("covers all 26 writes to an existing project", () => {
-    expect(existingProjectWrites).toHaveLength(26);
+  it("covers all 29 writes to an existing project", () => {
+    expect(existingProjectWrites).toHaveLength(29);
   });
 
   it.effect.each(existingProjectWrites)(

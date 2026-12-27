@@ -19,6 +19,7 @@ import {
 } from "./authorize.ts";
 import { makeHermesRepository } from "./HermesRepository.ts";
 import { makeLiveHermesService, type HermesService } from "./HermesService.ts";
+import type { ReadMemorySource } from "./hermesSourceReader.ts";
 import { EMPTY_T4_CAPTURE, type ObserveT4 } from "./hermesT4Observer.ts";
 import { openHermesDatabase, type ReconcileLinks } from "./HermesSqlite.ts";
 
@@ -139,6 +140,7 @@ export const openHermes = Effect.fn("openHermes")(function* (
   options: {
     readonly reconcileLinks?: ReconcileLinks;
     readonly onBeforeRestoreAudit?: () => void;
+    readonly readSource?: ReadMemorySource;
   } = {},
 ) {
   const directory = stateDir ?? (yield* temporaryDirectory);

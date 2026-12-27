@@ -656,6 +656,8 @@ export interface HermesState {
   runtimePolicies?: Array<RuntimePolicy>;
   providerCapabilities?: Array<ProviderCapability>;
   interruptedApprovals?: Array<InterruptedApproval>;
+  memorySources?: Array<MemorySource>;
+  sourceObservations?: Array<SourceObservation>;
 }
 
 /** Observational Git facts. The client never supplies the hash or the verification grade. */
@@ -742,6 +744,44 @@ export interface InterruptedApproval {
   readonly revision: number;
   readonly interruptedAt: string;
   readonly state: "interrupted" | "revalidated";
+  readonly by: string;
+  readonly account: string;
+}
+
+/** An outside vault that a person allowed Hermes to read, and only inside `scope`. */
+export interface MemorySource {
+  readonly id: string;
+  readonly p: string;
+  readonly label: string;
+  readonly kind: "vault";
+  /** The name of the folder under the root of the server, never a path of this machine. */
+  readonly vault: string;
+  readonly scope: ReadonlyArray<string>;
+  readonly state: "authorized" | "revoked";
+  readonly availability: "unchecked" | "available" | "unavailable";
+  readonly reason?: string | undefined;
+  readonly checkedAt?: string | undefined;
+  readonly at: string;
+  readonly by: string;
+  readonly account: string;
+  readonly revokedAt?: string | undefined;
+  readonly revokedBy?: string | undefined;
+  readonly revokedAccount?: string | undefined;
+}
+
+/** What was seen of one file. The content stays at its origin and has no field here. */
+export interface SourceObservation {
+  readonly id: string;
+  readonly p: string;
+  readonly source: string;
+  readonly path: string;
+  readonly state: "observed" | "omitted";
+  readonly sha256?: string | undefined;
+  readonly bytes?: number | undefined;
+  /** The last read that worked. An omitted item keeps it. */
+  readonly observedAt?: string | undefined;
+  readonly reason?: string | undefined;
+  readonly checkedAt: string;
   readonly by: string;
   readonly account: string;
 }

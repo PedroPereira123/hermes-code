@@ -63,6 +63,14 @@ import {
   redact,
   redactDeep,
 } from "@t3tools/hermes-core/redact";
+import {
+  applySourceReading,
+  isSafeLabel,
+  isSafeSegment,
+  normalizeSourceScope,
+  servedObservations,
+  type SourceReading,
+} from "@t3tools/hermes-core/sources";
 import { assertRecord, assertSafe } from "@t3tools/hermes-core/store";
 import type {
   BriefingManifest,
@@ -72,6 +80,7 @@ import type {
   HermesEvent,
   HermesNode,
   HermesState,
+  MemorySource,
   Milestone,
   Project,
   T3Link,
@@ -116,6 +125,7 @@ import {
   type ObserveT4,
   type T4Capture,
 } from "./hermesT4Observer.ts";
+import type { ReadMemorySource } from "./hermesSourceReader.ts";
 import { HermesThreadDispatchError, type DispatchToThread } from "./hermesThreadDispatch.ts";
 import type { HermesCollection } from "./permissionTable.ts";
 
@@ -198,6 +208,7 @@ const OPERATIONS: Record<HermesMethod, Operation> = {
   runtimePolicyGet: { collection: "runtimePolicies", action: "read" },
   capabilitiesList: { collection: "providerCapabilities", action: "read" },
   interruptedApprovalsList: { collection: "interruptedApprovals", action: "read" },
+  memorySourcesList: { collection: "memorySources", action: "read" },
   projectsCreate: { collection: "projects", action: "create", fields: data },
   projectsUpdate: { collection: "projects", action: "update", fields: patch },
   projectsDelete: { collection: "projects", action: "delete" },
@@ -245,6 +256,13 @@ const OPERATIONS: Record<HermesMethod, Operation> = {
     fields: (input) => ({ node: field(input, "node") }),
   },
   handoffsCreate: { collection: "handoffCheckpoints", action: "create", fields: data },
+  memorySourcesAuthorize: { collection: "memorySources", action: "create", fields: data },
+  memorySourcesRevoke: {
+    collection: "memorySources",
+    action: "revoke",
+    fields: () => ({ state: "revoked" }),
+  },
+  memorySourcesObserve: { collection: "memorySources", action: "observe" },
 };
 
 /** What must hold before any implementation of a method runs. */
@@ -330,6 +348,7 @@ function makeUnavailable(reason: string | undefined): HermesService["Service"] {
     runtimePolicyGet: unavailable("runtimePolicyGet"),
     capabilitiesList: unavailable("capabilitiesList"),
     interruptedApprovalsList: unavailable("interruptedApprovalsList"),
+    memorySourcesList: unavailable("memorySourcesList"),
     projectsCreate: unavailable("projectsCreate"),
     projectsUpdate: unavailable("projectsUpdate"),
     projectsDelete: unavailable("projectsDelete"),
@@ -357,6 +376,9 @@ function makeUnavailable(reason: string | undefined): HermesService["Service"] {
     linksReconcile: unavailable("linksReconcile"),
     linksCaptureEvidence: unavailable("linksCaptureEvidence"),
     handoffsCreate: unavailable("handoffsCreate"),
+    memorySourcesAuthorize: unavailable("memorySourcesAuthorize"),
+    memorySourcesRevoke: unavailable("memorySourcesRevoke"),
+    memorySourcesObserve: unavailable("memorySourcesObserve"),
   });
 }
 
@@ -386,7 +408,8 @@ type ReadMethod =
   | "terminalEvidenceList"
   | "runtimePolicyGet"
   | "capabilitiesList"
-  | "interruptedApprovalsList";
+  | "interruptedApprovalsList"
+  | "memorySourcesList";
 type WriteMethod = Exclude<HermesMethod, ReadMethod>;
 /** Every write except the first one names the revision and the lineage it was based on. */
 type ExistingWrite = Exclude<WriteMethod, "projectsCreate">;
@@ -437,6 +460,8 @@ const RECORDS = [
   "runtimePolicies",
   "providerCapabilities",
   "interruptedApprovals",
+  "memorySources",
+  "sourceObservations",
 ] as const satisfies ReadonlyArray<RecordCollection>;
 
 const emptyState = (project: Project): HermesState => ({
@@ -481,6 +506,8 @@ function loadState(tx: HermesStoreTransaction, project: Project): HermesState {
     runtimePolicies: records(tx.runtimePolicies),
     providerCapabilities: records(tx.providerCapabilities),
     interruptedApprovals: records(tx.interruptedApprovals),
+    memorySources: records(tx.memorySources),
+    sourceObservations: records(tx.sourceObservations),
   };
 }
 
@@ -506,6 +533,8 @@ interface WriteContext extends Call {
   readonly tx: HermesStoreTransaction;
   readonly state: HermesState;
   readonly authorization: HermesRecordAuthorization;
+  /** What an observation of a source read, before this transaction began. */
+  readonly reading?: SourceReading | undefined;
 }
 
 interface Operating {
@@ -539,10 +568,12 @@ const IDENTIFIER_FIELDS: ReadonlyArray<string> = [
   "parentThreadId",
   "projectId",
   "replaces",
+  "scope",
   "target",
   "threadId",
   "to",
   "toThreadId",
+  "vault",
   "worktreePath",
 ];
 
@@ -737,6 +768,14 @@ function evidenceOf(context: WriteContext, { kind, id }: Input<"linksCaptureEvid
   return kind === "link"
     ? linkEvidence(requireRecord("t3Links", t3Links(context), id), digest)
     : handoffEvidence(requireRecord("handoffCheckpoints", checkpoints(context), id), digest);
+}
+
+const memorySources = ({ state }: Pick<WriteContext, "state">): Array<MemorySource> =>
+  (state.memorySources ??= []);
+
+function requireAuthorizedSource(call: Operating, source: MemorySource): void {
+  if (source.state === "authorized") return;
+  throw new HermesValidationError({ operation: operationOf(call), reason: "source_revoked" });
 }
 
 const findDependency = (
@@ -1164,6 +1203,93 @@ const HANDLERS: {
       return checkpointRecord;
     },
   },
+  memorySourcesAuthorize: {
+    apply(context, { data: { label, vault, scope } }) {
+      const normalized = normalizeSourceScope(scope);
+      if (!isSafeLabel(label) || !isSafeSegment(vault) || normalized === null) {
+        throw new HermesValidationError({
+          operation: operationOf(context),
+          reason: "unsafe_source",
+        });
+      }
+      const sources = memorySources(context);
+      const known = sources.find(
+        (item) =>
+          item.state === "authorized" &&
+          item.vault === vault &&
+          canonicalizeJson(item.scope) === canonicalizeJson(normalized),
+      );
+      if (known !== undefined) throw conflicted("memorySources", known.id, null, null);
+      const source: MemorySource = {
+        id: ids.nextId("src"),
+        p: context.projectId,
+        label,
+        kind: "vault",
+        vault,
+        scope: normalized,
+        state: "authorized",
+        availability: "unchecked",
+        at: context.now,
+        by: "",
+        account: "",
+      };
+      stamp(source, context);
+      sources.push(source);
+      log(context, `Fonte autorizada · ${label}`, {
+        nature: "human_decision",
+        entity: source.id,
+        after: `${vault}: ${normalized.join(", ")}`,
+      });
+      return source;
+    },
+  },
+  memorySourcesRevoke: {
+    current: (context, { id }) => requireRecord("memorySources", memorySources(context), id),
+    apply(context, { id }) {
+      const source = requireRecord("memorySources", memorySources(context), id);
+      const revoked: MemorySource = { ...source, state: "revoked" };
+      stamp(revoked, context);
+      context.state.memorySources = memorySources(context).map((item) =>
+        item.id === id ? revoked : item,
+      );
+      log(context, `Fonte revogada · ${source.label}`, {
+        nature: "human_decision",
+        entity: id,
+        before: "authorized",
+        after: "revoked",
+      });
+      return revoked;
+    },
+  },
+  memorySourcesObserve: {
+    current: (context, { id }) => requireRecord("memorySources", memorySources(context), id),
+    apply(context, { id }) {
+      const { state, reading, now, authorization, session } = context;
+      const source = requireRecord("memorySources", memorySources(context), id);
+      requireAuthorizedSource(context, source);
+      if (reading === undefined) throw invalid(context);
+      const observed = applySourceReading(source, state.sourceObservations ?? [], reading, {
+        now,
+        nextId: () => ids.nextId("obs"),
+      });
+      state.memorySources = memorySources(context).map((item) =>
+        item.id === id ? observed.source : item,
+      );
+      state.sourceObservations = observed.observations.map((item) =>
+        item.source === id && item.checkedAt === now
+          ? { ...item, by: authorization.authorship, account: session.subject }
+          : item,
+      );
+      const own = observed.observations.filter((item) => item.source === id);
+      const seen = own.filter((item) => item.state === "observed").length;
+      log(context, `Fonte observada · ${source.label}`, {
+        entity: id,
+        after: `${seen} observado(s), ${own.length - seen} omitido(s)`,
+        ...(observed.source.reason === undefined ? {} : { reason: observed.source.reason }),
+      });
+      return observed.source;
+    },
+  },
 };
 
 const STRUCTURAL = [
@@ -1299,6 +1425,8 @@ function baselineOf(tx: HermesStoreTransaction, projectId: string): Baseline {
     runtimePolicies: of("runtimePolicies"),
     providerCapabilities: of("providerCapabilities"),
     interruptedApprovals: of("interruptedApprovals"),
+    memorySources: of("memorySources"),
+    sourceObservations: of("sourceObservations"),
   };
 }
 
@@ -1322,7 +1450,9 @@ function persistRecords(context: WriteContext, baseline: Baseline): Set<string> 
       collection !== "terminalEvidence" &&
       collection !== "runtimePolicies" &&
       collection !== "providerCapabilities" &&
-      collection !== "interruptedApprovals";
+      collection !== "interruptedApprovals" &&
+      collection !== "memorySources" &&
+      collection !== "sourceObservations";
     const known = new Map(baseline[collection]);
     const repository: EntityRepository<{ readonly id: string }> = tx[collection];
     for (const item of state[collection] ?? []) {
@@ -1500,9 +1630,16 @@ type Reconciled = ReturnType<typeof reconcileObservations>;
 interface LiveHermesOptions {
   /** Only for tests: runs inside a restore, right before its event and its retry record. */
   readonly onBeforeRestoreAudit?: (() => void) | undefined;
+  /** Reads an authorized source. Without it, every source is unavailable. */
+  readonly readSource?: ReadMemorySource | undefined;
   /** Checks the links of a restored project against their targets. */
   readonly reconcileLinks?: ReconcileLinks | undefined;
 }
+
+const noSourceReader: ReadMemorySource = () => ({
+  status: "unavailable",
+  reason: "source_reader_missing",
+});
 
 /** Nothing here can ask a target, so every link keeps the state in which it was last seen. */
 const keepLinkState: ReconcileLinks = (link) => link.state;
@@ -1512,7 +1649,11 @@ export function makeLiveHermesService(
   database: HermesDatabase,
   repository: HermesRepository,
   clock: ClockPort,
-  { reconcileLinks = keepLinkState, onBeforeRestoreAudit }: LiveHermesOptions = {},
+  {
+    reconcileLinks = keepLinkState,
+    readSource = noSourceReader,
+    onBeforeRestoreAudit,
+  }: LiveHermesOptions = {},
 ): HermesService["Service"] {
   const beginCall = (
     method: WriteMethod,
@@ -1636,6 +1777,7 @@ export function makeLiveHermesService(
     session: HermesSession,
     input: Input<Method> & ExistingInput,
     capture?: T4Capture,
+    reading?: SourceReading,
   ): unknown => {
     const call = beginCall(method, session, input);
     const { projectId } = call;
@@ -1649,7 +1791,7 @@ export function makeLiveHermesService(
       const state = loadState(tx, stored);
       const current = handler.current?.({ ...call, tx, state }, input);
       const authorization = authorizeRecord(call, input, current && { ...current });
-      const loaded: WriteContext = { ...call, tx, state, authorization };
+      const loaded: WriteContext = { ...call, tx, state, authorization, reading };
       tx.authorize(authorization);
       if (capture !== undefined) applyT4Capture(loaded, capture);
       const answer = handler.apply(loaded, input);
@@ -1681,6 +1823,22 @@ export function makeLiveHermesService(
       }
       return response;
     });
+  };
+
+  /** Reads the files before the write begins, and only after the session and the source allow it. */
+  const observeSource = (session: HermesSession, input: Input<"memorySourcesObserve">): unknown => {
+    const call = beginCall("memorySourcesObserve", session, input);
+    const { projectId } = call;
+    const source = repository.read({ projectId }, (tx) => {
+      if (admit(tx, call, input).project === undefined) return undefined;
+      const stored = tx.memorySources.get({ projectId, id: input.id });
+      if (stored === null) throw notFound("memorySources", input.id);
+      authorizeRecord(call, input, { ...stored.record });
+      requireAuthorizedSource(call, stored.record);
+      return stored.record;
+    });
+    const reading = source && readSource({ vault: source.vault, scope: source.scope });
+    return writeExisting("memorySourcesObserve", session, input, undefined, reading);
   };
 
   /** Writes the event and the retry record of a backup or a restore, in the given transaction. */
@@ -2572,6 +2730,22 @@ export function makeLiveHermesService(
         approvals: tx.interruptedApprovals.list({ projectId }),
       })),
     ),
+    memorySourcesList: read("memorySourcesList", ({ projectId }) =>
+      readProject(projectId, (tx) => {
+        const sources = tx.memorySources.list({ projectId });
+        const observations = tx.sourceObservations.list({ projectId });
+        const served = new Set(
+          servedObservations(
+            sources.map(({ record: source }) => source),
+            observations.map(({ record: item }) => item),
+          ).map(({ id }) => id),
+        );
+        return {
+          sources,
+          observations: observations.filter(({ record: item }) => served.has(item.id)),
+        };
+      }),
+    ),
     projectsCreate: write("projectsCreate", createProject),
     projectsUpdate: existing("projectsUpdate"),
     projectsDelete: existing("projectsDelete"),
@@ -2689,5 +2863,8 @@ export function makeLiveHermesService(
     linksReconcile,
     linksCaptureEvidence: existing("linksCaptureEvidence"),
     handoffsCreate: existing("handoffsCreate"),
+    memorySourcesAuthorize: existing("memorySourcesAuthorize"),
+    memorySourcesRevoke: existing("memorySourcesRevoke"),
+    memorySourcesObserve: write("memorySourcesObserve", observeSource),
   });
 }

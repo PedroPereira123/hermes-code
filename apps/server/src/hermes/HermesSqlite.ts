@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
 import { HermesBackupManifest, type HermesRestoreReport } from "@t3tools/contracts/hermesDomain";
+import { canonicalizeJson } from "@t3tools/hermes-core/canonical";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -131,6 +132,8 @@ const COUNTED_TABLES = {
   runtimePolicies: "hermes_runtime_policies",
   providerCapabilities: "hermes_provider_capabilities",
   interruptedApprovals: "hermes_interrupted_approvals",
+  memorySources: "hermes_memory_sources",
+  sourceObservations: "hermes_source_observations",
 };
 /**
  * What a restore replaces. Events are append-only, so it only adds the ones that are missing. The
@@ -155,6 +158,8 @@ const REPLACED_TABLES = [
   "hermes_runtime_policies",
   "hermes_provider_capabilities",
   "hermes_interrupted_approvals",
+  "hermes_memory_sources",
+  "hermes_source_observations",
 ];
 /** What SQLite keeps next to a database, and applies to it when it opens the file. */
 const SIDE_FILES = ["-wal", "-shm"];
@@ -557,6 +562,36 @@ function replaceProject(
   return lineageId;
 }
 
+/**
+ * A backup can hold an authorization that was revoked after it was made. So no source comes back
+ * authorized from a restore, and a person has to allow it again.
+ */
+function suspendRestoredSources(
+  db: NodeSqlite.DatabaseSync,
+  nowIso: string,
+  projectId?: string,
+): void {
+  const update = db.prepare(
+    "UPDATE hermes_memory_sources SET data_json = ? WHERE project_id = ? AND id = ?",
+  );
+  for (const row of db
+    .prepare("SELECT project_id, id, data_json FROM hermes_memory_sources")
+    .all()) {
+    if (projectId !== undefined && row.project_id !== projectId) continue;
+    const source = JSON.parse(String(row.data_json)) as Record<string, unknown>;
+    if (source.state === "revoked") continue;
+    const suspended = {
+      ...source,
+      state: "revoked",
+      reason: "restored_requires_authorization",
+      revokedAt: nowIso,
+      revokedBy: "Hermes",
+      revokedAccount: "server",
+    };
+    update.run(canonicalizeJson(suspended), row.project_id ?? null, row.id ?? null);
+  }
+}
+
 /** Counts the states as they are stored, so a link that nobody could ask keeps its last one. */
 function linkReport(db: NodeSqlite.DatabaseSync, projectId: string) {
   const report = { active: 0, orphan: 0, unavailable: 0 };
@@ -658,6 +693,7 @@ function swapInBackup(
     const db = openMigrated(paths, { nowIso });
     try {
       const lineageId = rotateLineage(db, previousLineageId);
+      inTransaction(db, () => suspendRestoredSources(db, nowIso));
       if (reconcileLinks) reconcileHermesLinks(db, reconcileLinks, nowIso);
       return { db, report: restoreReport(db, manifest, lineageId, previousLineageId, nowIso) };
     } catch (cause) {
@@ -841,6 +877,7 @@ export function openHermesDatabase(
       const answers = reconcileLinks ? askLinks(rows.links, reconcileLinks) : [];
       return inTransaction(db, () => {
         const lineageId = replaceProject(db, projectId, rows);
+        suspendRestoredSources(db, nowIso, projectId);
         applyLinkAnswers(db, answers, nowIso);
         const report = restoreReport(db, manifest, lineageId, previous, nowIso);
         audit?.onBeforeAudit?.();

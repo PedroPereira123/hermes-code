@@ -188,6 +188,7 @@ describe("migrations", () => {
         { version: 3, name: "briefing_dispatches", checksum },
         { version: 4, name: "t3_links_and_handoffs", checksum },
         { version: 5, name: "t4_evidence_and_governance", checksum },
+        { version: 6, name: "t5_memory_sources", checksum },
       ]);
       expect(readSqliteUserVersion(databasePath(stateDir))).toBe(CURRENT_SCHEMA_VERSION);
       expect(sha256(t3)).toBe(before);
@@ -250,6 +251,7 @@ describe("migrations", () => {
         { version: 3 },
         { version: 4 },
         { version: 5 },
+        { version: 6 },
       ]);
       const { hermes_migrations: _first, ...data } = before;
       expect(after).toEqual({
@@ -264,8 +266,10 @@ describe("migrations", () => {
         hermes_runtime_policies: [],
         hermes_provider_capabilities: [],
         hermes_interrupted_approvals: [],
+        hermes_memory_sources: [],
+        hermes_source_observations: [],
       });
-      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(5);
+      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(6);
     }),
   );
 
@@ -296,6 +300,7 @@ describe("migrations", () => {
         { version: 3, name: "briefing_dispatches" },
         { version: 4 },
         { version: 5 },
+        { version: 6 },
       ]);
       expect(after).toEqual({
         ...data,
@@ -308,8 +313,10 @@ describe("migrations", () => {
         hermes_runtime_policies: [],
         hermes_provider_capabilities: [],
         hermes_interrupted_approvals: [],
+        hermes_memory_sources: [],
+        hermes_source_observations: [],
       });
-      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(5);
+      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(6);
     }),
   );
 
@@ -347,6 +354,7 @@ describe("migrations", () => {
           checksum: "0f895d05f0d5115e9dd283c98fa9ab9da557ea84b45adc76111d2e7f394ecddc",
         },
         { version: 5, name: "t4_evidence_and_governance" },
+        { version: 6 },
       ]);
       expect(after).toEqual({
         ...data,
@@ -358,8 +366,10 @@ describe("migrations", () => {
         hermes_runtime_policies: [],
         hermes_provider_capabilities: [],
         hermes_interrupted_approvals: [],
+        hermes_memory_sources: [],
+        hermes_source_observations: [],
       });
-      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(5);
+      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(6);
     }),
   );
 
@@ -398,6 +408,7 @@ describe("migrations", () => {
           name: "t4_evidence_and_governance",
           checksum: "159d1e16131c7ce4c31ab1d42f2ec0b5ca6e0505af742366b7964d265b8f77cf",
         },
+        { version: 6, name: "t5_memory_sources" },
       ]);
       expect(after).toEqual({
         ...data,
@@ -407,8 +418,10 @@ describe("migrations", () => {
         hermes_runtime_policies: [],
         hermes_provider_capabilities: [],
         hermes_interrupted_approvals: [],
+        hermes_memory_sources: [],
+        hermes_source_observations: [],
       });
-      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(5);
+      expect(readSqliteUserVersion(databasePath(stateDir))).toBe(6);
     }),
   );
 
@@ -1228,6 +1241,8 @@ describe("backup and restore", () => {
         runtimePolicies: 0,
         providerCapabilities: 0,
         interruptedApprovals: 0,
+        memorySources: 0,
+        sourceObservations: 0,
       };
       expect(report.records).toEqual({ ...records, ...absent });
       expect(database.close()).toBe(true);

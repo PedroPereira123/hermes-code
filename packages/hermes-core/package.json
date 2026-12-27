@@ -17,6 +17,7 @@
     "./reconciliation": "./src/reconciliation.ts",
     "./redact": "./src/redact.ts",
     "./schema": "./src/schema.ts",
+    "./sources": "./src/sources.ts",
     "./states": "./src/states.ts",
     "./store": "./src/store.ts",
     "./supervision": "./src/supervision.ts",

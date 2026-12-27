@@ -12,12 +12,14 @@ import {
   HermesGitEvidence,
   HermesHandoffCheckpoint,
   HermesInterruptedApproval,
+  HermesMemorySource,
   HermesMilestone,
   HermesNode,
   HermesProject,
   HermesProviderCapability,
   HermesRuntimePolicy,
   HermesSnapshot,
+  HermesSourceObservation,
   HermesT3Link,
   HermesTerminalEvidence,
 } from "@t3tools/contracts/hermesDomain";
@@ -44,6 +46,7 @@ const HUMAN = [
   "snapshots",
   "t3Links",
   "handoffCheckpoints",
+  "memorySources",
 ];
 /** The server writes these, and a session may only read them. */
 const READ_ONLY = [
@@ -55,6 +58,7 @@ const READ_ONLY = [
   "runtimePolicies",
   "providerCapabilities",
   "interruptedApprovals",
+  "sourceObservations",
 ];
 const DENIED = [
   "agentRuns",
@@ -94,9 +98,9 @@ const refused = (reason: string, path?: string) =>
     : { allowed: false, reason, path };
 
 describe("HERMES_PERMISSIONS covers the whole Hermes schema", () => {
-  it("classifies 27 collections: 10 human, 8 read-only, 9 denied", () => {
+  it("classifies 29 collections: 11 human, 9 read-only, 9 denied", () => {
     expect(Object.keys(HERMES_PERMISSIONS).sort()).toEqual(Object.keys(SCHEMA).sort());
-    expect(collections).toHaveLength(27);
+    expect(collections).toHaveLength(29);
     expect(withAccess("human").sort()).toEqual([...HUMAN].sort());
     expect(withAccess("read_only")).toEqual(READ_ONLY);
     expect(withAccess("denied").sort()).toEqual([...DENIED].sort());
@@ -125,11 +129,11 @@ describe("HERMES_PERMISSIONS covers the whole Hermes schema", () => {
     },
   );
 
-  it("lists 330 transitions in all", () => {
+  it("lists 348 transitions in all", () => {
     const rules = collections.flatMap(([, policy]) => Object.values(policy.fields));
     expect(
       rules.flatMap((rule) => (typeof rule === "object" ? rule.transitions : [])),
-    ).toHaveLength(330);
+    ).toHaveLength(348);
   });
 
   it.each(collections)("stamps each authorship field of %s", (_collection, policy) => {
@@ -157,6 +161,8 @@ describe("HERMES_PERMISSIONS covers the whole Hermes schema", () => {
     ["runtimePolicies", HermesRuntimePolicy],
     ["providerCapabilities", HermesProviderCapability],
     ["interruptedApprovals", HermesInterruptedApproval],
+    ["memorySources", HermesMemorySource],
+    ["sourceObservations", HermesSourceObservation],
   ] as const)("publishes the fields of %s as the schema declares them", (collection, contract) => {
     expect(Object.keys(contract.fields).sort()).toEqual(Object.keys(SCHEMA[collection]).sort());
   });
@@ -204,6 +210,8 @@ describe("authorizeHermesOperation", () => {
     ["t3Links", "update"],
     ["handoffCheckpoints", "update"],
     ["handoffCheckpoints", "delete"],
+    ["memorySources", "update"],
+    ["memorySources", "delete"],
   ])("refuses, on %s, to %s", (collection, action) => {
     expect(authorize({ collection, action })).toEqual(refused("action_not_allowed"));
   });
@@ -396,6 +404,10 @@ describe("authorizeHermesOperation", () => {
     ["t3Links", "create", "state", undefined, "active"],
     ["t3Links", "create", "state", undefined, "orphan"],
     ["handoffCheckpoints", "create", "governance", undefined, "governed"],
+    ["memorySources", "create", "state", undefined, "authorized"],
+    ["memorySources", "create", "availability", undefined, "available"],
+    ["memorySources", "revoke", "state", "revoked", "authorized"],
+    ["memorySources", "revoke", "state", "revoked", "revoked"],
   ])("refuses, on %s, to %s with %s from %s to %s", (collection, action, field, from, to) => {
     const current = from === undefined ? undefined : { id: "r1", p: "p1", [field]: from };
     expect(authorize({ collection, action, fields: { [field]: to }, current })).toEqual(
