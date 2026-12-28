@@ -237,6 +237,11 @@ describe("secret patterns added in T6", () => {
     ],
     ["a phrase that the end of the text cuts", 'senha: "vento brando az', `senha: "${MARK}`],
     [
+      "a phrase with single quotes in a line that has others",
+      `SENHA='vento 'brando "azul", "mar"`,
+      `SENHA='${MARK}`,
+    ],
+    [
       "a phrase with no last quote before another paragraph",
       'senha: "vento brando az\n\nO "outro" assunto',
       `senha: "${MARK}\n\nO "outro" assunto`,
@@ -889,6 +894,8 @@ describe("secret patterns added in T6", () => {
     ['curl -u "ana":"', "vento brando azul", '" https://x.test'],
     ['${env:API_KEY} = "', "ventoazul47", '"'],
     ['${env:API_KEY} ?? "', "vento brando azul", '"'],
+    ['API_KEY = ["', "vento brando azul", '"]'],
+    ['API_KEY = ["', "ventoazul47", '", "outro valor"]'],
     ['${env:SENHA} ??= "', "vento brando azul", '"'],
     ["process.env['API_KEY'] = '", "ventoazul47", "';"],
     ['os.environ["GITHUB_TOKEN"]="', "ventoazul47", '"'],
@@ -1093,17 +1100,39 @@ describe("secret patterns added in T6", () => {
   });
 
   it.each(["API_KEY=", "senha: ", "setx SENHA ", "app --password "])(
-    "keeps the fields after %j with a quote inside the password",
+    "keeps the JSON after %j with a quote inside the password",
     (before) => {
-      for (const secret of ['ventoA47 "brando" azul', 'vento "brando azul'])
-        for (const layers of [1, 2, 3]) {
-          const text = (password: string): string => {
-            let value = JSON.stringify({ linha: `${before}"${password}`, nome: "Ana Lima" });
-            for (let layer = 1; layer < layers; layer += 1) value = JSON.stringify(value);
-            return value;
-          };
-          NodeAssert.equal(redact(text(`${secret}"`)), text(MARK));
-        }
+      const around: ReadonlyArray<(line: string) => unknown> = [
+        (linha) => ({ linha, nome: "Ana Lima" }),
+        (linha) => ({ itens: [linha], nome: "Ana Lima" }),
+        (linha) => [linha, -1.5, "Ana Lima"],
+        (linha) => [linha, null, "Ana Lima"],
+        (linha) => [linha, { nome: "Ana Lima" }],
+        (linha) => [linha, ["Ana Lima"]],
+        (linha) => [[linha], true, "Ana Lima"],
+      ];
+      const passwords = [
+        ['"', 'ventoA47 "brando" azul'],
+        ['"', 'vento "brando azul'],
+        ["'", "ventoA47 'brando' azul"],
+        ["'", "vento 'brando azul"],
+      ];
+      for (const [quote, secret] of passwords)
+        for (const put of around)
+          for (const [indent, lineEnd] of [
+            ["", ""],
+            ["  ", "\n"],
+            ["\t", "\r\n"],
+          ])
+            for (const layers of [1, 2, 3]) {
+              const text = (password: string): string => {
+                const line = put(`${before}${quote}${password}`);
+                let value = JSON.stringify(line, null, indent).replaceAll("\n", lineEnd ?? "");
+                for (let layer = 1; layer < layers; layer += 1) value = JSON.stringify(value);
+                return value;
+              };
+              NodeAssert.equal(redact(text(`${secret}${quote}`)), text(MARK));
+            }
     },
   );
 
@@ -1160,16 +1189,46 @@ describe("secret patterns added in T6", () => {
     }
   });
 
+  // The same names as with a quoted value, but a word needs a digit.
+  it.each([
+    ["**Senha:** ", ""],
+    ["**Senha**: ", ""],
+    ["- *Senha:* ", " (nova)"],
+    ["__password:__ ", ""],
+    ["**API_KEY:** ", ""],
+    ["**Token:** ", ""],
+    ["**DB_PASSWORD_PROD:** ", ""],
+    ["Senha do cofre: ", ""],
+    ["Senha Wi-Fi: ", " na rede Casa"],
+    ["**Senha (produção):** ", ""],
+    ["API_KEY do projeto: ", ""],
+    ["Senha：", ""],
+    ["API_KEY ?= ", ""],
+    ["SENHA += ", ""],
+  ])("removes the word with a digit after %j", (before, after) => {
+    const inJson = (line: string) => JSON.stringify({ linha: line, nome: "Ana Lima" }, null, 2);
+    for (const written of [String, inJson])
+      for (const secret of ["ventoazul47", "Vento#47!azul", "48291034"]) {
+        const read = redact(written(before + secret + after));
+        NodeAssert.equal(read, written(before + MARK + after));
+      }
+  });
+
   // The table in the manual, `docs/internals/22_hermes-manual-pessoal.md`. Each row tells whether a
   // word of letters, a word with a digit, a quoted word, a quoted phrase, a quoted instruction, a
   // phrase, a short word, and a quoted short word are hidden.
   it.each([
     ["SENHA=", "yes yes yes yes yes no no no"],
     ["API_KEY = ", "yes yes yes yes yes no no no"],
+    ["SENHA ?= ", "yes yes yes yes yes no no no"],
+    ["API_KEY += ", "yes yes yes yes yes no no no"],
     ["export TOKEN=", "yes yes yes yes yes no no no"],
     ["$env:API_KEY = ", "yes yes yes yes yes no no no"],
     ["SENHA: ", "no yes yes yes yes no no no"],
     ["API_KEY: ", "no yes yes yes yes no no no"],
+    ["DB_PASSWORD_PROD: ", "no yes yes yes yes no no no"],
+    ["SECRET_KEY_BASE: ", "no yes yes yes yes no no no"],
+    ["SENHA_DO_BANCO=", "yes yes yes yes yes no no no"],
     ["senha: ", "no yes yes yes no no no no"],
     ["Senha: ", "no yes yes yes no no no no"],
     ["password = ", "no yes yes yes no no no no"],
@@ -1177,6 +1236,11 @@ describe("secret patterns added in T6", () => {
     ["Token: ", "no yes yes no no no no no"],
     ["api_key=", "no yes yes no no no no no"],
     ["client_secret = ", "no yes yes no no no no no"],
+    ['app "SENHA=', "yes yes yes yes yes yes yes no"],
+    ['app "API_KEY=', "yes yes yes yes yes yes yes no"],
+    ['app "senha=', "yes yes yes yes no yes yes no"],
+    ['app "password=', "yes yes yes yes no yes yes no"],
+    ['app "--password=', "yes yes yes yes yes yes yes yes"],
     ["--password ", "no yes yes yes yes no no yes"],
     ["--password=", "no yes yes yes yes no no yes"],
     ["--token ", "no yes yes yes yes no no yes"],
@@ -1197,9 +1261,22 @@ describe("secret patterns added in T6", () => {
       "vento4",
       '"vento4"',
     ];
-    const read = values.map((value) => (/vento|azul/.test(redact(before + value)) ? "no" : "yes"));
-    NodeAssert.equal(read.join(" "), hidden);
+    const inJson = (line: string) => JSON.stringify({ linha: `rode ${line}`, nome: "Ana Lima" });
+    for (const written of [String, inJson]) {
+      const read = values.map((value) =>
+        /vento|azul/.test(redact(written(before + value))) ? "no" : "yes",
+      );
+      NodeAssert.equal(read.join(" "), hidden);
+    }
   });
+
+  it.each(['password="abc4"', "Password='abc4'", 'Server=x; password="abc4"'])(
+    "removes a short password from the connection string %s",
+    (text) => {
+      NodeAssert.equal(redact(text), text.replace("abc4", MARK));
+      NodeAssert.equal(redact(`rode app ${text}`).includes("abc4"), !text.includes(";"));
+    },
+  );
 
   const ORDINARY = [
     "setx MAX_TOKENS 40960000",
@@ -1210,6 +1287,20 @@ describe("secret patterns added in T6", () => {
     'if (process.env.API_KEY === "um texto comum" || x) sair();',
     "setx TOKEN_COUNT 40960000",
     "TOKEN_COUNT=40960000",
+    "MAX_TOKENS: 40960000",
+    "const nomes = { TOKEN_ENV: APP_2_MCP_TOKEN_ENV, OUTRO: 1 };",
+    "**Token count:** 40960000",
+    "A senha vence em: 2026-12-28",
+    "A senha vence em: 28/12/2026 10h",
+    "Regras de senha da empresa: https://x.test/v2/regras",
+    "**Senha:** laranja firme",
+    "items.map((password) => sha256sum(password))",
+    "password += proximaParte2;",
+    "Se a senha mudar: ventoazul",
+    "TOKEN_LIMIT: 40960000",
+    'const TOKEN_MODES = ["disabled", "optional", "required"];',
+    "TOKEN_MODES = ['disabled',\n  'optional']",
+    'TOKEN_MODES=("disabled" "optional")',
     'export MAX_TOKEN_LENGTH="40960000"',
     'function f(senha: string, nome = "Ana Maria Lima") {}',
     'export API_KEY="..."',

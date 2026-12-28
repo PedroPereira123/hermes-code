@@ -206,7 +206,7 @@ const LAST_QUOTE = /\\{0,7}["'`][ \t]*(?:[,;:)}\]\r\n]|$)/y;
  * `` `" ``. When a value was cut, the next quote opens another one: it comes after a space or a
  * sign, and before a word.
  */
-function quoteReader(text: string): QuoteReader {
+function quoteReader(text: string, isInString: Quotes["isInString"]): QuoteReader {
   // Reading goes on in the same way after the same quote, wherever it began. So what one reading
   // finds answers the ones that reach any of its quotes, and none of them reads a part again.
   const known: Array<Map<number, Ending>> = [];
@@ -317,15 +317,26 @@ function quoteReader(text: string): QuoteReader {
   const depths = /\\{4}/.test(text) ? [1, 2, 3] : /\\{2}/.test(text) ? [1, 2] : [1];
   const nextLineEnd = forward(text, /[\r\n]/g);
   /** At each depth, the quote that ends the text around the value, when JSON goes on after it. */
-  const nextFieldEnds = ["", "\\\\", "\\\\{3}"].map((slashes) =>
-    forward(
+  const nextFieldEnds = ["", "\\\\", "\\\\{3}"].map((slashes, depth) => {
+    const blanks = `(?:${["\\s", "[ \\t]|\\\\[nrt]", "[ \\t]|\\\\{2}[nrt]"][depth]})*`;
+    const next = `${slashes}"|[[{]|(?:-?\\d[\\d.eE+-]{0,30}|true|false|null)${blanks}[,}\\]]`;
+    return forward(
       text,
       new RegExp(
-        `(?<!\\\\)${slashes}"[ \\t]*(?:,[ \\t]*${slashes}"|[}\\]](?:[\\s,}\\]"\\\\]|$)|$)`,
+        `(?<!\\\\)${slashes}"${blanks}(?:,${blanks}(?:${next})|[}\\]](?:[\\s,}\\]"\\\\]|$)|$)`,
         "gm",
       ),
-    ),
-  );
+    );
+  });
+  /** Where a value ends when nothing tells it, so that what comes after the text around it stays. */
+  const endInDoubt = (start: number, quote: string, layers: number): number => {
+    const lineEnd = nextLineEnd(start);
+    if (layers > 0) return Math.min(lineEnd, nextFieldEnds[layers - 1]?.(start) ?? lineEnd);
+    // JSON does not escape the other quotes, so the text around these can be at any depth.
+    return quote !== '"' && isInString(start)
+      ? Math.min(lineEnd, ...nextFieldEnds.map((nextEnd) => nextEnd(start)))
+      : lineEnd;
+  };
 
   /** The end of a value, and how sure it is. In doubt, the rest of the line is part of it. */
   const endInLayers = (start: number, quote: string, layers: number, holder: string) => {
@@ -337,10 +348,7 @@ function quoteReader(text: string): QuoteReader {
       return { end: line.before, sureness: 1 };
     return line.at >= 0 && line.opening < 0 && startsAt(text, LAST_QUOTE, line.at)
       ? { end: line.at, sureness: 1 }
-      : {
-          end: Math.min(nextLineEnd(start), nextFieldEnds[layers - 1]?.(start) ?? text.length),
-          sureness: 0,
-        };
+      : { end: endInDoubt(start, quote, layers), sureness: 0 };
   };
 
   /**
@@ -357,6 +365,7 @@ function quoteReader(text: string): QuoteReader {
     if (slash === text.length || slash > asWritten.end + 1) return asWritten.end;
     const readings = depths.map((depth) => endInLayers(start, quote, depth, '"'));
     const sureness = Math.max(asWritten.sureness, ...readings.map((reading) => reading.sureness));
+    if (sureness === 0) return asWritten.end;
     const surest = [asWritten, ...readings].filter((reading) => reading.sureness === sureness);
     return Math.max(...surest.map((reading) => reading.end));
   };
@@ -526,7 +535,8 @@ function isAfterGrave(text: string, from: number, at: number): boolean {
 }
 
 function quotesOf(text: string): Quotes {
-  const endOfStraight = quoteReader(text);
+  const isInString = stringReader(text);
+  const endOfStraight = quoteReader(text, isInString);
   const nextLineEnd = forward(text, /[\r\n]/g);
   let closing: ReadonlySet<number> | undefined;
   let pairs: ReadonlyMap<number, number> | undefined;
@@ -538,7 +548,6 @@ function quotesOf(text: string): Quotes {
       ? nextLineEnd(start)
       : end;
   };
-  const isInString = stringReader(text);
   return {
     isInString,
     endOf: (start, quote, slashes) =>
@@ -571,7 +580,7 @@ const assignments: SecretFinder = {
   needed: /[:=]/,
   *find(text, quotes) {
     const assignment =
-      /(?<![\w$.-])([\w$.-]+)(\\{0,7}["'`]?([ \t]*)(:=|[:=])[ \t]*(?:(\\{0,7})(["'`]))?)/g;
+      /(?<![\w$.-])([\w$.-]+)(\\{0,7}["'`]?([ \t]*)(:=|[?+]?=|:)[ \t]*(?:(\\{0,7})(["'`]))?)/g;
     const nextEnd = forward(text, /[\s"'`;]/g);
     const nextSpace = forward(text, /\s/g);
     const nextDigit = forward(text, /\d/g);
@@ -619,8 +628,13 @@ const assignments: SecretFinder = {
           (declared && (isCall || startsAt(text, VARIABLE_READ, start)));
         if (long && (quote !== undefined || !code)) return { name: "environment_secret", end };
       }
+      // `password += next` is code.
+      if (sign === "+=" || sign === "?=") return null;
 
-      if (!SECRET_KEY.test(key)) return null;
+      if (!SECRET_KEY.test(key)) {
+        // `TOKEN_ENV: APP_2_TOKEN` tells the name of another variable.
+        if (!NAME_IN_CAPITALS.test(name) || startsAt(text, OTHER_NAME, start)) return null;
+      }
       if (isWhole && closing - start >= SHORTEST_VALUE)
         return { name: "quoted_secret", end: closing };
       if (!long || compared || isCall || readsEnvironment) return null;
@@ -820,6 +834,8 @@ const purpose = (settings: string): string =>
 const VARIABLE = `[\\w-]{0,40}?(?:${NAMED}|${KEY_NAME})${purpose(SETTINGS)}`;
 /** The same in capitals only, because in small letters it is also common in code. */
 const CAPITALS = `[A-Z0-9_]{0,40}?(?:${ENVIRONMENT_KEYWORD.source})${purpose(SETTINGS.toUpperCase())}`;
+const NAME_IN_CAPITALS = new RegExp(`^${CAPITALS}$`);
+const OTHER_NAME = new RegExp(`${CAPITALS}(?=[\\s,;)}\\]"'\`\\\\]|$)`, "y");
 /** The name of a text that tells about a secret, as in `INVALID_TOKEN` and `TOKEN_LABEL`. */
 const MESSAGE =
   `[A-Z0-9_]{0,40}?(?:(?<![A-Z0-9])(?:INVALID|MISSING|EXPIRED)_(?:${ENVIRONMENT_KEYWORD.source})` +
@@ -841,10 +857,12 @@ const SETTER =
   "(?:EnvironmentVariable|(?:get|put|set|stub)_?env|env(?:iron)?\\.[gs]et|setdefault|set_var|setProperty|define)";
 /** What a typed language has between a name and its value. A comma can only be inside brackets. */
 const TYPE = `(?:[\\w.|&?]|${SPACES}|'static|[<\\[][\\w.|&?, ]{0,40}[>\\]]){1,60}=(?!=)`;
+/** `do cofre`, `(produção)`, `Wi-Fi`. */
+const WORDS = `(?:${SPACES}{1,3}[\\wÀ-ÿ()][\\wÀ-ÿ()-]{0,19}){1,4}`;
 /** What comes between a name and its value, and the quote that opens it. */
 const given = (equals: string): string =>
   // `senha: "`, `**Senha:** "`, `senha do cofre: "`, `senha: string = "`, `senha = ("`.
-  `(?:(?:${SPACES}{1,3}[\\wÀ-ÿ()]{1,20}){1,4}|${QUOTE_OF_NAME}(?:[\\]}]|\\[\\w{0,8}\\])?)[*_]{0,2}${BLANK}{0,8}` +
+  `(?:${WORDS}|${QUOTE_OF_NAME}(?:[\\]}]|\\[\\w{0,8}\\])?)[*_]{0,2}${BLANK}{0,8}` +
   `(?:[:?+]=|${equals}>?|[:：](?:${TYPE})?)[*_]{0,2}${BLANK}{0,8}` +
   `(?:${NEW_LINE}${SPACES}{0,16}(?:-${SPACES})?)?(?:[!&][\\w!-]{1,40}${SPACES}{1,8}){0,2}(?:[([*_]${GAP}{0,16}|[rbfu$](?=\\\\{0,7}["'])|@(?=\\\\{0,7}["'](?!${SPACES}{0,8}${NEW_LINE}))){0,3}`;
 const OPENING_OF_VALUE = "(\\\\{0,7})([\"'`“”„‘’‚‛«»‹])";
@@ -864,6 +882,10 @@ const ANNOUNCED_VARIABLE = new RegExp(
   VARIABLE_IN_CAPITALS + given("=(?!=)") + OPENING_OF_VALUE,
   "g",
 );
+/** The opening of a list, right before the quote of its first item. */
+const FIRST_ITEM = new RegExp(`[[(]${GAP}{0,16}\\\\{0,7}["'\`]$`);
+/** The next item of a list, which only has a blank before it in the shell. */
+const NEXT_ITEM = new RegExp(`\\\\{0,7}["'\`](?:${GAP}{0,16},)?${GAP}{0,40}\\\\{0,7}["'\`]`, "y");
 /** A plain assignment, which `assignments` also reads. */
 const PLAIN = new RegExp(
   `^${NAMED}\\\\{0,7}["']?[ \\t]{0,8}(?::=|[:=])[ \\t]{0,8}\\\\{0,7}["'\`]$`,
@@ -878,6 +900,7 @@ const quotedValues = (needed: RegExp, pattern: RegExp): SecretFinder => ({
   needed,
   *find(text, quotes) {
     const announced = new RegExp(pattern);
+    const isVariable = pattern === ANNOUNCED_VARIABLE;
     const nextSpace = forward(text, /\s/g);
     for (let match = announced.exec(text); match !== null; match = announced.exec(text)) {
       const [before, slashes = "", quote = ""] = match;
@@ -886,6 +909,9 @@ const quotedValues = (needed: RegExp, pattern: RegExp): SecretFinder => ({
       if (quotes.closesText(start)) continue;
       const end = quotes.endOf(start, quote, slashes.length);
       if (end - start < SHORTEST_VALUE) continue;
+      // `TOKEN_MODES = ["one", "two"]` tells the values that a setting can have.
+      if (isVariable && FIRST_ITEM.test(before) && !/\d/.test(text.slice(start, end)))
+        if (startsAt(text, NEXT_ITEM, end)) continue;
       // `assignments` tells code from data when the value is one word.
       if (nextSpace(start) >= end && PLAIN.test(before)) continue;
       const value = text.slice(start, end);
@@ -1082,6 +1108,7 @@ function gapReader(text: string, blank: RegExp, hasLines: boolean): (from: numbe
 const OPTION =
   /--?[a-z][a-z-]*(?::|(?![^\s"'`;|)\\])|(?=\\{1,7}[nrt]))|\/[a-z](?:(?![^\s"'`;|)\\])|(?=\\{1,7}[nrt]))/iy;
 const CLOSING_QUOTE = /\\{0,7}["'`“”„‘’‚‛»›]/y;
+const DOUBLE_QUOTE = /\\{0,7}"/y;
 const CLOSING = /\\{0,7}["'`“”„‘’‚‛»›]\)?/y;
 const PARENTHESIS = new RegExp(`(?:\\(${GAP}{0,40}){1,8}(?=@?${OPENING.source})`, "y");
 /** What PowerShell reads from somewhere else, as in `(Read-Host "Senha")`. */
@@ -1131,8 +1158,11 @@ function endOfArgument(
     // A quote of an editor can end what a straight one opens.
     const mixed = quotes.endOfMixed(start, quote, slashes);
     const closing = mixed > start && startsAt(text, NEXT_ARGUMENT, mixed) ? mixed : longest;
-    // A grave accent there takes the command to the next line.
-    const isClosed = startsAt(text, CLOSING, longest) && text.charAt(longest) !== "`";
+    // A grave accent there takes the command to the next line, and `"` can only end the text around.
+    const isClosed =
+      startsAt(text, CLOSING, longest) &&
+      text.charAt(longest) !== "`" &&
+      (quote === '"' || !startsAt(text, DOUBLE_QUOTE, longest));
     return { end: isClosed ? Math.max(longest, closing) : closing, closing };
   }
   const isInDoubt = next[1] !== undefined && text.charAt(end - 1) === "\\";
@@ -1644,7 +1674,25 @@ const COMMANDS: ReadonlyArray<SecretFinder> = [
   optionValues("command_password", /curl/i, "curl", CURL_OPTION + CURL_USER),
 ];
 
+/** After more words than the name, a date or an address is not the secret. */
+const AFTER_WORDS =
+  `${WORDS}[*_]{0,2}${SPACES}{0,8}[:：][*_]{0,2}${SPACES}{0,8}` +
+  "(?!https?:|\\d{1,4}[/.-]\\d{1,2}[/.-]\\d{1,4}(?!\\w))";
+const EMPHASIS = `(?:[*_]{1,2}${SPACES}{0,8}[:：][*_]{0,2}|${SPACES}{0,8}(?::[*_]{1,2}|：))${SPACES}{0,8}`;
+/** A word without quotes after a name, in the ways of `given` that `assignments` does not read. */
+const announcedWord = (names: string, flags: string): SecretFinder =>
+  argument(
+    "assigned_secret",
+    SOME_SECRET,
+    new RegExp(`(?:${names})(?!\\\\{0,7}["'\`“”„‘’‚‛«»‹])`, flags),
+    LIKE_A_PASSWORD,
+  );
+
 const T6_FINDERS: ReadonlyArray<SecretFinder> = [
+  // `**Senha:** `, `senha do cofre: `.
+  announcedWord(`(?:${NAMED}|${KEY_NAME})${EMPHASIS}|${NAMED}${AFTER_WORDS}`, "gi"),
+  // `**API_KEY_PROD:** `, `API_KEY do projeto: `.
+  announcedWord(`${WORD_START}${CAPITALS}(?:${EMPHASIS}|${AFTER_WORDS})`, "g"),
   yamlBlocks,
   quotedValues(new RegExp(`${NAMED}|${SETTER}`, "i"), ANNOUNCED),
   quotedValues(ENVIRONMENT_KEYWORD, ANNOUNCED_VARIABLE),
