@@ -585,6 +585,120 @@ jobs:
           path: t6-summary/desktop-summary.json
           if-no-files-found: warn
 
+  windows-package:
+    name: Installed Hermes Code (Windows 2025)
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      T3CODE_DESKTOP_SIGNED: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install
+        run: |
+          set -euo pipefail
+          vp install --frozen-lockfile
+          vp run --filter @t3tools/desktop ensure:electron
+
+      - name: Build the resource monitor and the app
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml \
+            --target x86_64-pc-windows-msvc
+          vp run build:desktop
+
+      - name: Package the unsigned installer
+        env:
+          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
+          T3CODE_DESKTOP_SKIP_COMPILE_CACHE: "true"
+        run: |
+          set -euo pipefail
+          vp run dist:desktop:artifact --platform win --target nsis --arch x64 --skip-build \
+            --output-dir release-t6 --verbose
+          mapfile -t installers < <(find release-t6 -maxdepth 1 -name '*.exe')
+          test "${#installers[@]}" -eq 1
+          test -z "$(find release-t6 -name '*.yml')"
+          echo "INSTALLER=$(cygpath -m "$PWD/${installers[0]}")" >> "$GITHUB_ENV"
+          echo "INSTALLER_SHA256=$(sha256sum "${installers[0]}" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+
+      # The installer stays on this machine; only the summary and the screenshots leave it.
+      - name: Install, use, attack, and remove Hermes Code beside a synthetic T3 Code
+        id: app
+        timeout-minutes: 25
+        run: |
+          node scripts/hermes/t6-packaged-app.ts --installer "$INSTALLER" \
+            --sha256 "$INSTALLER_SHA256" --output t6-summary
+
+      - name: Install Chromium for the packaged server
+        if: ${{ !cancelled() && env.INSTALLER_SHA256 != '' }}
+        run: node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+
+      - name: Test the server inside the installed app
+        if: ${{ !cancelled() && env.INSTALLER_SHA256 != '' }}
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          root="$(cygpath -m "$PWD")"
+          target="$(cygpath -w "$RUNNER_TEMP/hermes-server")"
+          TARGET="$target" pwsh -NoProfile -Command \
+            '$p = Start-Process -Wait -PassThru -FilePath $env:INSTALLER -ArgumentList "/S", "/D=$env:TARGET"; exit $p.ExitCode'
+          export HERMES_TEST_SERVER_EXECUTABLE="$target\\Hermes Code.exe"
+          export HERMES_TEST_SERVER_ENTRY="$target\\resources\\server.asar\\apps\\server\\dist\\bin.mjs"
+          test -f "$HERMES_TEST_SERVER_EXECUTABLE"
+          mkdir -p t6-raw t6-summary/server
+          runs=()
+          suite() {
+            local name="$1" dir="$2" status=0
+            shift 2
+            (cd "$dir" && vp test run "$@" --reporter=verbose --reporter=json \
+              --outputFile.json="$root/t6-raw/$name.json") || status=$?
+            runs+=("$name=$status=t6-raw/$name.json")
+          }
+          suite packaged-real-server apps/server src/hermes/HermesRealServer.integration.test.ts
+          suite packaged-wave4-e2e apps/server src/hermes/HermesWave4E2E.integration.test.ts
+          suite packaged-by11-barrier apps/server src/hermes/HermesBy11Barrier.integration.test.ts
+          suite packaged-ui-by11 apps/server src/hermes/HermesUiBy11.integration.test.ts
+          node -e "$SUMMARIZE_VITEST" packaged-server t6-summary/server/packaged-server-summary.json "${runs[@]}"
+
+      - name: Upload the summary and the screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t6-summary-packaged-app
+          path: |
+            t6-summary/packaged-app-summary.json
+            t6-summary/screenshots
+          if-no-files-found: warn
+
+      - name: Upload the packaged server summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t6-summary-packaged-server
+          path: t6-summary/server
+          if-no-files-found: warn
+
   t1-ubuntu-regression:
     name: T1 server tests ${{ matrix.shard }}/4 (Ubuntu)
     runs-on: ubuntu-latest
@@ -731,6 +845,7 @@ jobs:
       - hermes-web
       - hermes-server
       - desktop
+      - windows-package
       - t1-ubuntu-regression
       - t1-windows-regression
     runs-on: ubuntu-latest
@@ -772,6 +887,8 @@ jobs:
             "hermes-server-windows-2025": "hermes-server",
             "desktop-ubuntu-latest": "desktop",
             "desktop-windows-2025": "desktop",
+            "packaged-app": "windows-package",
+            "packaged-server": "windows-package",
             "t1-ubuntu-shard-1": "t1-ubuntu-regression",
             "t1-ubuntu-shard-2": "t1-ubuntu-regression",
             "t1-ubuntu-shard-3": "t1-ubuntu-regression",

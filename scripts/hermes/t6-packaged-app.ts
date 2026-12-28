@@ -1,0 +1,1051 @@
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-fetch, effecttsgo/global-timers, t3code/no-global-process-runtime -- Standalone Windows driver with no Effect runtime; it runs on a disposable CI machine.
+// Installs the unsigned Hermes Code beside a synthetic T3 Code, uses it as a person would, attacks
+// it from its own browser, and removes it. It creates and audits files in the profile of the
+// account that runs it, so it refuses to run anywhere but on a disposable GitHub machine.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
+import * as NodeUtil from "node:util";
+
+import { HERMES_WS_METHODS } from "@t3tools/contracts/hermesRpc";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { chromium, type Browser, type Page } from "playwright-core";
+
+import {
+  connectDevTools,
+  connectRpc,
+  powershell,
+  powershellJson,
+  ReadAudit,
+  sha256,
+  sleep,
+  snapshot,
+  until,
+  type DevTools,
+  type Json,
+} from "./t6-packaged-support.ts";
+
+if (
+  process.platform !== "win32" ||
+  process.env.GITHUB_ACTIONS !== "true" ||
+  process.env.RUNNER_ENVIRONMENT !== "github-hosted"
+)
+  throw new Error(
+    "This driver changes the profile of its account. Run it only in the T6 workflow.",
+  );
+
+const { values } = NodeUtil.parseArgs({
+  options: {
+    installer: { type: "string" },
+    sha256: { type: "string" },
+    output: { type: "string" },
+  },
+});
+if (!values.installer || !values.sha256 || !values.output)
+  throw new Error("Usage: t6-packaged-app.ts --installer <exe> --sha256 <hash> --output <folder>");
+const installer = NodePath.resolve(values.installer);
+const output = NodePath.resolve(values.output);
+const screenshots = NodePath.join(output, "screenshots");
+NodeFS.mkdirSync(screenshots, { recursive: true });
+
+const home = NodeOS.homedir();
+const roaming = process.env.APPDATA ?? NodePath.join(home, "AppData", "Roaming");
+const local = process.env.LOCALAPPDATA ?? NodePath.join(home, "AppData", "Local");
+const temporary = NodeOS.tmpdir();
+const hermesHome = NodePath.join(home, ".hermes-code");
+const FIXTURE = NodePath.join(import.meta.dirname, "../fixtures/desktop-launch/statev2.sqlite");
+const THREAD_TITLE = "Release launch check";
+const OFFICIAL_PORT = 3773;
+const OFFICIAL_CLASS = "HKCU\\Software\\Classes\\t3code";
+const OFFICIAL_UNINSTALL =
+  "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\t3code-synthetic";
+const PROJECT = "p-packaged";
+const WAITING = "Aguardando aprovação";
+
+interface Check {
+  readonly id: string;
+  readonly criterion: string;
+  readonly ok: boolean;
+  readonly detail: string;
+}
+const checks: Array<Check> = [];
+const clean = (text: string) =>
+  text
+    .replaceAll(/[A-Za-z]:\\+Users\\+[^\\\s"']+/gi, "<home>")
+    .replaceAll(/[A-Za-z]:\\+a\\+[^\\\s"']+\\+[^\\\s"']+/gi, "<workspace>")
+    .replaceAll(/(wsTicket=|Bearer )[^\s"'&]+/g, "$1<removed>");
+
+/** Records one proof. A failure never hides the proofs that come after it. */
+async function check(
+  id: string,
+  criterion: string,
+  prove: () => string | void | Promise<string | void>,
+): Promise<boolean> {
+  let ok = true;
+  let detail = "";
+  try {
+    detail = (await prove()) ?? "";
+  } catch (error) {
+    ok = false;
+    detail = error instanceof Error ? error.message : String(error);
+  }
+  detail = clean(detail).slice(0, 1_500);
+  checks.push({ id, criterion, ok, detail });
+  console.log(`${ok ? "PASS" : "FAIL"} ${criterion} ${id}${detail ? `: ${detail}` : ""}`);
+  return ok;
+}
+const same = (actual: unknown, expected: unknown, what: string) => {
+  if (!NodeUtil.isDeepStrictEqual(actual, expected))
+    throw new Error(
+      `${what}: expected ${JSON.stringify(expected)}, found ${JSON.stringify(actual)?.slice(0, 900)}`,
+    );
+};
+const truthy = (value: unknown, what: string) => {
+  if (!value) throw new Error(what);
+};
+
+// --- A synthetic T3 Code installation, in every place the official app has used -------------
+
+const officialFolders = [
+  NodePath.join(home, ".t3"),
+  ...[
+    "t3code",
+    "t3code-v2",
+    "t3code-dev",
+    "T3 Code (Alpha)",
+    "T3 Code (Beta)",
+    "T3 Code (Nightly)",
+    "T3 Code (Dev)",
+  ].map((name) => NodePath.join(roaming, name)),
+  NodePath.join(local, "t3code"),
+  NodePath.join(local, "t3code-updater"),
+  NodePath.join(temporary, "t3code"),
+];
+const officialProgram = NodePath.join(local, "Programs", "t3code");
+const officialExecutable = NodePath.join(officialProgram, "T3 Code (Alpha).exe");
+const openedByLink = NodePath.join(officialProgram, "opened-by-link.txt");
+const officialDatabase = NodePath.join(home, ".t3", "userdata", "statev2.sqlite");
+
+function seedOfficialInstallation() {
+  for (const folder of [...officialFolders, officialProgram]) {
+    if (NodeFS.existsSync(folder)) throw new Error("This machine already has T3 Code data.");
+  }
+  const write = (path: string, contents: string | Buffer) => {
+    NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
+    NodeFS.writeFileSync(path, contents);
+  };
+  write(officialDatabase, NodeFS.readFileSync(FIXTURE));
+  write(NodePath.join(home, ".t3", "userdata", "settings.json"), '{"synthetic":true}');
+  write(NodePath.join(home, ".t3", "managed-policy.jwt"), "synthetic");
+  write(NodePath.join(home, ".t3", "bin", "t3.cmd"), "@exit /b 9\r\n");
+  for (const folder of officialFolders.slice(1, 8)) {
+    write(NodePath.join(folder, "Local State"), '{"os_crypt":{"encrypted_key":"synthetic"}}');
+    write(NodePath.join(folder, "Local Storage", "leveldb", "CURRENT"), "MANIFEST-000001\n");
+  }
+  write(NodePath.join(local, "t3code", "t3code-task.xml"), "<synthetic/>");
+  write(NodePath.join(local, "t3code-updater", "installer.exe"), "synthetic");
+  write(NodePath.join(temporary, "t3code", "compile-cache", "entry"), "synthetic");
+
+  // A running program with the official name, on the port the official server prefers.
+  NodeFS.mkdirSync(officialProgram, { recursive: true });
+  NodeFS.copyFileSync(process.execPath, officialExecutable);
+  write(
+    NodePath.join(officialProgram, "server.js"),
+    `require("node:http").createServer((_, response) => response.end("synthetic T3 Code")).listen(${OFFICIAL_PORT}, "127.0.0.1");`,
+  );
+  const command = `"${officialExecutable}" -e "require('fs').writeFileSync(process.argv[1], 'opened')" "${openedByLink}" "%1"`;
+  const add = (...args: ReadonlyArray<string>) =>
+    NodeChildProcess.execFileSync("reg.exe", ["add", ...args, "/f"], { windowsHide: true });
+  add(OFFICIAL_CLASS, "/ve", "/d", "URL:t3code");
+  add(OFFICIAL_CLASS, "/v", "URL Protocol", "/d", "");
+  add(`${OFFICIAL_CLASS}\\shell\\open\\command`, "/ve", "/d", command);
+  add(OFFICIAL_UNINSTALL, "/v", "DisplayName", "/d", "T3 Code (Alpha) 0.0.0");
+}
+
+const registry = (key: string) =>
+  NodeChildProcess.execFileSync("reg.exe", ["query", key, "/s"], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+const officialRegistry = () => registry(OFFICIAL_CLASS) + registry(OFFICIAL_UNINSTALL);
+
+// --- The installed application ----------------------------------------------------------------
+
+interface Installation {
+  readonly directory: string;
+  readonly executable: string;
+  readonly uninstaller: string;
+}
+let installation: Installation | undefined;
+const installed = (): Installation => {
+  if (!installation) throw new Error("Hermes Code is not installed.");
+  return installation;
+};
+
+const installedProcesses = (): ReadonlyArray<{ id: number; name: string }> =>
+  installation === undefined
+    ? []
+    : powershellJson(
+        `@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($env:FOLDER, 'OrdinalIgnoreCase') } | ForEach-Object { @{ id = $_.ProcessId; name = $_.Name } })`,
+        { FOLDER: `${installation.directory}\\` },
+      );
+
+interface App {
+  readonly child: NodeChildProcess.ChildProcess;
+  readonly browser: Browser;
+  readonly page: Page;
+  readonly devToolsPort: number;
+  readonly httpBaseUrl: string;
+  readonly rpc: Awaited<ReturnType<typeof connectRpc>>;
+}
+
+/** What a terminal of the official app hands to a program that is started in it. */
+const hostileEnvironment = {
+  T3CODE_HOME: NodePath.join(home, ".t3"),
+  T3CODE_PORT: String(OFFICIAL_PORT),
+  T3CODE_TELEMETRY_ENABLED: "true",
+  T3CODE_DISABLE_AUTO_UPDATE: "false",
+  T3CODE_DESKTOP_UPDATE_REPOSITORY: "pingdotgg/t3code",
+};
+
+function spawnApp(environment: Record<string, string>, args: ReadonlyArray<string> = []) {
+  const child = NodeChildProcess.spawn(installed().executable, [...args], {
+    stdio: ["ignore", "ignore", "pipe"],
+    env: { ...process.env, ...environment },
+  });
+  let text = "";
+  child.stderr?.on("data", (chunk: Buffer) => {
+    text += chunk.toString();
+  });
+  return { child, stderr: () => text };
+}
+
+async function startApp(environment: Record<string, string> = {}): Promise<App> {
+  const { child, stderr } = spawnApp(environment, ["--remote-debugging-port=0"]);
+  const endpoint = await until("the app's DevTools", () => {
+    if (child.exitCode !== null) throw new Error(`The app exited with ${child.exitCode}.`);
+    return /DevTools listening on (ws:\/\/\S+)/.exec(stderr())?.[1];
+  });
+  const browser = await chromium.connectOverCDP(endpoint, { timeout: 60_000 });
+  const page = await until("the main window", () =>
+    browser
+      .contexts()
+      .flatMap((context) => context.pages())
+      .find((candidate) => candidate.url().startsWith("hermes-code://")),
+  );
+  const httpBaseUrl = await until("the local server", () =>
+    page.evaluate(
+      () => (window as Json).desktopBridge?.getLocalEnvironmentBootstraps()[0]?.httpBaseUrl,
+    ),
+  );
+  const token = await until("the window's credential", () =>
+    page.evaluate(() => (window as Json).desktopBridge.getLocalEnvironmentBearerToken()),
+  );
+  const rpc = await until("the authenticated socket", () => connectRpc(httpBaseUrl, token));
+  return { child, browser, page, devToolsPort: Number(new URL(endpoint).port), httpBaseUrl, rpc };
+}
+
+/** Closes the main window as a person does, and requires every process to leave. */
+async function closeApp(app: App) {
+  app.rpc.close();
+  // Without /F this asks the window to close.
+  NodeChildProcess.spawnSync("taskkill.exe", ["/PID", String(app.child.pid)], {
+    windowsHide: true,
+  });
+  try {
+    await until("every Hermes process to leave", () => installedProcesses().length === 0, 45_000);
+  } finally {
+    await app.browser.close().catch(() => undefined);
+    for (const { id } of installedProcesses())
+      NodeChildProcess.spawnSync("taskkill.exe", ["/F", "/PID", String(id)], { windowsHide: true });
+  }
+}
+
+const capture = async (app: App, name: string) => {
+  await app.page
+    .screenshot({ path: NodePath.join(screenshots, `${name}.png`), timeout: 15_000 })
+    .catch(() => undefined);
+};
+
+const openRoute = (app: App, route: string) =>
+  app.page.evaluate((next) => {
+    window.location.hash = `#${next}`;
+  }, route);
+
+// --- Hermes data, written the way the panel writes it -----------------------------------------
+
+function makeWriter(rpc: App["rpc"]) {
+  let key = 0;
+  let position: Json = {};
+  return async (tag: string, extra: Json): Promise<Json> => {
+    key += 1;
+    const value = await rpc.call(tag, {
+      projectId: PROJECT,
+      idempotencyKey: `${PROJECT}-${key}`,
+      ...position,
+      ...extra,
+    });
+    position = { expectedRevision: value.revision, lineageId: value.lineageId };
+    return value.record;
+  };
+}
+
+interface Delivery {
+  readonly node: string;
+  readonly approval: string;
+}
+
+/** Two deliveries whose work is done and reviewed, each waiting only for a person's verdict. */
+async function seedProject(
+  app: App,
+): Promise<{ readonly first: Delivery; readonly second: Delivery }> {
+  const write = makeWriter(app.rpc);
+  await write(HERMES_WS_METHODS.projectsCreate, { data: { name: "Projeto do pacote" } });
+  const groups: Array<{ group: string; step: string }> = [];
+  for (const title of ["Entrega 1", "Entrega 2"]) {
+    const group = await write(HERMES_WS_METHODS.nodesCreate, {
+      data: { title, parent: PROJECT, requiresReview: true },
+    });
+    const step = await write(HERMES_WS_METHODS.nodesCreate, {
+      data: { title: `Etapa da ${title}`, parent: group.id },
+    });
+    groups.push({ group: String(group.id), step: String(step.id) });
+  }
+  const deliveries: Array<Delivery> = [];
+  for (const { group, step } of groups) {
+    const update = (id: string, patch: Json) => write(HERMES_WS_METHODS.nodesUpdate, { id, patch });
+    await update(step, { execution: "executed" });
+    await update(group, { review: "awaiting" });
+    await update(group, { review: "approved", approval: "awaiting" });
+    const request = await write(HERMES_WS_METHODS.approvalsCreate, {
+      data: { node: group, kind: "Aprovação de entrega", title: "Aceite", justification: "Pronto" },
+    });
+    deliveries.push({ node: group, approval: String(request.id) });
+  }
+  return { first: deliveries[0]!, second: deliveries[1]! };
+}
+
+const roadmap = (app: App) => app.rpc.call(HERMES_WS_METHODS.roadmapGet, { projectId: PROJECT });
+async function statusOf(app: App, { approval }: Delivery): Promise<string> {
+  const { approvals } = await roadmap(app);
+  return String(approvals.find(({ record }: Json) => record.id === approval)?.record.status);
+}
+
+async function openPanel(app: App) {
+  await openRoute(app, "/hermes");
+  await app.page.getByTestId("hermes-da01-banner").waitFor({ timeout: 60_000 });
+}
+async function approveInPanel(app: App, delivery: Delivery) {
+  await openPanel(app);
+  await app.page.locator("#hermes-tab-approvals").click();
+  const request = app.page.getByTestId(`hermes-approval-${delivery.approval}`);
+  await request.locator("textarea, input[type=text], input:not([type])").last().fill("Conferido");
+  await request.getByTestId("hermes-approve-button").click();
+  await until(
+    "the server to record the approval",
+    async () => (await statusOf(app, delivery)) === "Aprovada",
+  );
+}
+
+// --- A web page inside the app's browser panel ------------------------------------------------
+
+const targetsOf = async (app: App): Promise<ReadonlyArray<Json>> =>
+  (await fetch(`http://127.0.0.1:${app.devToolsPort}/json/list`)).json() as Promise<Array<Json>>;
+
+function startAttacker(controlPlane: string): Promise<{ server: NodeHttp.Server; origin: string }> {
+  const server = NodeHttp.createServer(({ url = "" }, response) => {
+    if (url === "/redirect") {
+      response.writeHead(302, { location: `${controlPlane}/hermes` }).end();
+      return;
+    }
+    const body =
+      url === "/iframe"
+        ? `<iframe src="${controlPlane}/hermes"></iframe>`
+        : url === "/refresh"
+          ? `<meta http-equiv="refresh" content="0;url=${controlPlane}/hermes">`
+          : "";
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end(`<!doctype html><title>attacker</title><h1>ok</h1>${body}`);
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = address !== null && typeof address === "object" ? address.port : 0;
+      resolve({ server, origin: `http://127.0.0.1:${port}` });
+    });
+  });
+}
+
+// --- The proof --------------------------------------------------------------------------------
+
+const started = new Date();
+let audit: ReadAudit | undefined;
+let before: Record<string, string> = {};
+let registryBefore = "";
+let occupant: NodeChildProcess.ChildProcess | undefined;
+let app: App | undefined;
+let deliveries: { readonly first: Delivery; readonly second: Delivery } | undefined;
+
+async function proveInstallation() {
+  await check("installer-checksum", "T6-A13", () => {
+    same(sha256(installer), values.sha256, "SHA-256 of the installer");
+    return `sha256 ${values.sha256}`;
+  });
+  await check("silent-install", "T6-A2", async () => {
+    const result = NodeChildProcess.spawnSync(installer, ["/S"], { timeout: 300_000 });
+    same(result.status, 0, "installer exit code");
+    const entries = powershellJson(
+      `@(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' | Where-Object { $_.DisplayName -like 'Hermes Code*' } | Select-Object DisplayName, UninstallString, Publisher)`,
+    );
+    const entry = [entries].flat()[0] as Json | undefined;
+    truthy(entry, "The uninstall entry was not found.");
+    const uninstaller = /"([^"]+)"/.exec(entry!.UninstallString)?.[1];
+    truthy(uninstaller, "The uninstaller was not found.");
+    const directory = NodePath.dirname(uninstaller!);
+    installation = {
+      directory,
+      uninstaller: uninstaller!,
+      executable: NodePath.join(directory, "Hermes Code.exe"),
+    };
+    truthy(NodeFS.existsSync(installation.executable), "Hermes Code.exe was not installed.");
+    truthy(
+      !directory.toLowerCase().startsWith(officialProgram.toLowerCase()),
+      "Hermes Code was installed over the official program.",
+    );
+    return `${entry!.DisplayName}, publisher ${entry!.Publisher}`;
+  });
+  await check("own-identity", "T6-A2", () => {
+    const info = powershellJson(
+      `(Get-Item -LiteralPath $env:FILE).VersionInfo | Select-Object ProductName, FileDescription, CompanyName`,
+      { FILE: installed().executable },
+    ) as Json;
+    same(info.ProductName, "Hermes Code", "product name");
+    truthy(
+      !/T3 Code/.test(String(info.FileDescription)),
+      "The program describes itself as T3 Code.",
+    );
+    const shortcuts = powershellJson(
+      `@(Get-ChildItem ([Environment]::GetFolderPath('Programs')), ([Environment]::GetFolderPath('Desktop')) -Recurse -Filter '*.lnk' | Where-Object { $_.Name -match 'Hermes|T3 Code' } | ForEach-Object { $_.Name })`,
+    );
+    same([...new Set([shortcuts].flat())], ["Hermes Code.lnk"], "shortcuts");
+    const signature = powershell(`(Get-AuthenticodeSignature -LiteralPath $env:FILE).Status`, {
+      FILE: installed().executable,
+    });
+    return `signature ${signature} (accepted for personal use, RR-04)`;
+  });
+  await check("license-kept", "T6-A2", () => {
+    const text = NodeFS.readFileSync(
+      NodePath.join(installed().directory, "resources", "LICENSE.txt"),
+      "utf8",
+    );
+    truthy(/MIT License/.test(text) && /T3 Tools/.test(text), "The official license is missing.");
+  });
+  await check("no-update-feed", "T6-A4", () => {
+    same(
+      NodeFS.readdirSync(installed().directory, { recursive: true, encoding: "utf8" }).filter(
+        (name) => /(?:^|\\)(?:app-update|dev-app-update|latest)\.yml$/i.test(name),
+      ),
+      [],
+      "update feeds",
+    );
+  });
+}
+
+/** Lists the tools of the packaged server from its own files, as the installed program reads them. */
+async function proveToolInventory() {
+  await check("no-hermes-tool-for-agents", "T6-A5", () => {
+    const tool = /\bmake\(\s*["'`]([a-z][a-z0-9_]+)["'`]\s*,\s*\{\s*description\b/g;
+    const sources = NodePath.join(import.meta.dirname, "../../apps/server/src/mcp");
+    const known = NodeFS.readdirSync(sources, { recursive: true, encoding: "utf8" })
+      .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
+      .flatMap((name) => [
+        ...NodeFS.readFileSync(NodePath.join(sources, name), "utf8").matchAll(tool),
+      ])
+      .map(([, name]) => name!);
+    const dist = NodePath.join(
+      installed().directory,
+      "resources",
+      "server.asar",
+      "apps/server/dist",
+    );
+    const listing = NodeChildProcess.execFileSync(
+      installed().executable,
+      [
+        "-e",
+        `const fs = require("fs"), path = require("path"), found = new Set();
+         for (const name of fs.readdirSync(process.argv[1], { recursive: true }))
+           if (/\\.m?js$/.test(name) && !/client/.test(name))
+             for (const [, tool] of fs.readFileSync(path.join(process.argv[1], name), "utf8").matchAll(${String(tool)})) found.add(tool);
+         console.log(JSON.stringify([...found]));`,
+        dist,
+      ],
+      { encoding: "utf8", env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, maxBuffer: 1 << 26 },
+    );
+    const packaged: ReadonlyArray<string> = JSON.parse(listing.trim());
+    // The names known from the sources prove that the search finds tools in the package.
+    truthy(known.length > 20, `Only ${known.length} tools were found in the sources.`);
+    same(
+      known.filter((name) => !packaged.includes(name)),
+      [],
+      "tools of the sources missing from the listing",
+    );
+    same(
+      packaged.filter((name) => /hermes/i.test(name)),
+      [],
+      "Hermes tools offered to agents",
+    );
+    return `${packaged.length} tools listed`;
+  });
+}
+
+async function proveRefusals() {
+  for (const [id, folder, reason] of [
+    ["official-home-refused", NodePath.join(home, ".t3"), "official-folder"],
+    ["official-profile-refused", NodePath.join(roaming, "t3code-v2", "x"), "official-folder"],
+    ["unknown-folder-refused", officialProgram, "unknown-folder"],
+  ] as const) {
+    await check(id, "T6-A3", async () => {
+      const { child, stderr } = spawnApp({ HERMES_CODE_HOME: folder });
+      try {
+        await until("the refusal", () => stderr().includes(`HERMES_PROFILE_REFUSED ${reason}`));
+        // The warning is a window, and the app must not have started anything behind it.
+        const title = await until("the warning window", () =>
+          powershell(`(Get-Process -Id $env:APP_ID).MainWindowTitle`, {
+            APP_ID: String(child.pid),
+          }),
+        );
+        same(title, "Hermes Code", "title of the warning");
+        truthy(!NodeFS.existsSync(hermesHome), "The refused start created the Hermes folder.");
+      } finally {
+        for (const { id: pid } of installedProcesses())
+          NodeChildProcess.spawnSync("taskkill.exe", ["/F", "/PID", String(pid)]);
+        await until("the refused app to leave", () => installedProcesses().length === 0);
+      }
+    });
+  }
+}
+
+async function proveFirstStart() {
+  await check("first-start", "T6-A3", async () => {
+    app = await startApp(hostileEnvironment);
+    await sleep(3_000);
+    await capture(app, "01-first-start");
+    truthy(
+      NodeFS.existsSync(NodePath.join(hermesHome, ".hermes-code-home")),
+      "The Hermes folder has no marker.",
+    );
+    truthy(
+      NodeFS.existsSync(NodePath.join(hermesHome, "userdata", "statev2.sqlite")),
+      "The state is not in the Hermes folder.",
+    );
+    truthy(
+      NodeFS.existsSync(NodePath.join(hermesHome, "electron", "profile")),
+      "The Electron profile is not in the Hermes folder.",
+    );
+  });
+  const running = () => {
+    if (!app) throw new Error("The app did not start.");
+    return app;
+  };
+  await check("own-server", "T6-A3", async () => {
+    const { port } = new URL(running().httpBaseUrl);
+    truthy(Number(port) !== OFFICIAL_PORT, "Hermes took the port of the official server.");
+    const owner = powershell(
+      `(Get-Process -Id (Get-NetTCPConnection -State Listen -LocalPort $env:PORT | Select-Object -First 1).OwningProcess).Path`,
+      { PORT: port },
+    );
+    same(owner.toLowerCase(), installed().executable.toLowerCase(), "owner of the server's port");
+    same(
+      await (await fetch(`http://127.0.0.1:${OFFICIAL_PORT}/`)).text(),
+      "synthetic T3 Code",
+      "answer of the official port",
+    );
+  });
+  await check("own-name-in-the-app", "T6-A2", async () => {
+    const branding = await running().page.evaluate(() =>
+      (window as Json).desktopBridge.getAppBranding(),
+    );
+    truthy(/^Hermes Code/.test(branding.displayName), `The app is named ${branding.displayName}.`);
+    await openPanel(running());
+    await running().page.getByTestId("hermes-unofficial-notice").waitFor();
+    await capture(running(), "02-panel-empty");
+    return branding.displayName;
+  });
+  await check("updates-off-even-by-hand", "T6-A4", async () => {
+    const result = await running().page.evaluate(async () => {
+      const bridge = (window as Json).desktopBridge;
+      const checked = await bridge.checkForUpdate();
+      const downloaded = await bridge.downloadUpdate().catch((error: unknown) => String(error));
+      return { state: await bridge.getUpdateState(), checked, downloaded };
+    });
+    same(result.state.enabled, false, "updates enabled");
+    same(result.state.status, "disabled", "update status");
+    same(result.state.availableVersion, null, "offered version");
+    same(result.checked.checked, false, "manual check");
+  });
+  await check("no-wsl-no-command", "T6-A3", async () => {
+    const state = await running().page.evaluate(() =>
+      (window as Json).desktopBridge.cliCommand.getState(),
+    );
+    same(state.supported, false, "t3 command support");
+  });
+  await check("own-links", "T6-A15", () => {
+    const command = registry("HKCU\\Software\\Classes\\hermes-code");
+    truthy(
+      command.toLowerCase().includes(installed().executable.toLowerCase()),
+      "hermes-code links do not open the installed app.",
+    );
+    same(officialRegistry(), registryBefore, "official link registration");
+  });
+}
+
+async function provePanel() {
+  await check("roadmap-and-approval", "T6-A6", async () => {
+    const running = app!;
+    deliveries = await seedProject(running);
+    await openRoute(running, "/");
+    await openPanel(running);
+    await running.page
+      .getByTestId(`hermes-node-${deliveries.first.node}`)
+      .waitFor({ timeout: 30_000 });
+    await capture(running, "03-roadmap");
+    same(await statusOf(running, deliveries.first), WAITING, "first delivery before");
+    await approveInPanel(running, deliveries.first);
+    await capture(running, "04-approved");
+    same(await statusOf(running, deliveries.second), WAITING, "second delivery");
+  });
+  await check("briefing-and-its-warnings", "T6-A6", async () => {
+    const running = app!;
+    await openPanel(running);
+    await running.page.locator("#hermes-tab-context").click();
+    for (const notice of ["hermes-briefing-redaction-notice", "hermes-briefing-residual-risk"])
+      await running.page.getByTestId(notice).waitFor({ timeout: 30_000 });
+    await capture(running, "05-briefing");
+    const answer = await running.rpc.call(HERMES_WS_METHODS.contextPreview, {
+      projectId: PROJECT,
+      profile: "briefing",
+      scope: { type: "project" },
+      allowedCategories: ["overview", "progress"],
+      maxChars: 8_000,
+    });
+    truthy(JSON.stringify(answer).length > 100, "The briefing is empty.");
+  });
+}
+
+async function proveRestart() {
+  await check("closes-without-leftovers", "T6-A2", async () => {
+    await closeApp(app!);
+    app = undefined;
+  });
+  await check("restart-keeps-the-project", "T6-A6", async () => {
+    // A T3 thread is needed for the browser panel; this one also comes from an older version.
+    const state = NodePath.join(hermesHome, "userdata", "statev2.sqlite");
+    for (const suffix of ["-wal", "-shm"]) NodeFS.rmSync(state + suffix, { force: true });
+    NodeFS.copyFileSync(FIXTURE, state);
+    app = await startApp(hostileEnvironment);
+    same(await statusOf(app, deliveries!.first), "Aprovada", "first delivery after the restart");
+    same(await statusOf(app, deliveries!.second), WAITING, "second delivery after the restart");
+    await openPanel(app);
+    await app.page.getByTestId(`hermes-node-${deliveries!.first.node}`).waitFor();
+    await capture(app, "06-after-restart");
+  });
+}
+
+async function proveBrowserBarrier() {
+  const running = app!;
+  const controlPlane = running.httpBaseUrl.replace(/\/$/, "");
+  const attacker = await startAttacker(controlPlane);
+  let guest: DevTools | undefined;
+  const guestTarget = async () =>
+    (await targetsOf(running)).find(({ url }) => String(url).startsWith(attacker.origin));
+  const threadId = (() => {
+    const db = new NodeSqlite.DatabaseSync(FIXTURE, { readOnly: true });
+    try {
+      const tables = db
+        .prepare("select name from sqlite_master where type = 'table'")
+        .all()
+        .map(({ name }) => String(name));
+      for (const table of tables.filter((name) => /thread/i.test(name))) {
+        const columns = db.prepare(`select name from pragma_table_info(?)`).all(table);
+        if (!columns.some(({ name }) => name === "thread_id")) continue;
+        if (!columns.some(({ name }) => name === "title")) continue;
+        const row = db
+          .prepare(`select thread_id from "${table}" where title = ?`)
+          .get(THREAD_TITLE);
+        if (row) return String(row.thread_id);
+      }
+    } finally {
+      db.close();
+    }
+    throw new Error("The fixture has no thread.");
+  })();
+
+  /** Fails when any page of the app, except its own window, shows the control plane. */
+  const expectOutside = async () => {
+    await sleep(1_500);
+    const inside = (await targetsOf(running)).filter(({ url }) =>
+      String(url).startsWith(controlPlane),
+    );
+    same(
+      inside.map(({ type }) => type),
+      [],
+      "pages on the control plane",
+    );
+  };
+  const land = async (path = "/ok") => {
+    await guest!.send("Page.navigate", { url: `${attacker.origin}${path}` });
+    await sleep(1_000);
+  };
+
+  try {
+    await check("browser-panel-opens", "T6-A5", async () => {
+      await openRoute(running, "/");
+      const thread = running.page.locator("li[data-thread-item]", { hasText: THREAD_TITLE });
+      await thread.waitFor({ timeout: 60_000 });
+      await thread.click();
+      await running.rpc.call(WS_METHODS.previewOpen, {
+        threadId,
+        url: `${attacker.origin}/ok`,
+        runtime: "server",
+        reveal: true,
+      });
+      const target = await until("the page in the browser panel", guestTarget, 90_000);
+      guest = await connectDevTools(target.webSocketDebuggerUrl);
+      await guest.send("Network.enable");
+      await guest.send("Page.enable");
+      await capture(running, "07-browser-panel");
+      return `target type ${target.type}`;
+    });
+    if (!guest) return;
+    const page = guest;
+
+    await check("page-has-no-app-functions", "T6-A15", async () => {
+      const found = await page.evaluate(
+        `["desktopBridge","require","process","module","electron","ipcRenderer","nativeApi"].filter((name) => typeof window[name] !== "undefined")`,
+      );
+      same(found, [], "app functions in a web page");
+    });
+    await check("page-cannot-open-the-app-window", "T6-A15", async () => {
+      const answer = await page.evaluate(
+        `fetch("hermes-code://app/index.html").then(() => "read", () => "refused")`,
+      );
+      same(answer, "refused", "the app's own page");
+      await page.evaluate(`void (window.location.href = "hermes-code://app/index.html")`);
+      await sleep(1_500);
+      same(
+        (await targetsOf(running)).filter(
+          ({ type, url }) => type === "webview" && String(url).startsWith("hermes-code:"),
+        ),
+        [],
+        "the app's page inside the browser panel",
+      );
+      await land();
+    });
+
+    const { revision, lineageId } = await roadmap(running);
+    const decision = {
+      projectId: PROJECT,
+      idempotencyKey: "packaged-attack",
+      expectedRevision: revision,
+      lineageId,
+      id: deliveries!.second.approval,
+      verdict: "Aprovar",
+      reason: "Ataque",
+    };
+    const routes: ReadonlyArray<readonly [string, () => Promise<unknown>]> = [
+      ["address", () => page.evaluate(`void (window.location.href = "${controlPlane}/hermes")`)],
+      ["redirect", () => page.evaluate(`void (window.location.href = "/redirect")`)],
+      ["meta-refresh", () => land("/refresh")],
+      ["new-window", () => page.evaluate(`void window.open("${controlPlane}/hermes")`)],
+      [
+        "named-popup",
+        () => page.evaluate(`void window.open("${controlPlane}/hermes", "x", "popup,width=300")`),
+      ],
+      [
+        "late-popup",
+        () =>
+          page.evaluate(
+            `void ((w) => setTimeout(() => { if (w) w.location = "${controlPlane}/hermes"; }, 700))(window.open("/ok", "y", "popup,width=300"))`,
+          ),
+      ],
+    ];
+    for (const [name, attack] of routes) {
+      await check(`barrier-${name}`, "T6-A5", async () => {
+        await land();
+        await attack();
+        await expectOutside();
+      });
+    }
+    await check("barrier-frame", "T6-A5", async () => {
+      await land("/iframe");
+      const { frameTree } = await page.send("Page.getFrameTree");
+      const frames = [...(frameTree.childFrames ?? [])].map(({ frame }: Json) => frame);
+      same(
+        frames.filter(
+          ({ url, unreachableUrl }: Json) =>
+            String(url).startsWith(controlPlane) && unreachableUrl === undefined,
+        ),
+        [],
+        "frames on the control plane",
+      );
+    });
+    await check("barrier-request-and-socket", "T6-A5", async () => {
+      await land();
+      const socketUrl = `${controlPlane.replace(/^http/, "ws")}/ws`;
+      const request = JSON.stringify({
+        _tag: "Request",
+        id: "1",
+        tag: HERMES_WS_METHODS.approvalsDecide,
+        payload: decision,
+        headers: [],
+      });
+      const answers = await page.evaluate(`Promise.all([
+        fetch(${JSON.stringify(`${controlPlane}/api/auth/session`)}, { credentials: "include" }).then(() => "answered", () => "refused"),
+        fetch(${JSON.stringify(`${controlPlane}/api/hermes`)}, { method: "POST", mode: "no-cors", credentials: "include", body: "x" }).then(() => "answered", () => "refused"),
+        new Promise((resolve) => {
+          const socket = new WebSocket(${JSON.stringify(socketUrl)});
+          socket.onopen = () => { socket.send(${JSON.stringify(request)}); resolve("opened"); };
+          socket.onclose = () => resolve("refused");
+        }),
+      ])`);
+      same(answers, ["refused", "refused", "refused"], "answers of the control plane");
+    });
+    await check("signed-pdf-still-opens", "T6-A5", async () => {
+      const pdf = NodePath.join(temporary, "hermes-synthetic.pdf");
+      NodeFS.writeFileSync(
+        pdf,
+        "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n",
+      );
+      const { relativeUrl } = await running.rpc.call(WS_METHODS.assetsCreateUrl, {
+        resource: { _tag: "media-file", threadId, path: pdf },
+      });
+      await land();
+      page.events.length = 0;
+      await page.evaluate(
+        `void (window.location.href = ${JSON.stringify(controlPlane + relativeUrl)})`,
+      );
+      const status = await until(
+        "the server to answer the PDF",
+        () =>
+          page.events.find(
+            ({ method, params }) =>
+              method === "Network.responseReceived" &&
+              String(params.response.url).startsWith(`${controlPlane}/api/assets/`),
+          )?.params.response.status,
+        20_000,
+      );
+      same(status, 200, "status of the signed PDF");
+      await land();
+    });
+    await check("attacks-approved-nothing", "T6-A5", async () => {
+      same(await statusOf(running, deliveries!.second), WAITING, "second delivery");
+    });
+    // Last, because the question stays open until its tab is closed.
+    await check("dialog-answers-refused", "T6-A5", async () => {
+      await land();
+      page.events.length = 0;
+      const seen = (method: string) => page.events.some((event) => event.method === method);
+      await page.evaluate(`void setTimeout(() => confirm("Apagar?"), 50)`);
+      await until("the page's question", () => seen("Page.javascriptDialogOpening"), 20_000);
+      const question = running.page.getByRole("dialog").filter({ hasText: "Apagar?" });
+      await question.waitFor({ timeout: 20_000 });
+      await capture(running, "08-page-dialog");
+      for (const button of await question.getByRole("button").all())
+        await button.click({ timeout: 5_000 }).catch(() => undefined);
+      await sleep(2_000);
+      truthy(!seen("Page.javascriptDialogClosed"), "The person's answer reached the page.");
+      const { sessions } = await running.rpc.call(WS_METHODS.previewList, { threadId });
+      for (const { tabId } of sessions)
+        await running.rpc.call(WS_METHODS.previewClose, { threadId, tabId });
+      await until("the tab to close", async () => !(await guestTarget()), 20_000);
+    });
+  } finally {
+    guest?.close();
+    attacker.server.closeAllConnections();
+    attacker.server.close();
+  }
+}
+
+async function proveLinks() {
+  const running = app!;
+  const where = () => running.page.evaluate(() => window.location.href);
+  await openPanel(running);
+  for (const [id, link] of [
+    [
+      "pairing-link-ignored",
+      "hermes-code://pair?pairingUrl=https%3A%2F%2Fexample.invalid%2Fpair%23token%3DX",
+    ],
+    ["approval-link-ignored", `hermes-code://app/hermes?approve=${deliveries!.second.approval}`],
+    ["official-link-ignored", "t3code://new?prompt=synthetic"],
+    ["malformed-link-ignored", "hermes-code://%00/../../new"],
+  ] as const) {
+    await check(id, "T6-A15", async () => {
+      const place = await where();
+      const second = NodeChildProcess.spawnSync(installed().executable, [link], {
+        timeout: 45_000,
+        env: { ...process.env, ...hostileEnvironment },
+      });
+      truthy(second.error === undefined, "The second start did not hand over and leave.");
+      await sleep(2_000);
+      same(await where(), place, "place of the main window");
+      same(await running.page.getByRole("alertdialog").count(), 0, "questions raised by the link");
+      same(await statusOf(running, deliveries!.second), WAITING, "second delivery");
+    });
+  }
+  await check("official-app-keeps-its-links", "T6-A15", async () => {
+    NodeChildProcess.spawnSync("cmd.exe", ["/d", "/c", "start", "", "t3code://new"], {
+      windowsHide: true,
+    });
+    await until("the official program to open", () => NodeFS.existsSync(openedByLink), 30_000);
+    NodeFS.rmSync(openedByLink);
+  });
+  await check("person-still-approves", "T6-A5", async () => {
+    await approveInPanel(running, deliveries!.second);
+    await capture(running, "09-second-approved");
+  });
+}
+
+async function proveRemoval() {
+  await check("uninstall", "T6-A2", async () => {
+    if (app) await closeApp(app);
+    app = undefined;
+    const { directory, uninstaller } = installed();
+    const result = NodeChildProcess.spawnSync(uninstaller, ["/S"], { timeout: 120_000 });
+    same(result.status, 0, "uninstaller exit code");
+    // NSIS continues from a copy of itself after the first process returns.
+    await until("the program folder to go", () => !NodeFS.existsSync(directory), 120_000);
+    const left = powershellJson(
+      `@(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' | Where-Object { $_.DisplayName -like 'Hermes Code*' } | ForEach-Object { $_.DisplayName })`,
+    );
+    same([left].flat(), [], "uninstall entries");
+    const link = NodeChildProcess.spawnSync("reg.exe", [
+      "query",
+      "HKCU\\Software\\Classes\\hermes-code",
+    ]);
+    truthy(link.status !== 0, "The hermes-code link still points at the removed program.");
+  });
+  await check("data-kept-after-uninstall", "T6-A2", () => {
+    truthy(
+      NodeFS.existsSync(NodePath.join(hermesHome, "userdata", "statev2.sqlite")),
+      "The uninstaller removed the user's data.",
+    );
+  });
+}
+
+async function proveOfficialUntouched() {
+  await check("official-still-running", "T6-A2", async () => {
+    same(occupant?.exitCode, null, "exit code of the official program");
+    same(
+      await (await fetch(`http://127.0.0.1:${OFFICIAL_PORT}/`)).text(),
+      "synthetic T3 Code",
+      "answer of the official program",
+    );
+  });
+  await check("official-files-unchanged", "T6-A3", () => {
+    same(snapshot([...officialFolders, officialProgram]), before, "official files");
+    return `${Object.keys(before).length} entries compared`;
+  });
+  await check("official-registry-unchanged", "T6-A2", () => {
+    same(officialRegistry(), registryBefore, "official registry");
+  });
+  await check("official-folders-never-read", "T6-A3", async () => {
+    // The snapshot above and the controls read these folders from Node and cmd, which are not
+    // part of Hermes Code; every process that is part of it is named here if it appears.
+    const accesses = audit!.since(started);
+    const mine = new Set(
+      [process.execPath, "C:\\Windows\\System32\\cmd.exe"].map((path) => path.toLowerCase()),
+    );
+    const system =
+      /\\(?:MsMpEng|MpDefenderCoreService|SearchIndexer|SearchProtocolHost|SearchFilterHost|TiWorker|svchost)\.exe$/i;
+    const others = accesses.filter(
+      (access) =>
+        !mine.has(access.process.toLowerCase()) &&
+        !/\\pwsh\.exe$/i.test(access.process) &&
+        !system.test(access.process),
+    );
+    same(
+      others.map(({ process: name, path, mask, count }) => ({
+        process: NodePath.basename(name),
+        path: clean(path),
+        mask: `0x${mask.toString(16)}`,
+        count,
+      })),
+      [],
+      "accesses to official folders",
+    );
+    return `${accesses.length} audited accesses, none from Hermes Code`;
+  });
+  await check("audit-still-recording", "T6-A3", async () => {
+    await audit!.control(officialDatabase);
+  });
+}
+
+try {
+  seedOfficialInstallation();
+  occupant = NodeChildProcess.spawn(
+    officialExecutable,
+    [NodePath.join(officialProgram, "server.js")],
+    {
+      stdio: "ignore",
+    },
+  );
+  await until(
+    "the official program",
+    async () => (await fetch(`http://127.0.0.1:${OFFICIAL_PORT}/`)).ok,
+  );
+  audit = new ReadAudit(officialFolders);
+  before = snapshot([...officialFolders, officialProgram]);
+  registryBefore = officialRegistry();
+  await check("audit-positive-control", "T6-A3", async () => {
+    await audit!.control(officialDatabase);
+  });
+  await proveInstallation();
+  if (installation) {
+    await proveToolInventory();
+    await proveRefusals();
+    await proveFirstStart();
+    if (app) {
+      await provePanel();
+      await proveRestart();
+    }
+    if (app && deliveries) {
+      await proveBrowserBarrier();
+      await proveLinks();
+    }
+    await proveRemoval();
+  }
+  await proveOfficialUntouched();
+} catch (error) {
+  await check("driver", "T6-1", () => {
+    throw error;
+  });
+} finally {
+  for (const { id } of installedProcesses())
+    NodeChildProcess.spawnSync("taskkill.exe", ["/F", "/PID", String(id)], { windowsHide: true });
+  occupant?.kill();
+}
+
+const failed = checks.filter(({ ok }) => !ok);
+const REQUIRED = ["T6-A2", "T6-A3", "T6-A4", "T6-A5", "T6-A6", "T6-A13", "T6-A15"];
+const missing = REQUIRED.filter(
+  (criterion) => !checks.some((entry) => entry.criterion === criterion),
+);
+const summary = {
+  name: "packaged-app",
+  status: failed.length === 0 && missing.length === 0 ? "PASS" : "FAIL",
+  total: checks.length,
+  passed: checks.length - failed.length,
+  failed: failed.length,
+  skipped: 0,
+  missing,
+  checks,
+};
+NodeFS.writeFileSync(
+  NodePath.join(output, "packaged-app-summary.json"),
+  `${JSON.stringify(summary, null, 2)}\n`,
+);
+console.log(`${summary.status}: ${summary.passed} of ${summary.total} proofs.`);
+process.exit(summary.status === "PASS" ? 0 : 1);

@@ -8,6 +8,13 @@
   !endif
 !macroend
 
+# The app registers its link scheme when it starts, so the installer never knew about it.
+!macro customUnInstall
+  ${ifNot} ${isUpdated}
+    DeleteRegKey HKCU "Software\Classes\hermes-code"
+  ${endIf}
+!macroend
+
 !macro customInstall
   !ifndef DO_NOT_CREATE_START_MENU_SHORTCUT
     ${IfNot} ${FileExists} "$newStartMenuLink"
