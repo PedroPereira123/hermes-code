@@ -410,8 +410,8 @@
       "id": "t6-redact-need-official-volume-name",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "veracrypt|VeraCrypt|VERACRYPT",
-      "replace": "veracrypt|VERACRYPT"
+      "find": "    /veracrypt/i,\n",
+      "replace": "    /veracrypt/,\n"
     },
     {
       "id": "t6-restrict-preview-guard-skips-tunnel",
@@ -515,7 +515,7 @@
       "id": "t6-redact-label-past-the-quote",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "!value.includes(quote ?? typographic) && INSTRUCTION",
+      "find": "!value.includes(quote ?? curved) && INSTRUCTION",
       "replace": "INSTRUCTION"
     },
     {
@@ -578,8 +578,8 @@
       "id": "t6-redact-single-quotes-as-written",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "...[1, 2, 3].map((depth)",
-      "replace": "...[0].map((depth)"
+      "find": "[1, 2, 3].map((depth)",
+      "replace": "[0].map((depth)"
     },
     {
       "id": "t6-redact-argument-without-its-quotes",
@@ -599,7 +599,7 @@
       "id": "t6-redact-read-the-line-again",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "for (const at of passed) ends.set(at, found >= at ? found : -1);",
+      "find": "endings.set(at, isAhead ? found : rest);",
       "replace": ""
     },
     {
@@ -627,15 +627,15 @@
       "id": "t6-redact-only-one-line",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "const end = endWithin(start, quote, layers, \"paragraph\");",
-      "replace": "const end = -1;"
+      "find": "if (paragraph.isClosed && paragraph.opening < 0)",
+      "replace": "if (false)"
     },
     {
       "id": "t6-redact-keep-a-cut-phrase",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "return end >= 0 ? end : nextLineEnd(start);",
-      "replace": "return end >= 0 ? end : start;"
+      "find": "{ end: nextLineEnd(start), sureness: 0 }",
+      "replace": "{ end: start, sureness: 0 }"
     },
     {
       "id": "t6-redact-past-the-paragraph",
@@ -655,8 +655,8 @@
       "id": "t6-redact-apostrophe-closes-the-value",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "/’(?![\\p{L}\\d])|",
-      "replace": "/’|"
+      "find": "(?<![\\p{L}\\p{N}](?=’\\p{L}))’",
+      "replace": "’"
     },
     {
       "id": "t6-redact-any-list-as-arguments",
@@ -671,6 +671,83 @@
       "suite": "detector",
       "find": "        announced.lastIndex = end;\n",
       "replace": ""
+    },
+    {
+      "id": "t6-redact-opening-quote-closes-the-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "        opening = at;\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-trust-a-line-with-another-opening",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (line.isClosed && line.opening < 0)",
+      "replace": "if (line.isClosed)"
+    },
+    {
+      "id": "t6-redact-trust-a-paragraph-with-another-opening",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (paragraph.isClosed && paragraph.opening < 0)",
+      "replace": "if (paragraph.isClosed)"
+    },
+    {
+      "id": "t6-redact-trust-any-last-quote",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": " && startsAt(text, LAST_QUOTE, line.at)",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-hidden-value-is-not-a-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "/[\\p{L}\\p{N}[]/u;",
+      "replace": "/[\\p{L}\\p{N}]/u;"
+    },
+    {
+      "id": "t6-redact-prompt-opens-a-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "        if (closesText(text, start, quote ?? \"\", slashes.length)) continue;\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-shell-quote-closes-the-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (quote === \"'\" && startsAt(text, SHELL_QUOTE, at))",
+      "replace": "if (false)"
+    },
+    {
+      "id": "t6-redact-longest-reading-of-any-depth",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "reading.sureness === sureness",
+      "replace": "reading.sureness >= 0"
+    },
+    {
+      "id": "t6-redact-block-ends-inside-a-line",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?=${NEW_LINE}\\\\2@|$)",
+      "replace": "(?=\\\\2@|$)"
+    },
+    {
+      "id": "t6-redact-curved-pair-inside-another",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const last = opens ? -1 : open",
+      "replace": "const last = open"
+    },
+    {
+      "id": "t6-redact-option-with-a-common-word",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "    LIKE_A_PASSWORD,\n  ),\n  // `\"name\"",
+      "replace": "    WORD,\n  ),\n  // `\"name\""
     }
   ]
 }

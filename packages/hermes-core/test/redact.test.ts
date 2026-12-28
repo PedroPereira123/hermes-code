@@ -248,7 +248,163 @@ describe("secret patterns added in T6", () => {
     [
       "a phrase in a block of PowerShell",
       "$senha = @'\nvento brando azul\n'@",
-      `$senha = @'${MARK}'@`,
+      `$senha = @'\n${MARK}\n'@`,
+    ],
+    [
+      "a block of PowerShell with an apostrophe and an empty line",
+      "$senha = @'\r\nvento d'agua\r\n\r\ncauda \"clara\"\r\n'@\r\ndir",
+      `$senha = @'\r\n${MARK}\r\n'@\r\ndir`,
+    ],
+    [
+      "a phrase on two lines, with an escaped quote in the first",
+      String.raw`senha: "vento \"brando azul` + '\nfirme claro"\nnome: "Ana Lima"',
+      `senha: "${MARK}"\nnome: "Ana Lima"`,
+    ],
+    [
+      "a phrase on two lines, with an escaped quote at the end of the first",
+      String.raw`senha: "vento brando \"` + '\nazul claro"',
+      `senha: "${MARK}"`,
+    ],
+    [
+      "a phrase on two lines, with doubled quotes",
+      'senha: "vento ""brando\nazul"" claro"',
+      `senha: "${MARK}"`,
+    ],
+    [
+      "a cut phrase with an escaped quote",
+      String.raw`senha: "vento \"brando azul claro`,
+      `senha: "${MARK}`,
+    ],
+    [
+      "a phrase after a value with no last quote",
+      'senha: "a\nsenha: "laranja firme violeta"',
+      `senha: "a\nsenha: "${MARK}"`,
+    ],
+    [
+      "a phrase after a cut phrase",
+      'senha: "vento brando az\nveracrypt /p "laranja firme" /q',
+      `senha: "${MARK}\nveracrypt /p "${MARK}" /q`,
+    ],
+    [
+      "a phrase after a value with no last quote, on the same line",
+      'senha: "a senha: "laranja firme violeta"',
+      `senha: "${MARK}`,
+    ],
+    [
+      "a phrase of the shell with a quote and a last backslash, in JSON",
+      String.raw`{"linha":"SENHA='d'\\''agua brando fim\\' make"}`,
+      `{"linha":"SENHA='${MARK}' make"}`,
+    ],
+    [
+      "a phrase with quotes that nothing escapes",
+      'senha: "vento "brando" azul"\nnome',
+      'senha: "@\nnome'.replace("@", MARK),
+    ],
+    [
+      "a phrase in German quotes",
+      "senha: „vento brando azul“, nome",
+      "senha: „@“, nome".replace("@", MARK),
+    ],
+    [
+      "a phrase between two closing curved quotes",
+      "senha: ”vento brando azul”",
+      "senha: ”@".replace("@", MARK),
+    ],
+    ["a phrase in angled quotes", "senha: ‹vento brando azul›", "senha: ‹@›".replace("@", MARK)],
+    [
+      "a phrase of a variable inside quotes",
+      'docker run -e "SENHA=vento brando azul" imagem',
+      'docker run -e "SENHA=@" imagem'.replace("@", MARK),
+    ],
+    [
+      "a phrase of a variable exported inside quotes",
+      "export 'BACKUP_PASSPHRASE=vento brando azul'",
+      "export 'BACKUP_PASSPHRASE=@'".replace("@", MARK),
+    ],
+    [
+      "a phrase given to setenv",
+      'setenv SENHA "vento brando azul"',
+      'setenv SENHA "@"'.replace("@", MARK),
+    ],
+    [
+      "a phrase given to set of fish",
+      'set -gx SENHA "vento brando azul"',
+      'set -gx SENHA "@"'.replace("@", MARK),
+    ],
+    [
+      "a phrase given to Set-Item",
+      'Set-Item -Path Env:SENHA -Value "vento brando azul"',
+      'Set-Item -Path Env:SENHA -Value "@"'.replace("@", MARK),
+    ],
+    [
+      "a phrase given to Set-Item by position",
+      "set-item env:SENHA 'vento brando azul'",
+      "set-item env:SENHA '@'".replace("@", MARK),
+    ],
+    [
+      "a phrase after options with values",
+      'ConvertTo-SecureString -AsPlainText:$true -Force:$true -String "vento brando azul"',
+      'ConvertTo-SecureString -AsPlainText:$true -Force:$true -String "@"'.replace("@", MARK),
+    ],
+    [
+      "a phrase sent to ConvertTo-SecureString",
+      '"vento brando azul" | ConvertTo-SecureString -AsPlainText -Force',
+      '"@" | ConvertTo-SecureString -AsPlainText -Force'.replace("@", MARK),
+    ],
+    [
+      "a phrase in the C quotes of the shell",
+      "SENHA=$'vento brando azul'",
+      "SENHA=$'@'".replace("@", MARK),
+    ],
+    [
+      "a phrase in a block of YAML",
+      "senha: |-\n  vento brando azul\n  claro\nnome: x",
+      "senha: |-\n  @\nnome: x".replace("@", MARK),
+    ],
+    [
+      "a phrase in a list of YAML",
+      'senha:\n  - "vento brando azul"',
+      'senha:\n  - "@"'.replace("@", MARK),
+    ],
+    [
+      "a phrase that starts a connection string",
+      "Password=vento brando azul;Server=x",
+      "Password=@;Server=x".replace("@", MARK),
+    ],
+    [
+      "the password of OpenSSL",
+      'openssl enc -pass pass:"vento brando azul" -in x',
+      'openssl enc -pass pass:"@" -in x'.replace("@", MARK),
+    ],
+    [
+      "the password of cmdkey",
+      "cmdkey /add:h /user:adm /pass:ventoazul4719",
+      "cmdkey /add:h /user:adm /pass:@".replace("@", MARK),
+    ],
+    [
+      "a phrase with no last quote, and not the next paragraph",
+      'senha: "vento brando\n\nOutro texto".',
+      `senha: "${MARK}\n\nOutro texto".`,
+    ],
+    [
+      "a phrase in curved quotes with straight ones",
+      'senha: “vento "brando" cauda clara”, nome',
+      `senha: “${MARK}”, nome`,
+    ],
+    [
+      "a phrase in curved quotes with curved ones",
+      "senha: “vento “brando” cauda clara”, nome",
+      `senha: “${MARK}”, nome`,
+    ],
+    [
+      "a phrase in curved quotes after a cut one",
+      "senha: “a\nsenha: “laranja firme violeta”",
+      `senha: “a\nsenha: “${MARK}”`,
+    ],
+    [
+      "a cut phrase in curved quotes",
+      "senha: “vento brando az\nnome: “Ana Lima”",
+      `senha: “${MARK}\nnome: “Ana Lima”`,
     ],
     [
       "the value of a named variable in YAML",
@@ -315,7 +471,33 @@ describe("secret patterns added in T6", () => {
     ['gpg --passphrase "', "vento brando azul", '" -c x'],
     ["New-Item -Password '", "brandoazul", "' -Force"],
     ['ConvertTo-SecureString "', "vento brando azul", '" -AsPlainText'],
+    ['convertto-securestring -AsPlainText -Force "', "vento brando azul", '"'],
+    ['ConvertTo-SecureString -AsPlainText -String "', "vento brando azul", '" -Force'],
+    ['SETX SENHA "', "vento brando azul", '"'],
+    ['setx.exe /S casa /U ana /M "SENHA" "', "vento brando azul", '"'],
+    ["setx SENHA ", "ventobrando", " /M"],
+    ['Set "Senha=', "vento brando azul", '"'],
+    ["set SENHA=", "ventoazul\\brando4719", ""],
+    ['docker run -e "SENHA=', "vento brando azul", '" imagem'],
+    ["set -gx SENHA '", "vento brando azul", "'"],
+    ['Set-Item Env:SENHA -Value "', "vento brando azul", '"'],
+    ['"', "vento brando azul", '" | ConvertTo-SecureString -AsPlainText -Force'],
+    ['"', "copo d'agua brando", '" | CONVERTTO-SECURESTRING -AsPlainText -Force'],
+    ['{\n  "name": "SENHA",\n  "value": "', "vento brando azul", '"\n}'],
+    ["- name: SENHA\n  value: ", "vento brando azul", ""],
+    ["SENHA=$'", "vento brando azul", "' make"],
+    ["senha:\n  - '", "vento brando azul", "'"],
+    ["senha: |\n  ", "vento brando azul", "\nnome: x"],
+    ['openssl enc -pass pass:"', "vento brando azul", '" -in x'],
+    ["senha: „", "vento “brando” azul", "“, nome"],
+    ["senha: ‹", "vento brando azul", "›, nome"],
+    ["set SENHA=", "copo d'agua brando", "& dir"],
+    ["mysql --password ", "ventoazul47", " -u ana"],
+    ['VERACRYPT.EXE /V x.hc /P "', "vento brando azul", '" /Q'],
+    ['CURL -u "ana:', "vento brando azul", '" https://x.test'],
+    ['{"name":"password","value":"', "vento brando azul", '"}'],
     ["senha => '", "vento brando azul", "'"],
+    ["senha = '", "copo d\\'agua brando", "';"],
     ['if (senha === "', "vento brando azul", '")'],
     ['const senha: string = "', "vento brando azul", '";'],
     ['password: r"', "vento brando azul", '"'],
@@ -363,6 +545,19 @@ describe("secret patterns added in T6", () => {
     'function f(senha, nome) { return "texto comum aqui"; }',
     'O campo de senha aceita texto. O aviso é: "Texto comum aqui"',
     "set PASSWORD=%1",
+    "setx SENHA %1",
+    'read -rs -p "Senha: " HERMES_BACKUP_PASSPHRASE',
+    'Read-Host "Senha: " -AsSecureString',
+    String.raw`{"linha":"read -p \"Senha: \" HERMES_BACKUP_PASSPHRASE; echo \"pronto agora\""}`,
+    'const pergunta = prompt("Senha: "), nome = "Ana Maria Lima";',
+    'if (linha.startsWith("sudo --ask-password ")) { modo = "yes"; }',
+    '{"name":"requirePassword","value":"never prompt on empty"}',
+    "cmd --password required",
+    "“Informe a senha: ” e depois o nome completo da pessoa",
+    'if (linha.startsWith("password=")) return linha.slice("password=".length);',
+    "testes: pass:123456 fail:0",
+    "senha:\n  | string\n  | undefined;",
+    'const url = "password=" + encodeURIComponent(texto) + "&modo=1";',
     'const NAMES = ["HERMES_BACKUP_PASSPHRASE", "HERMES_CODE_PACKAGED"];',
     '<input type="password" aria-label="Nome completo da pessoa">',
     '1Password reference like ${{ example: "op://vault/item/field" }}',
@@ -448,6 +643,12 @@ describe("secret patterns added in T6", () => {
     "senha: ‘a’a ",
     "senha: ‘$a ",
     "senha: ‘digite a senha ",
+    "senha: “a\n",
+    "senha: 'a\\'\n",
+    'senha: "a "b\n',
+    "senha = @'\n",
+    "setx /a b ",
+    'read -p "senha: " ',
     "senha do cofre de ",
     "senha ",
     "--password ",
@@ -461,13 +662,24 @@ describe("secret patterns added in T6", () => {
     "glpat-",
     "https://discord.com/api/webhooks/1/",
   ])("reads 120000 characters of %j in less than 500 ms", (unit) => {
-    const text = unit.repeat(Math.ceil(BRIEFING_MAX_CHARS / unit.length));
-    // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- the bound is far above linear work and far below quadratic.
-    const start = performance.now();
-    redact(text);
-    findResidualSecrets(text);
-    // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- as above.
-    const elapsed = performance.now() - start;
-    NodeAssert.ok(elapsed < 500, `took ${Math.round(elapsed)} ms`);
+    // A small part of the text tells sooner when the time does not follow the length.
+    for (const [size, limit] of [
+      [BRIEFING_MAX_CHARS / 16, 100],
+      [BRIEFING_MAX_CHARS, 500],
+    ] as const) {
+      const text = unit.repeat(Math.ceil(size / unit.length));
+      // Another program can only make a reading slower, so a slow one is tried again.
+      let elapsed = limit;
+      for (let attempt = 0; attempt < 3 && elapsed >= limit; attempt += 1) {
+        // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- the bound is far above linear work and far below quadratic.
+        const start = performance.now();
+        redact(text);
+        findResidualSecrets(text);
+        // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- as above.
+        elapsed = performance.now() - start;
+        if (elapsed > limit * 4) break;
+      }
+      NodeAssert.ok(elapsed < limit, `${size} characters took ${Math.round(elapsed)} ms`);
+    }
   });
 });

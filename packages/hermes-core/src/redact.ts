@@ -17,9 +17,14 @@ type QuoteReader = (start: number, quote: string, slashes: number) => number;
  * The first group of a pattern, when it has one, is context that stays. Every match must have one
  * of `needed`, when given: looking for these is much faster than the pattern.
  */
-const byPattern = (name: string, pattern: RegExp, needed?: ReadonlyArray<string>): SecretFinder =>
+const byPattern = (
+  name: string,
+  pattern: RegExp,
+  needed?: ReadonlyArray<string> | RegExp,
+): SecretFinder =>
   function* (text) {
-    if (needed !== undefined && !needed.some((part) => text.includes(part))) return;
+    if (needed instanceof RegExp && !needed.test(text)) return;
+    if (Array.isArray(needed) && !needed.some((part) => text.includes(part))) return;
     for (const match of text.matchAll(pattern)) {
       const end = match.index + match[0].length;
       yield { name, start: match.index + (match[1]?.length ?? 0), end };
@@ -109,39 +114,69 @@ function characterAt(
 /** A quote in a string has one backslash, in a string inside it three, and then seven. */
 const layersOf = (slashes: number): number => Math.floor(Math.log2(slashes + 1));
 
+/** What one reading of a value found. The last two fields are -1 when there is no such quote. */
+interface Ending {
+  /** A quote with nothing that keeps it inside the value. */
+  readonly isClosed: boolean;
+  /** Where the value closes or, when nothing closes it, the last quote inside it. */
+  readonly at: number;
+  /** The last quote on the way that seems to open another value. */
+  readonly opening: number;
+}
+
+const BEFORE_OPENING = /[\s:=([{,]/;
+/** A value that was already hidden starts with the bracket of `MARK`. */
+const WORD_CHARACTER = /[\p{L}\p{N}[]/u;
+/** What is the same at any depth and only goes by. */
+const ORDINARY = /[^\\"'`\r\n]+/y;
+/** How the shell writes `'` between these quotes, by itself or in a string. */
+const SHELL_QUOTE = /'\\{1,8}''/y;
+/** A last quote that something keeps inside the value, although the value seems to end there. */
+const LAST_QUOTE = /\\{0,7}["'`][ \t]*(?:[,;:)}\]\r\n]|$)/y;
+
 /**
  * Tells where quoted values end. A quote inside a value is written as `\"`, `""`, `'\''`, or
- * `` `" ``, and any of these can also be the end, when no other quote follows.
+ * `` `" ``. When a value was cut, the next quote opens another one: it comes after a space or a
+ * sign, and before a word.
  */
 function quoteReader(text: string): QuoteReader {
   // Reading goes on in the same way after the same quote, wherever it began. So what one reading
   // finds answers the ones that reach any of its quotes, and none of them reads a part again.
-  const known = new Map<string, Map<number, number>>();
+  const known: Array<Map<number, Ending>> = [];
 
-  const endInLayers = (
+  const readTo = (
+    reach: Reach,
     start: number,
     quote: string,
     layers: number,
     holder: string,
-    reach: Reach,
-  ): number => {
-    const way = `${reach}${layers}${quote}${holder}`;
-    const ends = known.get(way) ?? new Map<number, number>();
-    known.set(way, ends);
+  ): Ending => {
+    const held = "\"'`".indexOf(quote) * 2 + (holder === quote ? 1 : 0);
+    const endings = (known[held * 8 + layers * 2 + (reach === "line" ? 1 : 0)] ??= new Map());
     const read = (at: number) => characterAt(text, at, layers, holder, reach);
+    let ending = endings.get(start);
+    if (ending !== undefined) return ending;
     const passed = [start];
-    let end = ends.get(start);
     let last = -1;
+    let opening = -1;
+    let previous = "";
     let slashes = 0;
     let graves = 0;
-    for (let at = start; end === undefined;) {
+    for (let at = start; ending === undefined;) {
+      if (startsAt(text, ORDINARY, at)) {
+        at = ORDINARY.lastIndex;
+        previous = text.charAt(at - 1);
+        slashes = 0;
+        graves = 0;
+      }
       const { char, next } = read(at);
       if (char === "") {
-        const isCut = holder === quote && at < text.length && !"\r\n".includes(text.charAt(at));
-        end = isCut ? at : -1;
+        const isHeld = holder === quote && at < text.length && !"\r\n".includes(text.charAt(at));
+        ending = { isClosed: isHeld, at: isHeld ? at : -1, opening: -1 };
         break;
       }
       if (char !== quote) {
+        previous = char;
         slashes = char === "\\" ? slashes + 1 : 0;
         graves = char === "`" ? graves + 1 : 0;
         at = next;
@@ -151,53 +186,73 @@ function quoteReader(text: string): QuoteReader {
       const second = read(next);
       const third = read(second.next);
       let after: number | undefined;
-      if (second.char === quote) {
+      if (quote === "'" && startsAt(text, SHELL_QUOTE, at)) {
+        after = SHELL_QUOTE.lastIndex;
+      } else if (second.char === quote) {
         // After an escaped quote, the second one ends the value when a separator comes next.
         let follower = third;
         while (follower.char === " " || follower.char === "\t") follower = read(follower.next);
         after = isEscaped && ",;:)}]".includes(follower.char) ? next : second.next;
-      } else if (second.char === "\\" && third.char === quote) {
-        const fourth = read(third.next);
-        if (fourth.char === quote) after = fourth.next;
       }
       if (after === undefined && !isEscaped) {
-        end = at;
-        break;
+        if (!BEFORE_OPENING.test(previous) || !WORD_CHARACTER.test(second.char)) {
+          ending = { isClosed: true, at, opening: -1 };
+          break;
+        }
+        opening = at;
       }
       last = at;
       at = after ?? next;
+      previous = "";
       slashes = 0;
       graves = 0;
       passed.push(at);
-      end = ends.get(at);
+      ending = endings.get(at);
     }
-    const found = end === undefined || end < 0 ? last : end;
-    for (const at of passed) ends.set(at, found >= at ? found : -1);
+    const isClosed = ending?.isClosed ?? false;
+    const found: Ending = {
+      isClosed,
+      at: isClosed ? (ending?.at ?? -1) : Math.max(last, ending?.at ?? -1),
+      opening: Math.max(opening, ending?.opening ?? -1),
+    };
+    for (const at of passed) {
+      const isAhead = found.at >= at && (found.opening < 0 || found.opening >= at);
+      const { at: end, opening: other } = found;
+      const rest = { isClosed, at: end >= at ? end : -1, opening: other >= at ? other : -1 };
+      endings.set(at, isAhead ? found : rest);
+    }
     return found;
-  };
-
-  /**
-   * The first quote tells by its own escapes how deep it is, as in JSON inside a text. JSON does
-   * not escape the other quotes, so nothing tells how deep these are, and the longest reading
-   * counts.
-   */
-  const endWithin = (start: number, quote: string, layers: number, reach: Reach): number => {
-    if (layers > 0 || quote === '"') return endInLayers(start, quote, layers, quote, reach);
-    const end = endInLayers(start, quote, 0, '"', reach);
-    // The readings differ only by what follows a backslash.
-    if (nextSlash(start) > end + 1) return end;
-    return Math.max(end, ...[1, 2, 3].map((depth) => endInLayers(start, quote, depth, '"', reach)));
   };
 
   const nextSlash = forward(text, /\\/g);
   const nextLineEnd = forward(text, /[\r\n]/g);
-  /** A value with no other quote in its paragraph was cut, and goes up to the end of its line. */
-  return (start: number, quote: string, slashes: number): number => {
+
+  /** The end of a value, and how sure it is. In doubt, the rest of the line is part of it. */
+  const endInLayers = (start: number, quote: string, layers: number, holder: string) => {
+    const line = readTo("line", start, quote, layers, holder);
+    if (line.isClosed && line.opening < 0) return { end: line.at, sureness: 3 };
+    const paragraph = readTo("paragraph", start, quote, layers, holder);
+    if (paragraph.isClosed && paragraph.opening < 0) return { end: paragraph.at, sureness: 2 };
+    return line.at >= 0 && line.opening < 0 && startsAt(text, LAST_QUOTE, line.at)
+      ? { end: line.at, sureness: 1 }
+      : { end: nextLineEnd(start), sureness: 0 };
+  };
+
+  /**
+   * The first quote tells by its own escapes how deep it is, as in JSON inside a text. JSON does
+   * not escape the other quotes, so nothing tells how deep these are, and the longest of the surest
+   * readings counts.
+   */
+  return (start, quote, slashes) => {
     const layers = layersOf(slashes);
-    const own = endWithin(start, quote, layers, "line");
-    if (own >= 0) return own;
-    const end = endWithin(start, quote, layers, "paragraph");
-    return end >= 0 ? end : nextLineEnd(start);
+    if (layers > 0 || quote === '"') return endInLayers(start, quote, layers, quote).end;
+    const asWritten = endInLayers(start, quote, 0, '"');
+    // The readings differ only by what follows a backslash.
+    if (nextSlash(start) > asWritten.end + 1) return asWritten.end;
+    const readings = [1, 2, 3].map((depth) => endInLayers(start, quote, depth, '"'));
+    const sureness = Math.max(asWritten.sureness, ...readings.map((reading) => reading.sureness));
+    const surest = [asWritten, ...readings].filter((reading) => reading.sureness === sureness);
+    return Math.max(...surest.map((reading) => reading.end));
   };
 }
 
@@ -230,6 +285,7 @@ const assignments: SecretFinder = function* (text, endOfQuoted) {
     const [, key = "", operator = "", space, sign, slashes = "", quote] = match;
     const first = text.charAt(start);
     if (isPlaceholder(text, start, slashes.length)) return null;
+    if (quote !== undefined && closesText(text, start, quote, slashes.length)) return null;
     const word = nextEnd(start);
     const announces = SECRET_KEY.test(key) || ENVIRONMENT_KEYWORD.test(key);
     const closing =
@@ -284,17 +340,28 @@ const assignments: SecretFinder = function* (text, endOfQuoted) {
 const OPENING = /(\\{0,7})(["'`])/y;
 
 /**
+ * Whether the quote before `start` closes a text on the same line, as in `read -p "Senha: " NAME`,
+ * and does not open a value.
+ */
+function closesText(text: string, start: number, quote: string, slashes: number): boolean {
+  if (!/^[\s),;.\]]?$/.test(text.charAt(start))) return false;
+  const at = start - 1 - slashes;
+  const before = text.slice(Math.max(0, at - 200), at);
+  const other = before.lastIndexOf(quote);
+  // A line that ends on the way, or a space right after the other quote, tells them apart.
+  if (other < 0 || !/^\S[^\r\n]*$/.test(before.slice(other + 1))) return false;
+  let outside = other - 1;
+  while (before.charAt(outside) === "\\") outside -= 1;
+  return /^[\s(=:,[{+]?$/.test(before.charAt(outside));
+}
+
+/**
  * A value whose place announces it, up to the quote that closes it or, without quotes, as far as
  * `bare` goes. The quote can also be in the groups of `before`, when it opens earlier.
  */
-const argument = (
-  name: string,
-  before: RegExp,
-  bare: RegExp,
-  needed: ReadonlyArray<string>,
-): SecretFinder =>
+const argument = (name: string, needed: RegExp, before: RegExp, bare: RegExp): SecretFinder =>
   function* (text, endOfQuoted) {
-    if (!needed.some((part) => text.includes(part))) return;
+    if (!needed.test(text)) return;
     const announced = new RegExp(before);
     for (let match = announced.exec(text); match !== null; match = announced.exec(text)) {
       let start = match.index + match[0].length;
@@ -304,6 +371,7 @@ const argument = (
       if (opening !== null) {
         [, slashes = "", quote] = opening;
         start = OPENING.lastIndex;
+        if (closesText(text, start, quote ?? "", slashes.length)) continue;
       }
       if (isPlaceholder(text, start, slashes.length)) continue;
       let end = quote === undefined ? undefined : endOfQuoted(start, quote, slashes.length);
@@ -333,110 +401,208 @@ const puttyKey: SecretFinder = function* (text) {
 const INSTRUCTION =
   /^\s*(?:informe|digite|insira|escolha|crie|confirme|repita|type|enter|choose|create|confirm|repeat)[ \t].*?(?<![a-zà-ÿ])(?:senha|frase|pass(?:word|phrase))(?![a-zà-ÿ])/i;
 
-/** What closes each typographic quote. An apostrophe before a letter is part of the value. */
-const TYPOGRAPHIC: ReadonlyMap<string, RegExp> = new Map([
-  ...["“", "”", "„"].map((open) => [open, /[“”"]|\r?\n[ \t]*(?:\r?\n|$)/g] as const),
-  ["‘", /’(?![\p{L}\d])|\r?\n[ \t]*(?:\r?\n|$)/gu],
-  ["«", /»|\r?\n[ \t]*(?:\r?\n|$)/g],
-]);
-
-const NAMED = "(?:PASSPHRASE|PASSWORD|PASSWD|SENHA|[Pp]ass(?:word|wd|[Pp]hrase)|[Ss]enha)";
+const NAMED = "(?:pass(?:word|wd|phrase)|senha)";
 const SPACES = "[ \\t\\u00a0]";
+const NEW_LINE = "(?:\\r?\\n|(?:\\\\{1,7}r)?\\\\{1,7}n)";
+const GAP = "(?:\\s|\\\\{1,7}[nrt])";
 const QUOTE_OF_NAME = "\\\\{0,7}[\"'`]?";
 /** The ways to give a quoted value to a name. */
-const ANNOUNCEMENTS = [
-  // `"name": "SENHA", "value": "`.
-  `${NAMED}${QUOTE_OF_NAME}${SPACES}{0,8},?\\s{0,40}${QUOTE_OF_NAME}[Vv]alue${QUOTE_OF_NAME}` +
-    `${SPACES}{0,8}[:=]${SPACES}{0,8}`,
-  // `senha: "`, `senha === "`, `**Senha:** "`, `senha do cofre: "`, `senha: string = "`, `senha = ("`.
-  `${NAMED}(?:(?:${SPACES}{1,3}[\\wÀ-ÿ()]{1,20}){1,4}|${QUOTE_OF_NAME})[*_]{0,2}${SPACES}{0,8}` +
+const ANNOUNCED = new RegExp(
+  "(?:" +
+    // `senha: "`, `senha === "`, `**Senha:** "`, `senha do cofre: "`, `senha: string = "`, `senha = ("`.
+    `${NAMED}(?:(?:${SPACES}{1,3}[\\wÀ-ÿ()]{1,20}){1,4}|${QUOTE_OF_NAME})[*_]{0,2}${SPACES}{0,8}` +
     `(?::=|={1,3}>?|[:：](?:${SPACES}?[\\w.<>|]{1,40}${SPACES}?=)?)[*_]{0,2}${SPACES}{0,8}` +
-    `(?:\\r?\\n${SPACES}{0,16})?(?:[([@*_]|[rbfuRBFU](?=\\\\{0,7}["'])){0,3}`,
-  // `SetEnvironmentVariable("SENHA", "`.
-  `(?<=\\w\\(\\\\{0,7}["'][\\w-]{0,40})${NAMED}\\\\{0,7}["']${SPACES}{0,8},${SPACES}{0,8}`,
-  // `setx SENHA "`, `--password "`.
-  `(?<=(?:\\bsetx?${SPACES}{1,8}(?:/[mM]${SPACES}{1,8})?|(?<![\\w-])--?)[\\w-]{0,40})${NAMED}${SPACES}{1,8}`,
-];
-
+    `(?:${NEW_LINE}${SPACES}{0,16}(?:-${SPACES})?)?(?:[([*_]|[rbfu$](?=\\\\{0,7}["'])){0,3}` +
+    // `SetEnvironmentVariable("SENHA", "`.
+    `|(?<=\\w\\(\\\\{0,7}["'][\\w-]{0,40})${NAMED}\\\\{0,7}["']${SPACES}{0,8},${SPACES}{0,8}` +
+    ")(?:(\\\\{0,7})([\"'`])|([“”„‘‚«»‹]))",
+  "gi",
+);
+/** A plain assignment, which `assignments` also reads. */
 const PLAIN = new RegExp(
   `^${NAMED}\\\\{0,7}["']?[ \\t]{0,8}(?::=|[:=])[ \\t]{0,8}\\\\{0,7}["'\`]$`,
+  "i",
 );
+
+/** What each curved quote closes. */
+const CURVED: Readonly<Record<string, string>> = {
+  "“": "„",
+  "”": "“„",
+  "‘": "‚",
+  "’": "‘‚",
+  "»": "«",
+  "›": "‹",
+};
+
+/**
+ * Where each curved quote closes. They come in pairs, and a value can have pairs inside it. One
+ * that closes a pair maps to itself, because no value starts there.
+ */
+function curvedPairs(text: string): ReadonlyMap<number, number> {
+  const pairs = new Map<number, number>();
+  let open: Array<{ readonly at: number; readonly quote: string }> = [];
+  // An apostrophe has a letter on both sides. An empty line ends every value.
+  const curved = /[“”„‘‚«»‹›]|(?<![\p{L}\p{N}](?=’\p{L}))’|\r?\n[ \t]*\r?\n/gu;
+  for (const { 0: quote, index: at } of text.matchAll(curved)) {
+    if (/\n/.test(quote)) {
+      open = [];
+      continue;
+    }
+    const opens =
+      /[“‘]/.test(quote) && /^(?:^|[\s([{:=])[“‘][\p{L}\p{N}[]/u.test(text.slice(at - 1, at + 2));
+    const last = opens ? -1 : open.findLastIndex((other) => CURVED[quote]?.includes(other.quote));
+    const start = open[last]?.at;
+    if (start !== undefined) {
+      pairs.set(start, at).set(at, at);
+      open = open.slice(0, last);
+    } else if (/[“„‘‚«‹]/.test(quote)) open = [...open.slice(-8), { at, quote }];
+  }
+  return pairs;
+}
 
 /**
  * Only the quotes tell where a phrase ends. A name in capitals is a variable of the environment.
  * Under any other name, an instruction that asks for a password is a label.
  */
 const quotedValues: SecretFinder = function* (text, endOfQuoted) {
-  if (!/pass(?:w|p)|senha/i.test(text)) return;
-  const announced = new RegExp(
-    `(?:${ANNOUNCEMENTS.join("|")})(?:(\\\\{0,7})(["'\`])|([“”„‘«]))`,
-    "g",
-  );
+  const announced = new RegExp(ANNOUNCED);
   const nextSpace = forward(text, /\s/g);
+  const nextLineEnd = forward(text, /[\r\n]/g);
+  let pairs: ReadonlyMap<number, number> | undefined;
   for (let match = announced.exec(text); match !== null; match = announced.exec(text)) {
-    const [before, slashes = "", quote, typographic = ""] = match;
+    const [before, slashes = "", quote, curved = ""] = match;
     const start = announced.lastIndex;
     if (isPlaceholder(text, start, slashes.length)) continue;
+    if (quote !== undefined && closesText(text, start, quote, slashes.length)) continue;
     let end: number;
     if (quote === undefined) {
-      const closing = new RegExp(TYPOGRAPHIC.get(typographic) ?? /$/g);
-      closing.lastIndex = start;
-      end = closing.exec(text)?.index ?? text.length;
+      pairs ??= curvedPairs(text);
+      end = pairs.get(start - 1) ?? nextLineEnd(start);
     } else end = endOfQuoted(start, quote, slashes.length);
     if (end - start < SHORTEST_VALUE) continue;
-    // A plain assignment of one word belongs to `assignments`, which tells code from data.
+    // `assignments` tells code from data when the value is one word.
     if (nextSpace(start) >= end && PLAIN.test(before)) continue;
     const value = text.slice(start, end);
     if (!/\S/.test(value)) continue;
     // With a quote in it, the value may have ended before the word that makes it an instruction.
-    const isLabel = !value.includes(quote ?? typographic) && INSTRUCTION.test(value);
+    const isLabel = !value.includes(quote ?? curved) && INSTRUCTION.test(value);
     if (isLabel && /^[A-Z]?[a-z]/.test(before)) continue;
     announced.lastIndex = end;
     yield { name: "quoted_passphrase", start, end };
   }
 };
 
+const SOME_NAME = /pass(?:word|wd|phrase)|senha/i;
+const NO_BARE_VALUE = /(?!)/y;
+const LIKE_A_PASSWORD = /(?=\S{0,127}\d)(?:(?!\\{0,7}["'`](?!\w))\S){8,128}/y;
+
 // T6, BY-10. Each repetition is bounded or stops at a character that starts the next match, so these
 // also read the text once. A value that starts with `$`, `<`, `[`, or `{` is a placeholder.
 const T6_FINDERS: ReadonlyArray<SecretFinder> = [
+  // A block of PowerShell ends only at a quote and an at sign that start a line.
+  byPattern(
+    "quoted_passphrase",
+    new RegExp(
+      `(${NAMED}[ \\t]{0,8}=[ \\t]{0,8}@(\\\\{0,7}["'])[ \\t]{0,8}${NEW_LINE})` +
+        `(?![$<[{])[\\s\\S]*?(?=${NEW_LINE}\\2@|$)`,
+      "gi",
+    ),
+    ["@'", '@"', "@\\"],
+  ),
+  // A block of YAML has the lines that are further in than its name.
+  byPattern(
+    "quoted_passphrase",
+    new RegExp(
+      `((?<![\\w$.-])[\\w-]{0,40}?${NAMED}${QUOTE_OF_NAME}:[ \\t]{1,8}[|>][-+\\d]{0,2}[ \\t]{0,8}` +
+        `${NEW_LINE}[ \\t]{1,40})(?![\\s$<[{])(?:(?!${NEW_LINE})[^\\r\\n"])+` +
+        `(?:${NEW_LINE}[ \\t]{1,40}(?:(?!${NEW_LINE})[^\\r\\n"])+)*`,
+      "gi",
+    ),
+    ["|", ">"],
+  ),
   quotedValues,
   argument(
     "command_password",
-    /\bConvertTo-SecureString[ \t]{1,8}(?:-String[ \t]{1,8})?/g,
-    /(?!)/y,
-    ["ConvertTo-SecureString"],
+    /SecureString/i,
+    /\bConvertTo-SecureString(?:[ \t]{1,8}-[a-z]{1,20}(?::\$?\w{1,10})?){0,4}[ \t]{1,8}/gi,
+    NO_BARE_VALUE,
+  ),
+  byPattern(
+    "command_password",
+    /((?<!\w)\\{0,7}(["']))(?![$<[{])(?:(?!\2)[^\r\n]){1,200}?(?=\\{0,7}\2[ \t]{0,8}\|[ \t]{0,8}ConvertTo-SecureString)/gi,
+    /SecureString/i,
+  ),
+  argument(
+    "environment_secret",
+    /\bset|item/i,
+    new RegExp(
+      `\\b(?:setx(?:\\.exe)?${SPACES}{1,8}(?:/[a-z]${SPACES}{1,8}(?:[^\\s/"'\`]{1,60}${SPACES}{1,8})??){0,4}` +
+        `|setenv${SPACES}{1,8}|set${SPACES}{1,8}(?:-{1,2}[a-z]{1,10}${SPACES}{1,8}){1,3}` +
+        `|(?:set|new)-item${SPACES}{1,8}(?:-path${SPACES}{1,8})?${QUOTE_OF_NAME}env:[\\\\/]{0,2})` +
+        `${QUOTE_OF_NAME}[\\w-]{0,40}?${NAMED}${QUOTE_OF_NAME}${SPACES}{1,8}(?:-value${SPACES}{1,8})?`,
+      "gi",
+    ),
+    /(?!%)(?:(?!\\{0,7}["'`](?!\w))\S){1,128}/y,
+  ),
+  // An option can also have a word of its own after it, so a value with no quotes needs a digit.
+  argument(
+    "command_password",
+    SOME_NAME,
+    new RegExp(`(?<![\\w-])--?[\\w-]{0,40}?${NAMED}${SPACES}{1,8}`, "gi"),
+    LIKE_A_PASSWORD,
+  ),
+  // `"name": "SENHA", "value": "`. Another name, such as `requirePassword`, can be a setting.
+  argument(
+    "environment_secret",
+    SOME_NAME,
+    new RegExp(
+      `(?<=["'\`\\s:])(?:[A-Z0-9_]{0,40}(?:PASSPHRASE|PASSWORD|PASSWD|SENHA)[A-Z0-9_]{0,40}` +
+        `|senha|password|passphrase)${QUOTE_OF_NAME}[ \\t]{0,8}(?:,${GAP}{0,40}|${GAP}{1,40})` +
+        `${QUOTE_OF_NAME}value${QUOTE_OF_NAME}[ \\t]{0,8}[:=][ \\t]{0,8}`,
+      "g",
+    ),
+    /(?:(?!\\{1,7}["'`])[^\r\n"'`,}]){8,}/y,
   ),
   // In the shell of Windows the value goes up to the end of the line or of the quotes around it.
   argument(
     "environment_secret",
-    /\b(?:set|SET)[ \t]{1,8}(?:(\\{0,7})(["'`]))?[\w-]{0,40}(?:PASSPHRASE|PASSWORD|PASSWD|SENHA)=/g,
-    /(?!%)[^\r\n&|"'`\\]{8,}/y,
-    ["set ", "SET ", "set\t", "SET\t"],
+    /set/i,
+    new RegExp(`\\bset[ \\t]{1,8}(?:(\\\\{0,7})(["'\`]))?[\\w-]{0,40}?${NAMED}=`, "gi"),
+    /(?!%)(?:(?!\\{0,7}["'`](?!\w))[^\r\n&|]){8,}/y,
   ),
+  // `"SENHA=`, as in `docker run -e "SENHA=`.
+  argument(
+    "environment_secret",
+    /=/,
+    new RegExp(`(?<![\\w\\\\])(\\\\{0,7})(["'\`])[\\w-]{0,40}?${NAMED}=(?!\\\\{0,7}["'\`])`, "gi"),
+    NO_BARE_VALUE,
+  ),
+  // `-pass pass:` and `/pass:`.
+  argument("command_password", /pass:/, /(?<=[ \t][/-]?)pass:/g, LIKE_A_PASSWORD),
   argument(
     "volume_password",
-    /\b(?:veracrypt|VeraCrypt|VERACRYPT)(?:\.exe)?(?:\\{0,7}["'])?[ \t][^\r\n]{0,300}?(?<=[ \t])(?:\/p|\/password|-p|--password)[ \t=]{1,8}/g,
+    /veracrypt/i,
+    /\bveracrypt(?:\.exe)?(?:\\{0,7}["'])?[ \t][^\r\n]{0,300}?(?<=[ \t])(?:\/p|\/password|-p|--password)[ \t=]{1,8}/gi,
     WORD,
-    ["veracrypt", "VeraCrypt", "VERACRYPT"],
   ),
   argument(
     "command_password",
-    /\bcurl(?:\.exe)?[ \t][^\r\n]{0,300}?(?<=[ \t])(?:-u|--user)[ \t=]{1,8}(?:(\\{0,7})(["'`]))?[^\s:"'$<[{]{1,128}:/g,
+    /curl/i,
+    /\bcurl(?:\.exe)?[ \t][^\r\n]{0,300}?(?<=[ \t])(?:-u|--user)[ \t=]{1,8}(?:(\\{0,7})(["'`]))?[^\s:"'$<[{]{1,128}:/gi,
     WORD,
-    ["curl"],
   ),
   // The semicolon after the value tells that its spaces are part of it.
   argument(
     "connection_password",
-    /;[ \t]{0,8}(?:pwd|Pwd|PWD)=/g,
+    /pwd=/i,
+    /;[ \t]{0,8}pwd=/gi,
     /[^;\r\n"'`]{4,128}(?=;)|(?:(?!\\{1,7}["'`])[^;\s"'`]){4,}/y,
-    ["pwd=", "Pwd=", "PWD="],
   ),
   argument(
     "connection_password",
-    /;[ \t]{0,8}(?:password|Password|PASSWORD)=/g,
+    /password=/i,
+    /(?:^|;)[ \t]{0,8}password=/gim,
     /[^;\s"'`()]{1,128}[ \t][^;\r\n"'`()]{3,128}(?=;)/y,
-    ["password=", "Password=", "PASSWORD="],
   ),
   byPattern("storage_key", /(\b(?:AccountKey|SharedAccessKey)=)[A-Za-z0-9+/]{20,}={0,2}/g, [
     "AccountKey=",
