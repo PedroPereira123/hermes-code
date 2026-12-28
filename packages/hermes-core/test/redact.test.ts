@@ -366,7 +366,7 @@ describe("secret patterns added in T6", () => {
     [
       "the passwords of two commands with tabs that a string has",
       'curl -u ana:ventoazul;curl\\t-u\\t\\"bob:cobre cinza firme\\" https://x.test',
-      `curl -u ana:${MARK};${MARK}\\" https://x.test`,
+      `curl -u ana:${MARK};${MARK}\\t\\"bob:${MARK}\\" https://x.test`,
     ],
     [
       "a password that ends with a backslash, and not what comes after it",
@@ -401,7 +401,7 @@ describe("secret patterns added in T6", () => {
     [
       "the passwords of two options, with the quotes after a tab that a string has",
       'curl -u ana:ventoazul47\\t--proxy-user\\t\\"bob:cobre cinza firme\\" https://x.test',
-      `curl -u ana:${MARK}\\" https://x.test`,
+      `curl -u ana:${MARK}\\t\\"bob:${MARK}\\" https://x.test`,
     ],
     [
       "the passwords of two options with a tab that a string has",
@@ -809,6 +809,43 @@ describe("secret patterns added in T6", () => {
     ["veracrypt /p ‛", "vento brando azul", "‛ /q"],
     ["setx SENHA ’", "vento brando azul", "’ /M"],
     ["senha: ’", "vento brando azul", "’, nome"],
+    ["'", 'vento" # brando azul', "'\n | ConvertTo-SecureString -AsPlainText"],
+    ['"', "vento brando azul", '" # origem\n | ConvertTo-SecureString -AsPlainText'],
+    ["'", "vento brando azul", "' # d'agua\r\n  # outra\n\n  | Set-Item Env:SENHA"],
+    ["@'\n", "vento brando azul", "\n'@ <# a #> # nota\n| Set-Item Env:SENHA"],
+    [`curl --user "o'connor:`, "vento brando azul", '" https://x.test'],
+    [`curl --proxy-user “o'connor:`, "vento brando azul", "” https://x.test"],
+    [`curl -u "ana d'avila:`, "vento brando azul", '" https://x.test'],
+    [`curl -u 'ana"b:`, "vento brando azul", "' https://x.test"],
+    [`curl -u "o\\"connor:`, "vento brando azul", '" https://x.test'],
+    [`curl -u 'o'\\''connor:`, "vento brando azul", "' https://x.test"],
+    ["curl -u o'connor:", "ventoazul47", " https://x.test"],
+    ['curl -u "$USER:', "vento brando azul", '" https://x.test'],
+    ['curl -u "${USER}:', "vento brando azul", '" https://x.test'],
+    ['curl -u "$env:USERNAME:', "vento brando azul", '" https://x.test'],
+    ["curl -u ${env:USERNAME}:", "ventoazul47", " https://x.test"],
+    ["curl -u $USER:", "ventoazul47", " https://x.test"],
+    ["curl --user '<usuario>:", "vento brando azul", "' https://x.test"],
+    ['curl -u "$USER":"', "vento brando azul", '" https://x.test'],
+    ['Set-Item Env:API_KEY "', "ventoazul47", '"'],
+    ["Set-Item Env:SENHA_DO_BANCO ", "ventoazul47", " -Force"],
+    ['"', "ventoazul47", '" | Set-Item Env:GITHUB_TOKEN'],
+    ["setx AWS_SECRET_ACCESS_KEY ", "ventoazul47", " /M"],
+    ['setx CLIENT_SECRET "', "ventoazul47", '"'],
+    ["set -gx api_key ", "ventoazul47", ""],
+    ["setenv SSH_PRIVATE_KEY '", "ventoazul47", "'"],
+    ['set "API_TOKEN=', "vento brando 47", '"'],
+    ["docker run -e 'API_TOKEN=", "vento brando 47", "' x"],
+    ['{"name":"API_KEY","value":"', "ventoazul47", '"}'],
+    ["- name: GITHUB_TOKEN\n  value: ", "ventoazul47", ""],
+    ['[Environment]::SetEnvironmentVariable("API_KEY", "', "ventoazul47", '", "User")'],
+    ["gh auth --token ", "ventoazul47", " -h x"],
+    ['app --api-key "', "ventoazul47", '" -x'],
+    ["app --client-secret='", "vento brando azul", "' -x"],
+    ['curl -u "ana":"', "vento brando azul", '" https://x.test'],
+    ['${env:API_KEY} = "', "ventoazul47", '"'],
+    ["process.env['API_KEY'] = '", "ventoazul47", "';"],
+    ['os.environ["GITHUB_TOKEN"]="', "ventoazul47", '"'],
     ["’nota\nsenha: “", "vento dos pais’ brando", "”, nome"],
     ["“", 'vento "brando" azul', "” | ConvertTo-SecureString -AsPlainText"],
     ["“", '"vento "brando azul', "” | ConvertTo-SecureString -AsPlainText"],
@@ -984,10 +1021,22 @@ describe("secret patterns added in T6", () => {
     ["ConvertTo-SecureString -AsPlainText ", "laranja\\t-Force", ""],
     ["Set-Item Env:SENHA -Value ", "laranja\\t-Force", ""],
     ["setx SENHA ", "vento123\\t-Force", " /M"],
+    ["setx SENHA ", "vento123\\t'firme", " /M"],
+    ['"', "‘vento brando azul\\", '" | ConvertTo-SecureString -AsPlainText'],
+    ["'", "“vento brando azul\\", "' | Set-Item Env:SENHA"],
     ["curl -u ana:", "laranja\\t-Force", " https://x.test"],
     ["curl -u ana:", `vento${"\\".repeat(9)} cobre`, " https://x.test"],
   ])("removes what comes after %j with a backslash and a letter in it", (before, secret, after) => {
     NodeAssert.equal(redact(before + secret + after), before + MARK + after);
+  });
+
+  it.each(['"', "'"])("leaves the argument in %j after a password and an escaped tab", (quote) => {
+    const line = (secret: string) =>
+      `curl -u ana:${secret}\t${quote}X-Nota: texto comum${quote} https://x.test`;
+    for (const layers of [1, 2]) {
+      const text = (secret: string) => nested({ linha: line(secret), nome: "Ana" }, layers);
+      NodeAssert.equal(redact(text("ventoazul47\t-H")), text(MARK));
+    }
   });
 
   // In a string nothing tells such a tab from that, so the options after it go too, once read.
@@ -1004,11 +1053,24 @@ describe("secret patterns added in T6", () => {
   });
 
   const ORDINARY = [
+    "setx MAX_TOKENS 40960000",
+    'if (process.env["API_KEY"] === "um texto comum") sair();',
+    "setx TOKENIZERS_PARALLELISM desativado",
+    "app --max-tokens 40960000 --tokenizer modelo47grande",
+    'app.option("--token", "o texto que descreve")',
+    'expect(texto).toBe("token=um texto comum")',
+    'campo("token", "o texto do campo da senha")',
+    '{"name":"token_type","value":"um texto comum"}',
+    'curl -d "it\'s -u a" -H "Hora: 10" https://x.test',
     "ConvertTo-SecureString converte o texto com -AsPlainText",
     "ConvertTo-SecureString converte textos",
     "ConvertTo-SecureString -AsPlainText recebe um texto comum",
     'veracrypt /volume x.hc /password "$senha"',
     'curl -u "ana:$SENHA" https://x.test',
+    'curl -u "$USER:$SENHA" https://x.test',
+    'curl -u "$env:CREDENCIAL" -H "Hora: 10 horas" https://x.test',
+    "curl -u ${env:CREDENCIAL} https://x.test:8080/caminho",
+    "curl -u <usuario>:<senha> https://x.test",
     '"texto comum aqui" | Set-Item -Path C:/tmp -Value "Use Env:SENHA no terminal"',
     '"texto comum aqui" | Set-Item -Path C:/tmp; dir Env:SENHA',
     "Set-Item -Path C:/tmp -Value “Env:SENHA”",
@@ -1113,6 +1175,8 @@ describe("secret patterns added in T6", () => {
     ["a quoted phrase that reads as an instruction", 'senha: "Digite a senha azul forte"'],
     ["a word with no quotes and no digits after a name", "senha: ventobrando"],
     ["a word with no quotes and no digits after an option", "app --password ventobrando"],
+    ["the value of a variable in another file", "ENV SENHA ventoazul47"],
+    ["the same after the option of a key", "app --token ventobrando"],
     ["a value that a shell puts together", `curl -u "ana:"'${phrase}'`],
     ["a value in the parentheses of another command", `app -Password ("${phrase}")`],
     ["an item of the environment named apart", `New-Item Env: -Name SENHA -Value "${phrase}"`],
@@ -1172,6 +1236,10 @@ describe("secret patterns added in T6", () => {
     "senha value ",
     "senha: 'a\\\\\\' ",
     'curl -u "a:b ',
+    "curl -u 'a\"",
+    "curl -u \"a'\\''",
+    'curl -u "a\\"b ',
+    "--api-key ",
     "veracrypt /p 'a ",
     "veracrypt /p \\\\\\\\\\\\\\",
     "Set-Item `PASSWORD=",

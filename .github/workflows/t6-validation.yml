@@ -1085,7 +1085,7 @@ jobs:
             "t3-mutations": 49,
             "t4-mutations-on-v6": 14,
             "t5-mutations": 55,
-            "t6-mutations": 220,
+            "t6-mutations": 245,
           };
           const inactive = [];
           const statuses = ["PASS", "FAIL", "NOT_RUN", "BLOCKED"];

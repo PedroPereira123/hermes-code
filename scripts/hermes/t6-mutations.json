@@ -753,8 +753,8 @@
       "id": "t6-redact-option-with-a-common-word",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "    LIKE_A_PASSWORD,\n  ),\n  // `\"name\"",
-      "replace": "    WORD,\n  ),\n  // `\"name\""
+      "find": "    LIKE_A_PASSWORD,\n  ),\n  // With a comma",
+      "replace": "    WORD,\n  ),\n  // With a comma"
     },
     {
       "id": "t6-redact-second-quote-always-closes-a-text",
@@ -998,7 +998,7 @@
       "id": "t6-redact-only-one-value-of-each-option",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "  optionValues(\"command_password\", /curl/i, \"curl\", CURL_USER),\n",
+      "find": "  optionValues(\"command_password\", /curl/i, \"curl\", CURL_OPTION + CURL_USER),\n",
       "replace": ""
     },
     {
@@ -1033,8 +1033,8 @@
       "id": "t6-redact-name-of-a-user-in-one-word",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "[^:\"'$<[{\\\\r\\\\n]{0,128}",
-      "replace": "[^\\\\s:\"'$<[{\\\\r\\\\n]{1,128}"
+      "find": "(?:[^:\"'\\`“”„‘’‚‛«»\\\\\\\\$\\\\r\\\\n]|",
+      "replace": "(?:[^\\\\s:\"'\\`“”„‘’‚‛«»\\\\\\\\$]|"
     },
     {
       "id": "t6-redact-set-without-spaces",
@@ -1250,8 +1250,8 @@
       "id": "t6-redact-comment-before-a-pipe",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "const pipe = beforePipe(end);",
-      "replace": "const pipe = startsAt(text, BEFORE_PIPE, end) ? BEFORE_PIPE.lastIndex : end;"
+      "find": "else if (text.startsWith(\"<#\", at) &&",
+      "replace": "else if (false && text.startsWith(\"<#\", at) &&"
     },
     {
       "id": "t6-redact-comment-after-a-pipe",
@@ -1502,8 +1502,8 @@
       "id": "t6-redact-option-after-a-tab-ends-the-word",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "const end = /\\s|\\\\{0,7}[\"'`](?!\\w)/g;",
-      "replace": "const end = /\\s|\\\\{0,7}[\"'`](?!\\w)|\\\\{1,7}t(?=-Force)/g;"
+      "find": "(?<!\\\\)(?:\\\\t(?=\\\\\"|')",
+      "replace": "(?<!\\\\)(?:\\\\t(?=-Force|\\\\\"|')"
     },
     {
       "id": "t6-redact-count-only-some-backslashes",
@@ -1537,8 +1537,8 @@
       "id": "t6-redact-mixed-quotes-doubled-as-one-only",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "startsAt(text, way.second, found + 1)",
-      "replace": "text.startsWith(quote, found + 1)"
+      "find": "second: new RegExp(`\\\\\\\\{0,7}[${kind}]`, \"y\")",
+      "replace": "second: new RegExp(`\\\\\\\\{0,7}[${kind.charAt(0)}]`, \"y\")"
     },
     {
       "id": "t6-redact-mixed-quotes-after-a-grave",
@@ -1572,7 +1572,7 @@
       "id": "t6-redact-mixed-quote-that-ends-another-value",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "if (read !== quotes.endOfMixed) opening",
+      "find": "if (read !== quotes.endOfMixed && !isDoubtful) opening",
       "replace": "opening"
     },
     {
@@ -1593,8 +1593,8 @@
       "id": "t6-redact-quote-of-json-before-a-curved-one",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "if (/[“”„‘’‚‛]/.test(text.charAt(start)) && text.charAt(end - 1) === \"\\\\\") continue;",
-      "replace": ""
+      "find": "if (/\"[“”„]/.test(text.slice(start - 1, start + 1))",
+      "replace": "if (false"
     },
     {
       "id": "t6-redact-argument-with-the-same-quotes-only",
@@ -1616,6 +1616,181 @@
       "suite": "detector",
       "find": "end: isClosed ? Math.max(longest, closing) : closing,",
       "replace": "end: closing,"
+    },
+    {
+      "id": "t6-redact-variable-that-is-no-key",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const VARIABLE = `[\\\\w-]{0,40}?(?:${NAMED}|${KEY_NAME})",
+      "replace": "const VARIABLE = `[\\\\w-]{0,40}?(?:${NAMED})"
+    },
+    {
+      "id": "t6-redact-variable-that-tells-what-it-is-for",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:_[\\\\w-]{0,40})?`;",
+      "replace": "`;"
+    },
+    {
+      "id": "t6-redact-option-of-a-key",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "?${KEY_NAME}(?:${CONTINUED}{1,8}|=",
+      "replace": "?${NAMED}(?:${CONTINUED}{1,8}|="
+    },
+    {
+      "id": "t6-redact-variable-of-the-environment-by-function",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "needed: new RegExp(`${NAMED}|EnvironmentVariable`, \"i\"),",
+      "replace": "needed: SOME_NAME,"
+    },
+    {
+      "id": "t6-redact-any-function-with-the-name-of-a-key",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "|(?<=EnvironmentVariable\\\\(",
+      "replace": "|(?<=\\\\w\\\\("
+    },
+    {
+      "id": "t6-redact-pair-with-the-name-of-a-key",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?<=[\"'\\`\\\\s:])(?:[A-Z0-9_]{0,40}(?:${ENVIRONMENT_KEYWORD.source})",
+      "replace": "(?<=[\"'\\`\\\\s:])(?:[A-Z0-9_]{0,40}(?:PASSWORD|SENHA)"
+    },
+    {
+      "id": "t6-redact-text-with-a-key-in-small-letters",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:_[A-Z0-9_]{0,40})?=(?!\\\\\\\\{0,7}[\"'\\`])`,\n      \"g\",",
+      "replace": "(?:_[A-Z0-9_]{0,40})?=(?!\\\\\\\\{0,7}[\"'\\`])`,\n      \"gi\","
+    },
+    {
+      "id": "t6-redact-user-with-another-quote",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "|(?!\\\\\\\\{0,7}\\\\2)[\"'\\`“”„‘’‚‛«»\\\\\\\\]",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-user-with-an-escaped-quote",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "|\\\\\\\\{1,7}\\\\2(?=\\\\w)){0,128}`",
+      "replace": "){0,128}`"
+    },
+    {
+      "id": "t6-redact-user-with-a-quote-of-the-shell",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "|(?=\\\\2)'\\\\\\\\{1,8}''(?=\\\\w)",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-user-with-an-apostrophe-and-no-quotes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "|(?<=\\\\w)'(?=\\\\w)",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-json-rule-for-any-curved-quote",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "/\"[“”„]/.test(text.slice(start - 1, start + 1))",
+      "replace": "/[\"'][“”„‘’‚‛]/.test(text.slice(start - 1, start + 1))"
+    },
+    {
+      "id": "t6-redact-line-comment-before-a-pipe",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const pipe = isSure ? beforePipe(end) : beforeComment(end);",
+      "replace": "const pipe = beforePipe(end);"
+    },
+    {
+      "id": "t6-redact-quoted-argument-after-a-tab",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "|(?<!\\\\)(?:\\\\t(?=\\\\\"|')|\\\\{2}t(?=\\\\{3}\"|')|\\\\{4}t(?=\\\\{7}\"|'))/g",
+      "replace": "/g"
+    },
+    {
+      "id": "t6-redact-tab-and-a-quote-that-are-the-password",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": ", at) && !isInString(at)) return at + 1;",
+      "replace": ", at) && false) return at + 1;"
+    },
+    {
+      "id": "t6-redact-user-in-a-variable",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const USER_VARIABLE = `\\\\$${SCOPE}|\\\\$(?!${SCOPE})`;",
+      "replace": "const USER_VARIABLE = `\\\\$${SCOPE}`;"
+    },
+    {
+      "id": "t6-redact-user-in-a-variable-with-a-scope",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const USER_VARIABLE = `\\\\$${SCOPE}|\\\\$(?!${SCOPE})`;",
+      "replace": "const USER_VARIABLE = `\\\\$(?!${SCOPE})`;"
+    },
+    {
+      "id": "t6-redact-scope-that-ends-the-user",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const USER_VARIABLE = `\\\\$${SCOPE}|\\\\$(?!${SCOPE})`;",
+      "replace": "const USER_VARIABLE = `\\\\$${SCOPE}|\\\\$`;"
+    },
+    {
+      "id": "t6-redact-user-in-its-own-quotes-in-a-string",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "  `(?:\\\\\\\\{0,7}[\"'](?:[^\\\\s:\"'$]",
+      "replace": "  `(?:[\"'](?:[^\\\\s:\"'$]"
+    },
+    {
+      "id": "t6-redact-option-with-a-sign-and-a-phrase",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "|=(?=\\\\\\\\{0,7}[\"'“”„‘’‚‛]))`",
+      "replace": ")`"
+    },
+    {
+      "id": "t6-redact-variable-in-brackets",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "|env(?:iron)?\\\\[\\\\\\\\{0,7}[\"']${VARIABLE}\\\\\\\\{0,7}[\"']\\\\])",
+      "replace": ")"
+    },
+    {
+      "id": "t6-redact-variable-in-braces",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:env:${VARIABLE}\\\\}|",
+      "replace": "(?:"
+    },
+    {
+      "id": "t6-redact-comparison-is-an-assignment",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "${BLANK}{0,8}=(?!=)${BLANK}",
+      "replace": "${BLANK}{0,8}={1,3}${BLANK}"
+    },
+    {
+      "id": "t6-redact-option-of-a-key-with-a-common-word",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "    LIKE_A_PASSWORD,\n  ),\n  // `${env:",
+      "replace": "    WORD,\n  ),\n  // `${env:"
+    },
+    {
+      "id": "t6-redact-quote-and-comment-in-a-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(isSure ? piped : doubtful).add(end)",
+      "replace": "piped.add(end)"
     }
   ]
 }

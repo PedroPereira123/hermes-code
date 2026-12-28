@@ -720,11 +720,14 @@ function bareReader(text: string): Quotes["endOfBare"] {
   const skipSpace = (at: number): number =>
     startsAt(text, ESCAPED_SPACE, at) && isEscaped(at) ? at + 1 : skipEscape(at);
   const skipEscape = (at: number): number => {
+    if (startsAt(text, /\\{1,4}t'/y, at) && !isInString(at)) return at + 1;
     if (text.charAt(at) !== "`") return at;
     const escaped = closesCode(at) ? ESCAPED_SIGN : ESCAPED_PART;
     return startsAt(text, escaped, at) ? escaped.lastIndex : at;
   };
-  const end = /\s|\\{0,7}["'`](?!\w)/g;
+  // After a tab that a string has, as many backslashes as the string needs open the next argument.
+  const end =
+    /\s|\\{0,7}["'`](?!\w)|(?<!\\)(?:\\t(?=\\"|')|\\{2}t(?=\\{3}"|')|\\{4}t(?=\\{7}"|'))/g;
   const nextEnd = forward(text, end, skipSpace);
   const nextEndInPowerShell = forward(text, end, skipEscape);
   const nextDigit = forward(text, /\d/g);
@@ -758,6 +761,10 @@ const INSTRUCTION =
   /^\s*(?:informe|digite|insira|escolha|crie|confirme|repita|type|enter|choose|create|confirm|repeat)[ \t].*?(?<![a-zà-ÿ])(?:senha|frase|pass(?:word|phrase))(?![a-zà-ÿ])/i;
 
 const NAMED = "(?:pass(?:word|wd|phrase)|senha)";
+/** What else an option or a variable of the environment can hold, as in `ENVIRONMENT_KEYWORD`. */
+const KEY_NAME = "(?:secret|token|(?:api|private|access)[_-]?key)";
+/** A variable that can also tell what the secret is for, as in `SENHA_DO_BANCO`. */
+const VARIABLE = `[\\w-]{0,40}?(?:${NAMED}|${KEY_NAME})(?:_[\\w-]{0,40})?`;
 /** Looking for this first is much faster than any pattern that has it in the middle. */
 const SOME_NAME = new RegExp(NAMED, "i");
 const SPACES = "[ \\t\\u00a0]";
@@ -777,7 +784,7 @@ const ANNOUNCED = new RegExp(
     `(?::=|={1,3}>?|[:：](?:${SPACES}?[\\w.<>|]{1,40}${SPACES}?=)?)[*_]{0,2}${BLANK}{0,8}` +
     `(?:${NEW_LINE}${SPACES}{0,16}(?:-${SPACES})?)?(?:[!&][\\w!-]{1,40}${SPACES}{1,8}){0,2}(?:[([*_]${GAP}{0,16}|[rbfu$](?=\\\\{0,7}["'])){0,3}` +
     // `SetEnvironmentVariable("SENHA", "`.
-    `|(?<=\\w\\(\\\\{0,7}["'][\\w-]{0,40})${NAMED}\\\\{0,7}["']${SPACES}{0,8},${SPACES}{0,8}` +
+    `|(?:(?<=\\w\\(\\\\{0,7}["'][\\w-]{0,40})${NAMED}|(?<=EnvironmentVariable\\(\\\\{0,7}["'])${VARIABLE})\\\\{0,7}["']${SPACES}{0,8},${SPACES}{0,8}` +
     ")(\\\\{0,7})([\"'`“”„‘’‚‛«»‹])",
   "gi",
 );
@@ -792,7 +799,7 @@ const PLAIN = new RegExp(
  * Under any other name, an instruction that asks for a password is a label.
  */
 const quotedValues: SecretFinder = {
-  needed: SOME_NAME,
+  needed: new RegExp(`${NAMED}|EnvironmentVariable`, "i"),
   *find(text, quotes) {
     const announced = new RegExp(ANNOUNCED);
     const nextSpace = forward(text, /\s/g);
@@ -1334,6 +1341,46 @@ const PIPED_COMMAND = new RegExp(
     `(?:ConvertTo-SecureString|((?:set|new)-item|set-content)(?:${NAME_QUOTE})?)`,
   "iy",
 );
+/** The values that end at one of the quotes in `piped`. */
+function* pipedSpans(
+  text: string,
+  quotes: Quotes,
+  piped: ReadonlySet<number>,
+  isDoubtful = false,
+): Iterable<SecretSpan> {
+  if (piped.size === 0) return;
+  const opening = /@?(?:(?<!\w)|(?<=\\[nrt]))(\\{0,7})(["'“”„‘’‚‛])/g;
+  for (let match = opening.exec(text); match !== null; match = opening.exec(text)) {
+    const [, slashes = "", quote = ""] = match;
+    const block = quotes.blockAt(match.index);
+    const start = block?.start ?? opening.lastIndex;
+    if (isPlaceholder(text, start, slashes.length)) continue;
+    if (block !== null) {
+      if (piped.has(block.next)) yield { name: "command_password", start, end: block.end };
+      continue;
+    }
+    // A second quote right after the first one is only doubled in PowerShell.
+    const isDoubled = text.startsWith(quote, start);
+    for (const read of [quotes.endInPowerShell, quotes.endOf, quotes.endOfMixed]) {
+      if (isDoubled && read === quotes.endOf) continue;
+      const end = read(start, quote, slashes.length);
+      if (end <= start || !startsAt(text, CLOSING_QUOTE, end)) continue;
+      // `"“value\" | …"` in JSON, where the value starts after the second quote.
+      if (/"[“”„]/.test(text.slice(start - 1, start + 1)) && text.charAt(end - 1) === "\\")
+        continue;
+      const piping = CLOSING_QUOTE.lastIndex;
+      if (!piped.has(piping)) continue;
+      // Between two straight ones, the readings above tell more.
+      const isStraight = /["']/.test(quote) && /["']$/.test(text.slice(end, piping));
+      if (read === quotes.endOfMixed && isStraight) continue;
+      yield { name: "command_password", start, end };
+      // This one can also start at a quote that ends another value, before the one that counts.
+      if (read !== quotes.endOfMixed && !isDoubtful) opening.lastIndex = piping;
+      break;
+    }
+  }
+}
+
 /** A value that goes to the command from before it, as in `"value" | ConvertTo-SecureString`. */
 const pipedValues: SecretFinder = {
   needed: /ConvertTo-SecureString|env:/i,
@@ -1342,10 +1389,14 @@ const pipedValues: SecretFinder = {
     const piped = new Set<number>();
     const valuesAt = commandReader(text, quotes, SET_ITEM);
     const beforePipe = gapReader(text, BEFORE_PIPE, false);
+    // A quote and a `#` can also be a part of the value, so these only count without a sure one.
+    const doubtful = new Set<number>();
+    const beforeComment = gapReader(text, BEFORE_PIPE, true);
     const afterPipe = gapReader(text, AFTER_PIPE, true);
     for (const { 0: closing, index } of text.matchAll(/\\{0,7}["'`“”„‘’‚‛»›]@?/g)) {
       const end = index + closing.length;
-      const pipe = beforePipe(end);
+      const isSure = text.charAt(beforePipe(end)) === "|";
+      const pipe = isSure ? beforePipe(end) : beforeComment(end);
       if (text.charAt(pipe) !== "|") continue;
       const first = afterPipe(pipe + 1);
       // `& "ConvertTo-SecureString"`
@@ -1353,37 +1404,14 @@ const pipedValues: SecretFinder = {
       const command = PIPED_COMMAND.exec(text);
       if (command === null) continue;
       const isSecret = command[1] === undefined || valuesAt(PIPED_COMMAND.lastIndex) !== null;
-      if (isSecret) piped.add(end);
+      if (isSecret) (isSure ? piped : doubtful).add(end);
     }
-    if (piped.size === 0) return;
-    const opening = /@?(?:(?<!\w)|(?<=\\[nrt]))(\\{0,7})(["'“”„‘’‚‛])/g;
-    for (let match = opening.exec(text); match !== null; match = opening.exec(text)) {
-      const [, slashes = "", quote = ""] = match;
-      const block = quotes.blockAt(match.index);
-      const start = block?.start ?? opening.lastIndex;
-      if (isPlaceholder(text, start, slashes.length)) continue;
-      if (block !== null) {
-        if (piped.has(block.next)) yield { name: "command_password", start, end: block.end };
-        continue;
-      }
-      // A second quote right after the first one is only doubled in PowerShell.
-      const isDoubled = text.startsWith(quote, start);
-      for (const read of [quotes.endInPowerShell, quotes.endOf, quotes.endOfMixed]) {
-        if (isDoubled && read === quotes.endOf) continue;
-        const end = read(start, quote, slashes.length);
-        if (end <= start || !startsAt(text, CLOSING_QUOTE, end)) continue;
-        // `"“value\" | …"` in JSON, where the value starts after the second quote.
-        if (/[“”„‘’‚‛]/.test(text.charAt(start)) && text.charAt(end - 1) === "\\") continue;
-        const piping = CLOSING_QUOTE.lastIndex;
-        if (!piped.has(piping)) continue;
-        // Between two straight ones, the readings above tell more.
-        const isStraight = /["']/.test(quote) && /["']$/.test(text.slice(end, piping));
-        if (read === quotes.endOfMixed && isStraight) continue;
-        yield { name: "command_password", start, end };
-        // This one can also start at a quote that ends another value, before the one that counts.
-        if (read !== quotes.endOfMixed) opening.lastIndex = piping;
-        break;
-      }
+    const sure = [...pipedSpans(text, quotes, piped)];
+    yield* sure;
+    let next = 0;
+    for (const span of pipedSpans(text, quotes, doubtful, true)) {
+      while ((sure[next]?.end ?? text.length) <= span.start) next += 1;
+      if ((sure[next]?.start ?? text.length) >= span.end) yield span;
     }
   },
 };
@@ -1400,16 +1428,23 @@ const SET_ITEM: Command = {
   pattern:
     /(?:(?<!\w)|(?<=\\[nrt]))(?:(?:set|new)-item|set-content)(?:\\{0,7}["'“”„‘’‚‛])?(?=[\s\\^`])/gi,
   bare: ENVIRONMENT_WORD,
-  target: new RegExp(
-    `${QUOTE_OF_NAME}env:[\\\\/]{0,16}[\\w-]{0,40}?${NAMED}${QUOTE_OF_NAME}(?!\\w)`,
-    "iy",
-  ),
+  target: new RegExp(`${QUOTE_OF_NAME}env:[\\\\/]{0,16}${VARIABLE}${QUOTE_OF_NAME}(?!\\w)`, "iy"),
 };
 const VERACRYPT = /veracrypt/i;
 const VOLUME_PASSWORD = `(?:/p|/password|-p|--password)(?:(?:=|${CONTINUED}){1,12}|(?=\\\\{0,7}["']))`;
+const CURL_OPTION = `(?:-[a-z]{0,6}u|--(?:proxy-)?user)(?:=|${CONTINUED}){0,12}`;
+/** A variable can tell the user. The colon of one such as `$env:NAME` is a part of its name. */
+const SCOPE = "\\{?(?:env|global|local|private|script|using):";
+const USER_VARIABLE = `\\$${SCOPE}|\\$(?!${SCOPE})`;
 const CURL_USER =
-  `(?:-[a-z]{0,6}u|--(?:proxy-)?user)(?:=|${CONTINUED}){0,12}` +
-  `(?:["'][^\\s:"'$<[{]{1,128}["']|(\\\\{0,7})(["'\`“”„‘’‚‛«»‹])(?![\\s,;)}\\]])[^:"'$<[{\\r\\n]{0,128}|[^\\s:"'$<[{]{0,128}):`;
+  `(?:\\\\{0,7}["'](?:[^\\s:"'$]|${USER_VARIABLE}){1,128}["']|(\\\\{0,7})(["'\`“”„‘’‚‛«»‹])(?![\\s,;)}\\]])` +
+  // Another quote is a part of the user, and so is the same one when it is escaped.
+  `(?:[^:"'\`“”„‘’‚‛«»\\\\$\\r\\n]|${USER_VARIABLE}|(?!\\\\{0,7}\\2)["'\`“”„‘’‚‛«»\\\\]|(?=\\2)'\\\\{1,8}''(?=\\w)|\\\\{1,7}\\2(?=\\w)){0,128}` +
+  `|(?:[^\\s:"'$]|${USER_VARIABLE}|(?<=\\w)'(?=\\w)){0,128}):`;
+/** Without these quotes, because this one is tried at each option after the command. */
+const SIMPLE_USER =
+  `(?:["'][^\\s:"'$<[{]{1,128}["']|(\\\\{0,7})(["'\`“”„‘’‚‛«»‹])(?![\\s,;)}\\]])[^:"'$<[{\\r\\n]{0,128}` +
+  `|[^\\s:"'$<[{]{0,128}):`;
 
 // T6, BY-10. Each repetition is bounded or stops at a character that starts the next match, so these
 // also read the text once. A value that starts with `$`, `<`, `[`, or `{` is a placeholder.
@@ -1427,7 +1462,7 @@ const COMMANDS: ReadonlyArray<SecretFinder> = [
     pattern: new RegExp(
       `${WORD_START}(?:setx(?:\\.exe)?(?:${NAME_QUOTE})?${CONTINUED}{1,8}(?:[/-][a-z]${CONTINUED}{1,8}(?:[^\\s/"'\`]{1,60}${CONTINUED}{1,8})??){0,4}` +
         `|setenv${CONTINUED}{1,8}|set${CONTINUED}{1,8}(?:-{1,2}[a-z]{1,10}${CONTINUED}{1,8}){1,3})` +
-        `${QUOTE_OF_NAME}[\\w-]{0,40}?${NAMED}${QUOTE_OF_NAME}(?=[\\s\\\\^\`])`,
+        `${QUOTE_OF_NAME}${VARIABLE}${QUOTE_OF_NAME}(?=[\\s\\\\^\`])`,
       "gi",
     ),
   }),
@@ -1444,13 +1479,33 @@ const COMMANDS: ReadonlyArray<SecretFinder> = [
     ),
     LIKE_A_PASSWORD,
   ),
+  // With a comma after it, the name of such an option often comes before a text that explains it.
+  argument(
+    "command_password",
+    new RegExp(KEY_NAME, "i"),
+    new RegExp(
+      `(?:(?<![\\w-])|(?<=\\\\[nrt]))--?[\\w-]{0,40}?${KEY_NAME}(?:${CONTINUED}{1,8}|=(?=\\\\{0,7}["'“”„‘’‚‛]))`,
+      "gi",
+    ),
+    LIKE_A_PASSWORD,
+  ),
+  // `${env:API_KEY} = "`, `os.environ["API_KEY"] = "`.
+  argument(
+    "environment_secret",
+    /env/i,
+    new RegExp(
+      `(?:env:${VARIABLE}\\}|env(?:iron)?\\[\\\\{0,7}["']${VARIABLE}\\\\{0,7}["']\\])${BLANK}{0,8}=(?!=)${BLANK}{0,8}`,
+      "gi",
+    ),
+    NO_BARE_VALUE,
+  ),
   // `"name": "SENHA", "value": "`. Another name, such as `requirePassword`, can be a setting.
   argument(
     "environment_secret",
-    SOME_NAME,
+    /value/,
     new RegExp(
-      `(?<=["'\`\\s:])(?:[A-Z0-9_]{0,40}(?:PASSPHRASE|PASSWORD|PASSWD|SENHA)[A-Z0-9_]{0,40}` +
-        `|[Ss]enha|[Pp]assword|[Pp]assphrase)${QUOTE_OF_NAME}${BLANK}{0,8}(?:,${GAP}{0,40}|${GAP}{1,40})` +
+      `(?<=["'\`\\s:])(?:[A-Z0-9_]{0,40}(?:${ENVIRONMENT_KEYWORD.source})(?:_[A-Z0-9_]{0,40})?` +
+        `|[Ss]enha|[Pp]assword|[Pp]assphrase|[Aa]pi[_-]?[Kk]ey)${QUOTE_OF_NAME}${BLANK}{0,8}(?:,${GAP}{0,40}|${GAP}{1,40})` +
         `${QUOTE_OF_NAME}value${QUOTE_OF_NAME}${BLANK}{0,8}[:=]${BLANK}{0,8}`,
       "g",
     ),
@@ -1461,7 +1516,7 @@ const COMMANDS: ReadonlyArray<SecretFinder> = [
     "environment_secret",
     /set/i,
     new RegExp(
-      `${WORD_START}set${BLANK}{1,8}(?:(\\\\{0,7})(["'\`]))?[\\w-]{0,40}?${NAMED}${BLANK}{0,8}=${BLANK}{0,8}`,
+      `${WORD_START}set${BLANK}{1,8}(?:(\\\\{0,7})(["'\`]))?${VARIABLE}${BLANK}{0,8}=${BLANK}{0,8}`,
       "gi",
     ),
     /(?!%)(?:(?!\\{0,7}["'`](?!\w))[^\r\n&|]){8,}/y,
@@ -1471,6 +1526,16 @@ const COMMANDS: ReadonlyArray<SecretFinder> = [
     "environment_secret",
     /=/,
     new RegExp(`(?<![\\w\\\\])(\\\\{0,7})(["'\`])[\\w-]{0,40}?${NAMED}=(?!\\\\{0,7}["'\`])`, "gi"),
+    NO_BARE_VALUE,
+  ),
+  // In small letters, `"token=` is also common in code.
+  argument(
+    "environment_secret",
+    /=/,
+    new RegExp(
+      `(?<![\\w\\\\])(\\\\{0,7})(["'\`])[A-Z0-9_]{0,40}?(?:${ENVIRONMENT_KEYWORD.source})(?:_[A-Z0-9_]{0,40})?=(?!\\\\{0,7}["'\`])`,
+      "g",
+    ),
     NO_BARE_VALUE,
   ),
   // `-pass pass:` and `/pass:`.
@@ -1496,10 +1561,13 @@ const COMMANDS: ReadonlyArray<SecretFinder> = [
   argument(
     "command_password",
     /curl/i,
-    new RegExp(`${WORD_START}curl(?:\\.exe)?(?:${NAME_QUOTE})?${ARGUMENTS}${CURL_USER}`, "gi"),
+    new RegExp(
+      `${WORD_START}curl(?:\\.exe)?(?:${NAME_QUOTE})?${ARGUMENTS}${CURL_OPTION}${SIMPLE_USER}`,
+      "gi",
+    ),
     WORD,
   ),
-  optionValues("command_password", /curl/i, "curl", CURL_USER),
+  optionValues("command_password", /curl/i, "curl", CURL_OPTION + CURL_USER),
 ];
 
 const T6_FINDERS: ReadonlyArray<SecretFinder> = [
