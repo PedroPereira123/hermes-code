@@ -39,11 +39,11 @@ function forward(text: string, pattern: RegExp): (from: number) => number {
   };
 }
 
-const COOKIE_VALUE = /(?:="[^"\r\n]*"|[^\r\n"'`])+/y;
+const COOKIE_VALUE = /(?:=\\{0,7}"[^"\r\n]*"|(?!\\{1,7}["'`])[^\r\n"'`])+/y;
 
 /** The whole header goes, because any of its cookies can hold the session. */
 const cookieHeaders: SecretFinder = function* (text) {
-  const header = /\b(?:Set-)?Cookie\\?["']?[ \t]*:[ \t]*\\?["']?/gi;
+  const header = /\b(?:Set-)?Cookie\\{0,7}["']?[ \t]*:[ \t]*\\{0,7}["']?/gi;
   const nextPair = forward(text, /=["']?[^\s$<[{;"'`]/g);
   const nextStop = forward(text, /[\r\n"'`]/g);
   while (header.exec(text) !== null) {
@@ -78,27 +78,104 @@ const startsAt = (text: string, pattern: RegExp, at: number): boolean => {
 };
 
 /**
+ * One character as a text means it, inside `layers` of strings that `holder` delimits, and where the
+ * next one starts. It is empty where the line or one of these strings ends.
+ */
+function characterAt(
+  text: string,
+  at: number,
+  layers: number,
+  holder: string,
+): { readonly char: string; readonly next: number } {
+  if (layers === 0) {
+    const char = text.charAt(at);
+    return { char: char === "\r" || char === "\n" ? "" : char, next: at + 1 };
+  }
+  const first = characterAt(text, at, layers - 1, holder);
+  if (first.char === holder) return { char: "", next: at };
+  return first.char === "\\" ? characterAt(text, first.next, layers - 1, holder) : first;
+}
+
+/**
+ * Where a quoted value ends. A quote inside it is written as `\"`, `""`, `'\''`, or `` `" ``, and
+ * any of these can also be the end, when no other quote follows.
+ */
+function endInLayers(text: string, start: number, quote: string, layers: number, holder: string) {
+  const read = (at: number) => characterAt(text, at, layers, holder);
+  let last: number | undefined;
+  let slashes = 0;
+  let graves = 0;
+  for (let at = start; ;) {
+    const { char, next } = read(at);
+    if (char === "") {
+      const isCut = holder === quote && at < text.length && !"\r\n".includes(text.charAt(at));
+      return isCut ? at : last;
+    }
+    if (char !== quote) {
+      slashes = char === "\\" ? slashes + 1 : 0;
+      graves = char === "`" ? graves + 1 : 0;
+      at = next;
+      continue;
+    }
+    const isEscaped = slashes % 2 === 1 || (quote === '"' && graves % 2 === 1);
+    const second = read(next);
+    const third = read(second.next);
+    let after: number | undefined;
+    if (second.char === quote) {
+      // After an escaped quote, the second one ends the value when a separator comes next.
+      after = isEscaped && ",;:)}]".includes(third.char) ? next : second.next;
+    } else if (second.char === "\\" && third.char === quote) {
+      const fourth = read(third.next);
+      if (fourth.char === quote) after = fourth.next;
+    }
+    if (after === undefined && !isEscaped) return at;
+    last = at;
+    at = after ?? next;
+    slashes = 0;
+    graves = 0;
+  }
+}
+
+/**
+ * Finds the end by how much the first quote is escaped, as in JSON inside a text. JSON does not
+ * escape the other quotes, so nothing tells how deep these are, and the longest reading counts.
+ */
+function endOfQuoted(text: string, start: number, quote: string, slashes: number) {
+  const layers = Math.floor(Math.log2(slashes + 1));
+  if (layers > 0 || quote === '"') return endInLayers(text, start, quote, layers, quote);
+  const ends = [0, 1, 2, 3].map((depth) => endInLayers(text, start, quote, depth, '"') ?? -1);
+  const end = Math.max(...ends);
+  return end < 0 ? undefined : end;
+}
+
+/**
  * Values given to a name that announces a secret, as in `password: value` or `API_KEY=value`. A
  * value that starts with `$`, `<`, `[`, or `{` is a placeholder and survives, and so does code that
  * reads the secret from somewhere else.
  */
 const assignments: SecretFinder = function* (text) {
-  const assignment = /(?<![\w$.-])([\w$.-]+)(\\?["'`]?([ \t]*)(:=|[:=])[ \t]*(?:\\?(["'`]))?)/g;
+  const assignment =
+    /(?<![\w$.-])([\w$.-]+)(\\{0,7}["'`]?([ \t]*)(:=|[:=])[ \t]*(?:(\\{0,7})(["'`]))?)/g;
   const nextEnd = forward(text, /[\s"'`;]/g);
   const nextSpace = forward(text, /\s/g);
   const nextDigit = forward(text, /\d/g);
   const nextSymbol = forward(text, /[-+/!@#%^&*~]/g);
   const nextRandom = forward(text, /[A-Z0-9%+/-]/g);
-  const nextQuote = new Map(
-    ['"', "'", "`"].map((quote) => [quote, forward(text, new RegExp(quote, "g"))]),
-  );
 
   const secretAt = (match: RegExpExecArray, start: number): Omit<SecretSpan, "start"> | null => {
-    const [, key = "", operator = "", space, sign, quote] = match;
+    const [, key = "", operator = "", space, sign, slashes = "", quote] = match;
     const first = text.charAt(start);
     // At the end of the text `first` is empty, which every string includes.
     if ("$<[{".includes(first)) return null;
-    const end = nextEnd(start);
+    const word = nextEnd(start);
+    const announces = SECRET_KEY.test(key) || ENVIRONMENT_KEYWORD.test(key);
+    const closing =
+      quote === undefined || !announces
+        ? undefined
+        : endOfQuoted(text, start, quote, slashes.length);
+    // A quoted value without spaces is data up to its quote. One with spaces is a phrase.
+    const isWhole = closing !== undefined && nextSpace(start) >= closing;
+    const end = isWhole ? Math.max(word, closing) : word;
     const long = end - start >= SHORTEST_VALUE;
     const compared = first === "=" || first === ">";
     const isCall = startsAt(text, CALL, start);
@@ -123,13 +200,8 @@ const assignments: SecretFinder = function* (text) {
     }
 
     if (!SECRET_KEY.test(key)) return null;
-    if (quote !== undefined) {
-      // A quoted value without spaces is data, never an expression.
-      const closing = nextQuote.get(quote)?.(start) ?? text.length;
-      const close = text.charAt(closing - 1) === "\\" ? closing - 1 : closing;
-      const whole = closing < text.length && nextSpace(start) >= close;
-      if (whole && close - start >= SHORTEST_VALUE) return { name: "quoted_secret", end: close };
-    }
+    if (isWhole && closing - start >= SHORTEST_VALUE)
+      return { name: "quoted_secret", end: closing };
     if (!long || compared || isCall || readsEnvironment) return null;
     // Outside code the value needs a digit, because type names and variables rarely have one.
     if (!declared && nextDigit(start) < end && !startsAt(text, NUMERIC_TYPE, start)) {
@@ -148,6 +220,38 @@ const assignments: SecretFinder = function* (text) {
   }
 };
 
+const OPENING = /(\\{0,7})(["'`])/y;
+
+/**
+ * A value whose place announces it, up to the quote that closes it or, without quotes, as far as
+ * `bare` goes. The quote can also be in the groups of `before`, when it opens earlier.
+ */
+const argument = (
+  name: string,
+  before: RegExp,
+  bare: RegExp,
+  needed: ReadonlyArray<string>,
+): SecretFinder =>
+  function* (text) {
+    if (!needed.some((part) => text.includes(part))) return;
+    for (const match of text.matchAll(before)) {
+      let start = match.index + match[0].length;
+      let [, slashes = "", quote] = match;
+      OPENING.lastIndex = start;
+      const opening = quote === undefined ? OPENING.exec(text) : null;
+      if (opening !== null) {
+        [, slashes = "", quote] = opening;
+        start = OPENING.lastIndex;
+      }
+      if ("$<[{".includes(text.charAt(start))) continue;
+      let end = quote === undefined ? undefined : endOfQuoted(text, start, quote, slashes.length);
+      if (end === undefined && startsAt(text, bare, start)) end = bare.lastIndex;
+      if (end !== undefined && end > start) yield { name, start, end };
+    }
+  };
+/** A quote inside a word is part of it, and the one that ends the text around it is not. */
+const WORD = /(?:(?!\\{0,7}["'`](?!\w))\S){1,128}/y;
+
 /** Only as many lines as the header announces, because any text can come next. */
 const puttyKey: SecretFinder = function* (text) {
   const line = /[A-Za-z0-9+/=]{4,}(?:\r?\n|$)/y;
@@ -160,31 +264,6 @@ const puttyKey: SecretFinder = function* (text) {
   }
 };
 
-/**
- * Where a quoted value ends, on its own line. A quote inside it is written as `\"`, `""`, `'\''`,
- * or `` `" ``, and any of these can also be the end, when no other quote follows. An escaped value,
- * as in JSON inside a text, ends at the next quote that is escaped as much as its first one.
- */
-function endOfQuoted(text: string, start: number, quote: string, isEscaped: boolean) {
-  let last: number | undefined;
-  for (let at = start; at < text.length && !"\r\n".includes(text.charAt(at)); at += 1) {
-    if (text.charAt(at) !== quote) continue;
-    let slashes = 0;
-    while (at - slashes > start && text.charAt(at - slashes - 1) === "\\") slashes += 1;
-    if (isEscaped) {
-      if (slashes < 3) return at - Math.min(slashes, 1);
-      continue;
-    }
-    const isShell = text.startsWith(`${quote}\\${quote}${quote}`, at);
-    const isDoubled = text.charAt(at + 1) === quote;
-    const isGrave = quote === '"' && at > start && text.charAt(at - 1) === "`";
-    if (slashes % 2 === 0 && !isShell && !isDoubled && !isGrave) return at;
-    last = at;
-    at += isShell ? 3 : isDoubled ? 1 : 0;
-  }
-  return last;
-}
-
 /** A text that asks a person for a password, such as the label of a field. */
 const INSTRUCTION =
   /^\s*(?:informe|digite|insira|escolha|crie|confirme|repita|type|enter|choose|create|confirm|repeat)[ \t].*?(?<![a-zà-ÿ])(?:senha|frase|pass(?:word|phrase))(?![a-zà-ÿ])/i;
@@ -195,11 +274,11 @@ const INSTRUCTION =
  */
 const quotedPhrases: SecretFinder = function* (text) {
   const announced =
-    /(PASSPHRASE|PASSWORD|PASSWD|SENHA|[Pp]ass(?:word|wd|[Pp]hrase)|[Ss]enha)\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}(\\?)(["'`])/g;
+    /(PASSPHRASE|PASSWORD|PASSWD|SENHA|[Pp]ass(?:word|wd|[Pp]hrase)|[Ss]enha)\\{0,7}["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}(\\{0,7})(["'`])/g;
   for (let match = announced.exec(text); match !== null; match = announced.exec(text)) {
-    const [, name = "", slash, quote = ""] = match;
+    const [, name = "", slashes = "", quote = ""] = match;
     const start = announced.lastIndex;
-    const end = endOfQuoted(text, start, quote, slash !== "");
+    const end = endOfQuoted(text, start, quote, slashes.length);
     if (end === undefined || end - start < SHORTEST_VALUE) continue;
     const value = text.slice(start, end);
     if (!/\S/.test(value) || !/\s/.test(value) || /^\s*[$<[{]/.test(value)) continue;
@@ -215,21 +294,31 @@ const quotedPhrases: SecretFinder = function* (text) {
 // also read the text once. A value that starts with `$`, `<`, `[`, or `{` is a placeholder.
 const T6_FINDERS: ReadonlyArray<SecretFinder> = [
   quotedPhrases,
-  byPattern(
+  argument(
     "volume_password",
-    /(\b(?:veracrypt|VeraCrypt|VERACRYPT)(?:\.exe)?["']?[ \t][^\r\n]{0,300}?(?<=[ \t])(?:\/p|\/password|-p|--password)[ \t=]{1,8})(?!["']?[$<[{])(?:"[^"\r\n]{1,128}"|'[^'\r\n]{1,128}'|[^\s"']{1,128})/g,
+    /\b(?:veracrypt|VeraCrypt|VERACRYPT)(?:\.exe)?(?:\\{0,7}["'])?[ \t][^\r\n]{0,300}?(?<=[ \t])(?:\/p|\/password|-p|--password)[ \t=]{1,8}/g,
+    WORD,
     ["veracrypt", "VeraCrypt", "VERACRYPT"],
   ),
-  byPattern(
+  argument(
     "command_password",
-    /(\bcurl(?:\.exe)?[ \t][^\r\n]{0,300}?(?<=[ \t])(?:-u|--user)[ \t=]{1,8}["']?[^\s:"'$<[{]{1,128}:)(?![$<[{])[^\s"']{3,128}/g,
+    /\bcurl(?:\.exe)?[ \t][^\r\n]{0,300}?(?<=[ \t])(?:-u|--user)[ \t=]{1,8}(?:(\\{0,7})(["'`]))?[^\s:"'$<[{]{1,128}:/g,
+    WORD,
     ["curl"],
   ),
-  byPattern("connection_password", /(;[ \t]{0,8}(?:pwd|Pwd|PWD)=)(?![$<[{])[^;\s"'`]{4,}/g, [
-    "pwd=",
-    "Pwd=",
-    "PWD=",
-  ]),
+  // The semicolon after the value tells that its spaces are part of it.
+  argument(
+    "connection_password",
+    /;[ \t]{0,8}(?:pwd|Pwd|PWD)=/g,
+    /[^;\r\n"'`]{4,128}(?=;)|(?:(?!\\{1,7}["'`])[^;\s"'`]){4,}/y,
+    ["pwd=", "Pwd=", "PWD="],
+  ),
+  argument(
+    "connection_password",
+    /;[ \t]{0,8}(?:password|Password|PASSWORD)=/g,
+    /[^;\s"'`()]{1,128}[ \t][^;\r\n"'`()]{3,128}(?=;)/y,
+    ["password=", "Password=", "PASSWORD="],
+  ),
   byPattern("storage_key", /(\b(?:AccountKey|SharedAccessKey)=)[A-Za-z0-9+/]{20,}={0,2}/g, [
     "AccountKey=",
     "SharedAccessKey=",
@@ -292,7 +381,7 @@ const FINDERS: ReadonlyArray<SecretFinder> = [
   byPattern("url_credentials", /([a-z0-9+.-]:\/\/[^\s/:@"'<>]+:)(?!\$|<|\[)[^\s/@"'<>]{3,}(?=@)/gi),
   byPattern(
     "authorization_header",
-    /(Authorization\\?["']?[ \t]*[:=][ \t]*\\?["']?(?:Basic|Bearer|Token)[ \t]+)[A-Za-z0-9._~+/=-]{8,}/gi,
+    /(Authorization\\{0,7}["']?[ \t]*[:=][ \t]*\\{0,7}["']?(?:Basic|Bearer|Token)[ \t]+)[A-Za-z0-9._~+/=-]{8,}/gi,
   ),
   byPattern("bearer_token", /(Bearer\s+)[A-Za-z0-9._~+/=-]{20,}/g),
   ...T6_FINDERS,

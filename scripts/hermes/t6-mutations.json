@@ -501,8 +501,8 @@
       "id": "t6-recover-offer-an-interrupted-copy",
       "target": "apps/server/src/hermes/HermesSqlite.ts",
       "suite": "recover",
-      "find": "(-with-log)?-[\\dTZ.-]+?",
-      "replace": "(-with-log)?-[\\w.-]+?"
+      "find": "?-[\\dTZ.-]+?(\\.enc)?$/",
+      "replace": "?-[\\w.-]+?(\\.enc)?$/"
     },
     {
       "id": "t6-restore-read-the-file-again",
@@ -522,7 +522,7 @@
       "id": "t6-redact-stop-at-an-inner-quote",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "if (slashes % 2 === 0 && !isShell && !isDoubled && !isGrave) return at;",
+      "find": "if (after === undefined && !isEscaped) return at;",
       "replace": "return at;"
     },
     {
@@ -543,8 +543,50 @@
       "id": "t6-return-without-the-log",
       "target": "apps/server/src/hermes/HermesSqlite.ts",
       "suite": "data-at-rest",
-      "find": "  if (lacksItsLog(stateDir, name))",
-      "replace": "  if (false)"
+      "find": "  if (lacksItsLog(stateDir, name))\n    throw",
+      "replace": "  if (false)\n    throw"
+    },
+    {
+      "id": "t6-return-another-log",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "data-at-rest",
+      "find": "if (checksum !== undefined && pairChecksum(staging) !== checksum) {",
+      "replace": "if (false) {"
+    },
+    {
+      "id": "t6-list-another-log",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "data-at-rest",
+      "find": "return pairChecksum(NodePath.join(stateDir, name)) === checksum;",
+      "replace": "return true;"
+    },
+    {
+      "id": "t6-redact-one-layer-of-escapes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "Math.floor(Math.log2(slashes + 1))",
+      "replace": "Math.min(slashes, 1)"
+    },
+    {
+      "id": "t6-redact-any-grave-escapes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "graves % 2 === 1",
+      "replace": "graves > 0"
+    },
+    {
+      "id": "t6-redact-single-quotes-as-written",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "[0, 1, 2, 3].map((depth)",
+      "replace": "[0].map((depth)"
+    },
+    {
+      "id": "t6-redact-argument-without-its-quotes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const opening = quote === undefined ? OPENING.exec(text) : null;",
+      "replace": "const opening = null;"
     }
   ]
 }

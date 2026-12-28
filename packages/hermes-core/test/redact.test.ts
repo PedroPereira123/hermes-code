@@ -52,7 +52,7 @@ describe("secret patterns added in T6", () => {
     [
       "quoted volume password",
       `"C:\\Programs\\VeraCrypt.exe" /v d:\\x.hc /p "${phrase}" /q`,
-      `"C:\\Programs\\VeraCrypt.exe" /v d:\\x.hc /p ${MARK} /q`,
+      `"C:\\Programs\\VeraCrypt.exe" /v d:\\x.hc /p "${MARK}" /q`,
     ],
     ["curl user", "curl -s -u ana:Abc#26 https://x.test", `curl -s -u ana:${MARK} https://x.test`],
     ["connection string", "Server=db;Uid=sa;Pwd=Abc#26;", `Server=db;Uid=sa;Pwd=${MARK};`],
@@ -158,6 +158,46 @@ describe("secret patterns added in T6", () => {
       String.raw`{\"senha\":\"vento \\\"brando\\\" azul\",\"nome\":\"Ana Lima\"}`,
       String.raw`{\"senha\":\"${MARK}\",\"nome\":\"Ana Lima\"}`,
     ],
+    [
+      "a phrase that ends in a quote",
+      String.raw`{"senha":"vento \"brando\"","nome":"Ana Lima"}`,
+      `{"senha":"${MARK}","nome":"Ana Lima"}`,
+    ],
+    [
+      "a phrase that ends in two graves",
+      '$senha = "vento brando azul``"; $nome = "Ana Lima"',
+      `$senha = "${MARK}"; $nome = "Ana Lima"`,
+    ],
+    [
+      "a phrase with doubled quotes in escaped JSON",
+      String.raw`{\"senha\":\"vento \"\"brando\"\" azul\",\"nome\":\"Ana Lima\"}`,
+      String.raw`{\"senha\":\"${MARK}\",\"nome\":\"Ana Lima\"}`,
+    ],
+    [
+      "a phrase in single quotes inside JSON",
+      String.raw`{"linha":"PASSWORD='copo d'\\''água no sol' make"}`,
+      `{"linha":"PASSWORD='${MARK}' make"}`,
+    ],
+    [
+      "a phrase cut by the end of the text that holds it",
+      String.raw`{"linha":"senha: \"vento brando az","nome":"Ana Lima"}`,
+      String.raw`{"linha":"senha: \"${MARK}","nome":"Ana Lima"}`,
+    ],
+    [
+      "a word with its quote escaped",
+      String.raw`senha: "vento\"brando47", nome: "Ana Lima"`,
+      `senha: "${MARK}", nome: "Ana Lima"`,
+    ],
+    [
+      "a variable with another quote in its value",
+      `HERMES_BACKUP_PASSPHRASE='azul47vento"claro"brando' make`,
+      `HERMES_BACKUP_PASSPHRASE='${MARK}' make`,
+    ],
+    [
+      "a variable with its quote as a shell writes it",
+      String.raw`SENHA='abacaxi47d'\''agua' make`,
+      `SENHA='${MARK}' make`,
+    ],
     ["Telegram", `a ${join("123456789", ":AA", MIXED.slice(0, 33))} b`, `a 123456789${MARK} b`],
   ];
   it.each(CAUGHT)("removes: %s", (_name, text, expected) => {
@@ -167,7 +207,71 @@ describe("secret patterns added in T6", () => {
     NodeAssert.deepEqual(findResidualSecrets(expected), []);
   });
 
+  // The same value in a file, in a message that quotes the file, and in a record of that message.
+  const nested = (value: unknown, layers: number): string =>
+    layers === 0 ? JSON.stringify(value) : JSON.stringify(nested(value, layers - 1)).slice(1, -1);
+  it.each([
+    "vento brando azul\\",
+    "vento brando azul\\\\",
+    'vento "brando" azul',
+    'vento brando "azul"',
+    'vento \\"brando\\" azul',
+    'vento "brando azul\\',
+    "vento\\brando azul",
+    "copo d'água no sol",
+    "Abacaxi2026",
+    'Abacaxi"2026',
+    "Abacaxi2026\\",
+  ])("removes %j, however many times the text is escaped", (senha) => {
+    for (const layers of [0, 1, 2]) {
+      const text = nested({ senha, nome: "Ana Lima" }, layers);
+      const expected = nested({ senha: MARK, nome: "Ana Lima" }, layers);
+      NodeAssert.ok(findResidualSecrets(text).length > 0, text);
+      NodeAssert.equal(redact(text), expected);
+      NodeAssert.deepEqual(findResidualSecrets(expected), []);
+    }
+  });
+
+  it.each([
+    ['veracrypt /v x.hc /password "', "vento brando azul", '" /q'],
+    ["veracrypt /v x.hc /p '", "vento brando azul", "' /q"],
+    ['veracrypt /v x.hc /p "', 'vento ""brando"" azul', '" /q'],
+    ['"C:\\Apps\\VeraCrypt.exe" /p "', "vento brando azul", '" /q'],
+    ["veracrypt /v x.hc /p ", "vento'brando", " /q"],
+    ["veracrypt /v x.hc /p ", "vento47", ""],
+    ['curl -u "ana:', "vento brando azul", '" https://x.test'],
+    ["curl --user 'ana:", "vento brando azul", "' https://x.test"],
+    ['curl -u ana:"', "vento brando azul", '" https://x.test'],
+    ["curl -u ana:", "vento47", " https://x.test"],
+    ['Server=x;Uid=a;Pwd="', "vento; brando azul", '";'],
+    ["Server=x;Uid=a;Pwd='", "vento; brando azul", "';"],
+    ["Server=x;Uid=a;Pwd=", "vento brando azul", ";Timeout=3"],
+    ["Server=x;Uid=a;Password=", "vento brando azul", ";Timeout=3"],
+    ["Cookie: ", `a="x y"; b=${MIXED}`, ""],
+  ])("removes what comes after %j, however many times it is escaped", (before, secret, after) => {
+    const lines = [(line: string) => line];
+    for (const layers of [0, 1, 2]) lines.push((linha) => nested({ linha, nome: "Ana" }, layers));
+    for (const line of lines) {
+      const text = line(before + secret + after);
+      const expected = line(before + MARK + after);
+      NodeAssert.ok(findResidualSecrets(text).length > 0, text);
+      NodeAssert.equal(redact(text), expected);
+      NodeAssert.deepEqual(findResidualSecrets(expected), []);
+    }
+  });
+  it.each([
+    [{ Cookie: `a=${MIXED}` }, { Cookie: MARK }],
+    [{ Authorization: `Basic ${MIXED}` }, { Authorization: `Basic ${MARK}` }],
+  ])("removes the header %j, however many times it is escaped", (header, expected) => {
+    for (const layers of [0, 1, 2]) {
+      NodeAssert.equal(redact(nested(header, layers)), nested(expected, layers));
+    }
+  });
+
   const ORDINARY = [
+    'veracrypt /volume x.hc /password "$senha"',
+    'curl -u "ana:$SENHA" https://x.test',
+    "let a; password=readPassword(b);",
     "A senha: deve ter 16 letras; o token: ver doc 47",
     "Definir passphrase: mínimo de 16 caracteres",
     'senha: "Informe a senha do volume"',
@@ -217,6 +321,9 @@ describe("secret patterns added in T6", () => {
     "senha='",
     'senha: "a\\"',
     'senha: \\"a ',
+    'senha: \\\\\\"a ',
+    "senha: 'a\\\\' ",
+    'senha: "a`" ',
     'senha: """',
     "veracrypt /p ",
     "veracrypt ",
@@ -227,6 +334,11 @@ describe("secret patterns added in T6", () => {
     "Private-Lines: 1\nAAAA\n",
     "123456789",
     ";pwd=",
+    `;password=${"a ".repeat(60)}`,
+    ';pwd="a ',
+    'curl -u "a:b ',
+    "veracrypt /p 'a ",
+    "veracrypt /p \\\\\\\\\\\\\\",
     "glpat-",
     "https://discord.com/api/webhooks/1/",
   ])("reads 120000 characters of %j in less than 500 ms", (unit) => {

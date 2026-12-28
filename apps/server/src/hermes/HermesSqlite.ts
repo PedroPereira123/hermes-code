@@ -196,7 +196,6 @@ const REPLACED_TABLES = [
 const APPENDED_TABLES = ["hermes_events", "hermes_source_observations"];
 /** What SQLite keeps next to a database, and applies to it when it opens the file. */
 const SIDE_FILES = ["-wal", "-shm"];
-const WITH_LOG = "-with-log";
 const SAFE_BACKUP_ID = /^[A-Za-z0-9._-]{1,200}$/;
 
 const decodeManifest = Schema.decodeUnknownOption(
@@ -748,12 +747,20 @@ type SavedCopyKind = "before-restore" | `before-migration-v${number}`;
 const hasLog = (database: string): boolean =>
   (NodeFS.statSync(`${database}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0;
 
+/** Tells apart two states of a database and its log. The log starts with random numbers. */
+const pairChecksum = (database: string): string => {
+  const hash = NodeCrypto.createHash("sha256");
+  for (const suffix of ["", "-wal"]) hash.update(NodeFS.readFileSync(database + suffix));
+  return hash.digest("hex").slice(0, 16);
+};
+
 /**
- * The name says whether a log belongs to the copy. Without the log, the main file would open well
- * and lack the newest changes, and nothing else would tell. A name cannot hold a colon on Windows.
+ * When a log belongs to the copy, the name has the checksum of both. Without that very log, the
+ * main file would open well and lack the newest changes, and nothing else would tell. A name cannot
+ * hold a colon on Windows.
  */
 function savedCopyPath(paths: HermesPaths, kind: SavedCopyKind, nowIso: string): string {
-  const parts = hasLog(paths.database) ? `${kind}${WITH_LOG}` : kind;
+  const parts = hasLog(paths.database) ? `${kind}-with-log-${pairChecksum(paths.database)}` : kind;
   const base = `${paths.database}.${parts}-${nowIso.replaceAll(":", "-")}`;
   let path = base;
   const taken = () =>
@@ -1165,19 +1172,27 @@ export function restoreBackupOffline(
 
 // Neither the log of a copy nor what a crash left of one: both have letters after the date.
 const SAVED_COPY =
-  /^hermes\.sqlite\.before-(?:restore|migration-v\d+)(-with-log)?-[\dTZ.-]+?(\.enc)?$/;
+  /^hermes\.sqlite\.before-(?:restore|migration-v\d+)(?:-with-log-([\da-f]{16}))?-[\dTZ.-]+?(\.enc)?$/;
 /** Whether a file is the main one of a copy that `restoreSavedCopy` can put back. */
 export const isSavedCopy = (name: string): boolean => SAVED_COPY.test(name);
 const lacksItsLog = (stateDir: string, name: string): boolean => {
-  const [, withLog, sealed = ""] = SAVED_COPY.exec(name) ?? [];
-  const main = NodePath.join(stateDir, name.slice(0, name.length - sealed.length));
-  return withLog !== undefined && !NodeFS.existsSync(`${main}-wal${sealed}`);
+  const [, checksum, sealed = ""] = SAVED_COPY.exec(name) ?? [];
+  const log = `${name.slice(0, name.length - sealed.length)}-wal${sealed}`;
+  const size = NodeFS.statSync(NodePath.join(stateDir, log), { throwIfNoEntry: false })?.size;
+  return checksum !== undefined && !size;
+};
+/** Only the passphrase can tell whether an encrypted copy has another log, so a return checks it. */
+const isComplete = (stateDir: string, name: string): boolean => {
+  if (lacksItsLog(stateDir, name)) return false;
+  const [, checksum, sealed] = SAVED_COPY.exec(name) ?? [];
+  if (checksum === undefined || sealed !== undefined) return true;
+  return pairChecksum(NodePath.join(stateDir, name)) === checksum;
 };
 /** The copies that are complete. */
 export const listSavedCopies = (stateDir: string): ReadonlyArray<string> =>
   NodeFS.existsSync(stateDir)
     ? NodeFS.readdirSync(stateDir)
-        .filter((name) => isSavedCopy(name) && !lacksItsLog(stateDir, name))
+        .filter((name) => isSavedCopy(name) && isComplete(stateDir, name))
         .toSorted()
     : [];
 
@@ -1191,7 +1206,8 @@ export function restoreSavedCopy(
   nowIso: string,
 ): { readonly schemaVersion: number } {
   const paths = pathsOf(stateDir);
-  const sealed = SAVED_COPY.exec(name)?.[2] !== undefined;
+  const [, checksum, seal] = SAVED_COPY.exec(name) ?? [];
+  const sealed = seal !== undefined;
   const source = NodePath.join(stateDir, sealed ? name.slice(0, -".enc".length) : name);
   const file = (suffix: string) => source + suffix + (sealed ? ".enc" : "");
   if (!isSavedCopy(name) || !NodeFS.existsSync(file(""))) throw new HermesBackupNotFoundError();
@@ -1215,6 +1231,9 @@ export function restoreSavedCopy(
           throw new HermesInvalidBackupError({ problems: ["passphrase_missing"] });
         }
         decryptHermesBackupFile(file(suffix), staging + suffix, opening);
+      }
+      if (checksum !== undefined && pairChecksum(staging) !== checksum) {
+        throw new HermesInvalidBackupError({ problems: ["sha256_mismatch"] });
       }
       const schemaVersion = schemaOnDisk(staging);
       assertSupportedSchema(schemaVersion);
