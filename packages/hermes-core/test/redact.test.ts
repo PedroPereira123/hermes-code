@@ -10,6 +10,8 @@ const HEX = "0123456789abcdef";
 const join = (...parts: ReadonlyArray<string>): string => parts.join("");
 
 /** T6, BY-10: the formats that the detector of T5 let through. */
+const LONG = "nota ".repeat(100);
+
 describe("secret patterns added in T6", () => {
   const phrase = "seis lagartos cruzam a ponte";
   const CAUGHT: ReadonlyArray<[name: string, text: string, kept: string]> = [
@@ -355,6 +357,36 @@ describe("secret patterns added in T6", () => {
       "both parts of a password with a sign that ends a command",
       "curl -u ana:vento&brando\\;azul; https://x.test",
       "curl -u ana:@&@; https://x.test".replaceAll("@", MARK),
+    ],
+    [
+      "both passwords of a command with a tab that a string has",
+      'curl -u ana:ventoazul47\\t--proxy-user \\"bob:cobre cinza firme\\" https://x.test',
+      `curl -u ana:${MARK} \\"bob:${MARK}\\" https://x.test`,
+    ],
+    [
+      "the passwords of two commands with tabs that a string has",
+      'curl -u ana:ventoazul;curl\\t-u\\t\\"bob:cobre cinza firme\\" https://x.test',
+      `curl -u ana:${MARK};${MARK}\\" https://x.test`,
+    ],
+    [
+      "the passwords of two options with a tab that a string has",
+      'app --password vento47\\t--db-password \\"cobre cinza firme\\" x',
+      `app --password ${MARK} \\"${MARK}\\" x`,
+    ],
+    [
+      "the value of an item, and not a path that has the letter of a tab",
+      "Set-Item -LiteralPath C:\\temp\\a Env:SENHA ventobrando",
+      `Set-Item -LiteralPath C:\\temp\\a Env:SENHA ${MARK}`,
+    ],
+    [
+      "a value that ends with a space, and not the line after it in a string",
+      '{"l":"senha: \\"vento brando \\"\\nnome \\"x\\""}',
+      `{"l":"senha: \\"${MARK}\\"\\nnome \\"x\\""}`,
+    ],
+    [
+      "the value of an item, and not the command after it",
+      "Set-Item Env:SENHA ventobrando; dir",
+      `Set-Item Env:SENHA ${MARK}; dir`,
     ],
     [
       "both passwords of a command after a quoted separator",
@@ -713,11 +745,36 @@ describe("secret patterns added in T6", () => {
     ['"', "vento brando azul", '" | & ConvertTo-SecureString -AsPlainText'],
     ['"', "vento brando azul", "\" | & 'ConvertTo-SecureString' -AsPlainText"],
     ['"', "vento brando azul", '" | . Set-Item <# a #> Env:SENHA'],
+    ['"', "vento brando azul", '" | & <# nota #> ConvertTo-SecureString -AsPlainText'],
+    ['"', "vento brando azul", `" <# ${LONG} #> | ConvertTo-SecureString -AsPlainText`],
+    ['"', "vento brando azul", `" | <# ${LONG} #> ConvertTo-SecureString -AsPlainText`],
+    ['"', "vento brando azul", `" | # ${LONG}\n Set-Item Env:SENHA`],
+    ["x 'a'; \"", "vento' #brando", '" `\n | ConvertTo-SecureString -AsPlainText'],
+    [`Set-Item <# ${LONG} #> Env:SENHA <# ${LONG} #> "`, "vento brando azul", '"'],
+    ['Set-Item <#nota Env:SENHA "', "vento brando azul", '"'],
+    ["Set-Item -Path Env:SENHA -Value ", "vento`&brandoforte", " -Force"],
+    ["Set-Item Env:SENHA ", "vento` brando`;azul", "; dir"],
+    ["`Set-Item Env:SENHA ", "vento`&brando", "` depois"],
+    ["Set-Item -Value ", "vento\\ Env:SENHA", ""],
+    ["curl -u ana:", "vento\\ brando", " https://x.test"],
+    ["mysql --password ", "vento4\\ brando", " -u ana"],
+    ["ConvertTo-SecureString ", "ventobrando", " -AsPlainText -Force"],
+    ["ConvertTo-SecureString -AsPlainText ", "ventobrando", " -Force"],
+    ['ConvertTo-SecureString -Foo bar -a -f -s "', "vento brando azul", '"'],
+    ["ConvertTo-SecureString -Force -AsPlainText:$true ", "ventobrando", ""],
+    ['ConvertTo-SecureString -AsPlainText:$true "', "vento brando azul", '" -Force'],
     ['& "ConvertTo-SecureString" "', "vento brando azul", '" -AsPlainText'],
     ['ConvertTo-SecureString <# a #> -String <# "b" #> "', "vento brando azul", '" -AsPlainText'],
     ["Set-Item Env:SENHA -Value ", `${"a".repeat(300)}fim`, " -Force"],
     ["curl -u ana:", `${"a".repeat(300)}fim`, " https://x.test"],
     ["mysql --password ", `4${"a".repeat(300)}fim`, " -u ana"],
+    ["mysql --password ", `${"a".repeat(300)}4fim`, " -u ana"],
+    ['curl -d" foo" -u $x -u "bob:', "vento brando azul", '" https://x.test'],
+    ['curl -d" foo" -u "bob:$x" --proxy-user "ana:', "vento brando azul", '" https://x.test'],
+    ["curl -d'nota -u a:$c' -u \"bob:", "vento brando azul", '" https://x.test'],
+    ['curl -F x="nota -u a:$c" -u "bob:', "vento brando azul", '" https://x.test'],
+    ['curl --data=" foo" -u "bob:$x" --proxy-user "ana:', "vento brando azul", '"'],
+    ['curl -F nota="; foo" -u "bob:$x" --proxy-user "ana:', "vento brando azul", '"'],
     ["setx SENHA ", `${"a".repeat(300)}fim`, ""],
     ["x=1;Pwd=", `${"ab ".repeat(100)}fim`, ";y=2"],
     ["x=1;Password=", `${"ab ".repeat(100)}fim`, ";y=2"],
@@ -844,6 +901,9 @@ describe("secret patterns added in T6", () => {
   });
 
   const ORDINARY = [
+    "ConvertTo-SecureString converte o texto com -AsPlainText",
+    "ConvertTo-SecureString converte textos",
+    "ConvertTo-SecureString -AsPlainText recebe um texto comum",
     'veracrypt /volume x.hc /password "$senha"',
     'curl -u "ana:$SENHA" https://x.test',
     '"texto comum aqui" | Set-Item -Path C:/tmp -Value "Use Env:SENHA no terminal"',
@@ -947,6 +1007,11 @@ describe("secret patterns added in T6", () => {
     ["a phrase in a sentence, even with quotes", `a senha é "${phrase}"`],
     ["a phrase between tags", `<senha>${phrase}</senha>`],
     ["a quoted phrase that reads as an instruction", 'senha: "Digite a senha azul forte"'],
+    ["a word with no quotes and no digits after a name", "senha: ventobrando"],
+    ["a word with no quotes and no digits after an option", "app --password ventobrando"],
+    ["a value that a shell puts together", `curl -u "ana:"'${phrase}'`],
+    ["a value in the parentheses of another command", `app -Password ("${phrase}")`],
+    ["an item of the environment named apart", `New-Item Env: -Name SENHA -Value "${phrase}"`],
     ["personal data, which is no credential", "CPF 123.456.789-09, ana@example.com"],
   ];
   it.each(LIMITS)("does not see: %s", (_name, text) => {
@@ -1033,6 +1098,15 @@ describe("secret patterns added in T6", () => {
     "Set-Item\\t-Foo\\tabc\\t",
     "setx\\tSENHA\\tabc\\t",
     "Set-Item <#",
+    "curl\\t-u\\tana:laranja;",
+    "curl\\t-u\\tana:laranja\\t-u\\tana:laranja&",
+    "\\t-u\\tana:laranja",
+    "app\\t--password\\tlaranja47\\t",
+    '" <# " | # ',
+    "Set-Item <# a #>",
+    "curl -u ana:a`&",
+    "curl -u ana:a\\ ",
+    "ConvertTo-SecureString laranja\\t",
   ])("reads 120000 characters of %j in less than 500 ms", (unit) => readsInTime(unit));
 
   it("reads two blocks of PowerShell once, however many commands the first one has", () => {
@@ -1043,6 +1117,8 @@ describe("secret patterns added in T6", () => {
 
   it("reads the quotes of PowerShell once, however many are doubled", () => {
     readsInTime('""', " | Set-Item Env:SENHA");
+    readsInTime('" <# ', `#>${"<# a #>".repeat(1_000)} | Set-Item Env:SENHA`);
+    readsInTime("Set-Item <# ", `#>${"<# a #>".repeat(1_000)}`);
     readsInTime('a b""', 'a" "b" | Set-Item Env:SENHA');
   });
 

@@ -669,7 +669,7 @@
       "id": "t6-redact-read-a-line-of-windows-again",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "      if (value.isBare) announced.lastIndex = value.end;\n",
+      "find": "      if (value.isBare) announced.lastIndex = Math.min(end, nextTab(start));\n",
       "replace": ""
     },
     {
@@ -837,8 +837,8 @@
       "id": "t6-redact-operand-of-another-option",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "const isOther = isOperand || OTHER_OPTION.test(option);",
-      "replace": "const isOther = isOperand;"
+      "find": "isOperand || OTHER_OPTION.test(option) ||",
+      "replace": "isOperand ||"
     },
     {
       "id": "t6-redact-target-named-in-a-value",
@@ -865,8 +865,8 @@
       "id": "t6-redact-command-on-one-line-only",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "const CONTINUED = `(?:${SPACES}|(?<!${SPACES})\\\\\\\\{1,7}t|(?<=${SPACES})${ESCAPED_TAB}|${NEXT_LINE}|${BLOCK_COMMENT})`;",
-      "replace": "const CONTINUED = `(?:${SPACES}|(?<!${SPACES})\\\\\\\\{1,7}t|(?<=${SPACES})${ESCAPED_TAB}|${BLOCK_COMMENT})`;"
+      "find": "${ESCAPED_TAB}|${NEXT_LINE}`;",
+      "replace": "${ESCAPED_TAB}`;"
     },
     {
       "id": "t6-redact-name-at-the-end-of-a-value",
@@ -1047,15 +1047,15 @@
       "id": "t6-redact-comment-read-in-two-ways",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "[^\\\\r\\\\n]){0,200}(?=${NEW_LINE})){0,80}` +",
-      "replace": "[^\\\\r\\\\n]){0,200}){0,80}` +"
+      "find": "else if (hasLines && text.charAt(at) === \"#\") at = nextLineEnd(at);",
+      "replace": "else if (hasLines && text.charAt(at) === \"#\") at += 1;"
     },
     {
       "id": "t6-redact-pipe-to-a-command-on-one-line",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "-item|set-content)(?:\\\\\\\\{0,7}[\"'])?(?=${CONTINUED}))`",
-      "replace": "-item|set-content)(?:\\\\\\\\{0,7}[\"'])?(?=${SPACES}{1,8}[^\\\\\\\\\\\\s\\`]))`"
+      "find": "const AFTER_PIPE = new RegExp(`(?:${BLANK}|\\`?${NEW_LINE})+`, \"y\");",
+      "replace": "const AFTER_PIPE = new RegExp(`(?:${BLANK})+`, \"y\");"
     },
     {
       "id": "t6-redact-parenthesis-only-before-straight-quotes",
@@ -1096,7 +1096,7 @@
       "id": "t6-redact-target-after-an-escaped-tab",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "            isTarget ||= nextLetterOfTab(at) < end && nextTarget(at) < end;\n",
+      "find": "            isTarget ||= Math.min(nextLetterOfTab(at), nextSpace(at)) < end && nextTarget(at) < end;\n",
       "replace": ""
     },
     {
@@ -1124,8 +1124,8 @@
       "id": "t6-redact-block-in-parentheses-is-not-sent",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "[\\\"'`“”‘’»›]@?)\" +",
-      "replace": "[\\\"'`“”‘’»›]@?\\\\)?)\" +"
+      "find": "const BEFORE_PIPE = new RegExp(`(?:${BLANK}|\\\\)|\\`?${NEW_LINE})+`, \"y\");",
+      "replace": "const BEFORE_PIPE = new RegExp(`(?:${BLANK}|\\`?${NEW_LINE})+`, \"y\");"
     },
     {
       "id": "t6-redact-space-after-the-parenthesis-of-a-value",
@@ -1180,7 +1180,7 @@
       "id": "t6-redact-quoted-argument-that-starts-with-a-separator",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(isInside || !/[\\s,;:)}\\]]/.test(text.charAt(start)))",
+      "find": "!quotes.closesText(start) || !/[\\s,;:)}\\]]/.test(text.charAt(start))",
       "replace": "!/[\\s,;:)}\\]]/.test(text.charAt(start))"
     },
     {
@@ -1208,8 +1208,8 @@
       "id": "t6-redact-pipe-to-an-item-of-any-name",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "item === undefined || valuesAt(index + whole.length) !== null",
-      "replace": "index >= 0"
+      "find": "command[1] === undefined || valuesAt(PIPED_COMMAND.lastIndex) !== null",
+      "replace": "end >= 0"
     },
     {
       "id": "t6-redact-comment-after-a-value",
@@ -1243,29 +1243,29 @@
       "id": "t6-redact-comment-inside-a-command",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "|${NEXT_LINE}|${BLOCK_COMMENT})`;",
-      "replace": "|${NEXT_LINE})`;"
+      "find": "  const nextSign = forward(text, SIGN);\n  const gap = gapReader(text, BETWEEN, false);",
+      "replace": "  const nextSign = forward(text, SIGN);\n  const gap = (at: number): number => (startsAt(text, BETWEEN, at) ? BETWEEN.lastIndex : at);"
     },
     {
       "id": "t6-redact-comment-before-a-pipe",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "${NEW_LINE}|${BLOCK_COMMENT}){0,80}\\\\|`",
-      "replace": "${NEW_LINE}){0,80}\\\\|`"
+      "find": "const pipe = beforePipe(end);",
+      "replace": "const pipe = startsAt(text, BEFORE_PIPE, end) ? BEFORE_PIPE.lastIndex : end;"
     },
     {
       "id": "t6-redact-comment-after-a-pipe",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "${NEW_LINE}|${BLOCK_COMMENT}|#",
-      "replace": "${NEW_LINE}|#"
+      "find": "const first = afterPipe(pipe + 1);",
+      "replace": "const first = startsAt(text, AFTER_PIPE, pipe + 1) ? AFTER_PIPE.lastIndex : pipe + 1;"
     },
     {
       "id": "t6-redact-pipe-to-a-command-by-its-name-only",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "`(?:[&.]${BLANK}{0,8})?(?:",
-      "replace": "`(?:"
+      "find": "/[&.]/.test(text.charAt(first)) ? afterPipe(first + 1) : first",
+      "replace": "first"
     },
     {
       "id": "t6-redact-command-without-its-quotes",
@@ -1285,8 +1285,8 @@
       "id": "t6-redact-read-each-word-again",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "const nextEnd = forward(text, /\\s|\\\\{0,7}[\"'`](?!\\w)/g);",
-      "replace": "const nextEnd = (at: number) => forward(text, /\\s|\\\\{0,7}[\"'`](?!\\w)/g)(at);"
+      "find": "const nextEnd = forward(text, /\\s|\\\\{0,7}[\"'`](?!\\w)/g, skipEscape);",
+      "replace": "const nextEnd = (at: number) => forward(text, /\\s|\\\\{0,7}[\"'`](?!\\w)/g, skipEscape)(at);"
     },
     {
       "id": "t6-redact-curved-value-named-as-the-target",
@@ -1299,15 +1299,134 @@
       "id": "t6-redact-options-after-a-separator-in-a-value",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "          if (spans.length !== 1 || spans[0]?.end !== value.end) break;\n",
-      "replace": ""
+      "find": "            if (sign < Math.min(tab, value.end)) {",
+      "replace": "            if (sign < 0) {"
     },
     {
       "id": "t6-redact-sign-that-ends-a-command-is-hidden",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(?:[\\\\^][;|&]|[^;|&])+/g",
+      "find": "(?:[\\\\^`][;|&]|[^;|&])+/g",
       "replace": "[^]+/g"
+    },
+    {
+      "id": "t6-redact-comment-after-the-sign-that-calls",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "? afterPipe(first + 1) : first",
+      "replace": "? first + 2 : first"
+    },
+    {
+      "id": "t6-redact-read-each-comment-again",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "for (const position of passed) known.set(position, at);",
+      "replace": "for (const position of passed) if (position < 0) known.set(position, at);"
+    },
+    {
+      "id": "t6-redact-comment-without-an-end",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "&& nextBlockEnd(at + 2) < text.length)",
+      "replace": ")"
+    },
+    {
+      "id": "t6-redact-escaped-sign-ends-the-word",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "return startsAt(text, escaped, at) ? escaped.lastIndex : at;",
+      "replace": "return at;"
+    },
+    {
+      "id": "t6-redact-escaped-space-ends-the-word",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "    if (startsAt(text, ESCAPED_SPACE, at)) return ESCAPED_SPACE.lastIndex;\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-escape-after-the-code",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const escaped = closesCode(at) ? ESCAPED_SIGN : ESCAPED_PART;",
+      "replace": "const escaped = ESCAPED_PART;"
+    },
+    {
+      "id": "t6-redact-word-that-is-plain-text",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "    if (word !== undefined && isPlainText) values.push(word);\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-word-that-can-be-encrypted",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "word !== undefined && isPlainText",
+      "replace": "word !== undefined"
+    },
+    {
+      "id": "t6-redact-switch-that-takes-the-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "        if (isSecureString && isSwitch(option)) option = \"\";\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-next-command-after-an-item",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (isTarget && value?.isBare && nextSign(value.start) < value.end) break;",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-hide-each-glued-command-again",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "else if (value.end > hidden)\n",
+      "replace": "else\n"
+    },
+    {
+      "id": "t6-redact-hide-each-glued-option-again",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "else if (value.end > hidden) yield* wordSpans(name, text, value.start, value.end);",
+      "replace": "else yield* wordSpans(name, text, value.start, value.end);"
+    },
+    {
+      "id": "t6-redact-option-after-a-tab-in-a-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "            if (tab < value.end) {",
+      "replace": "            if (tab < 0) {"
+    },
+    {
+      "id": "t6-redact-announced-after-a-tab-in-a-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "Math.min(end, nextTab(start))",
+      "replace": "end"
+    },
+    {
+      "id": "t6-redact-quote-glued-to-an-option",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "startsAt(text, OPTION_NAME, from) ? OPTION_NAME.lastIndex : from",
+      "replace": "from"
+    },
+    {
+      "id": "t6-redact-quote-with-a-letter-is-a-part-of-the-word",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "|(?<=\\w)\\\\{0,7}[\"'`](?=\\w))+/y",
+      "replace": "|\\\\{0,7}[\"'`](?=\\w))+/y"
+    },
+    {
+      "id": "t6-redact-option-that-starts-like-a-switch",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "name.startsWith(option.toLowerCase())",
+      "replace": "name.startsWith(option.slice(0, 3).toLowerCase())"
     }
   ]
 }
