@@ -726,37 +726,21 @@ function loggedAbout(text: string): string {
 }
 
 /** The commands of the server's last browser connection that the app's tab left without an answer. */
+const PROTOCOL = NodePath.join(NodeOS.tmpdir(), "hermes-tab-protocol.log");
 function printTabProtocol(moment: string) {
-  const logs = NodePath.join(hermesHome, "userdata", "logs");
-  const files = NodeFS.readdirSync(logs, { recursive: true, encoding: "utf8" })
-    .map((name) => NodePath.join(logs, name))
-    .filter((path) => NodeFS.statSync(path).isFile());
-  const read = (path: string) =>
-    NodeFS.readFileSync(path, "utf8").replaceAll('\\"', '"').replaceAll("\\n", "\n");
-  const child = files.filter((path) => NodePath.basename(path).startsWith("server-child"));
-  const text = child.map(read).join("\n");
+  const text = NodeFS.existsSync(PROTOCOL) ? NodeFS.readFileSync(PROTOCOL, "utf8") : "";
   const last = text.slice(Math.max(0, text.lastIndexOf('"method":"Browser.getVersion"') - 200));
   const lines = last.split("\n").filter((line) => /SEND|RECV/.test(line));
   const idOf = (line: string) => /"id":(\d+)/.exec(line)?.[1];
   const answered = new Set(lines.filter((line) => line.includes("RECV")).map(idOf));
   const pending = lines.filter((line) => line.includes("SEND") && !answered.has(idOf(line)));
   const print = (title: string, list: ReadonlyArray<string>) => {
-    for (const line of list) console.log(`DIAG ${moment} ${title}: ${clean(line).slice(0, 500)}`);
+    // oxlint-disable-next-line effecttsgo/global-console -- Temporary diagnostic.
+    for (const line of list) console.log(`DIAG ${moment} ${title}: ${clean(line).slice(0, 700)}`);
   };
-  print(
-    "file",
-    files.map((path) => `${NodePath.basename(path)} ${NodeFS.statSync(path).size}`),
-  );
+  print("size", [String(text.length)]);
   print("unanswered", pending);
-  print("first", lines.slice(0, 40));
-  print("last", lines.slice(-40));
-  if (lines.length === 0) print("tail", text.split("\n").slice(-40));
-  print(
-    "channel",
-    files
-      .flatMap((path) => read(path).split("\n"))
-      .filter((line) => /desktop browser (command|channel)/.test(line)),
-  );
+  print("line", lines.slice(0, 90));
 }
 
 async function proveBackups() {
@@ -865,6 +849,7 @@ async function proveRestart() {
       HERMES_BACKUP_PASSPHRASE: PASSPHRASE,
       // Temporary: shows which command the app's tab leaves without an answer.
       DEBUG: "pw:protocol",
+      DEBUG_FILE: PROTOCOL,
     });
     same(await statusOf(app, deliveries!.first), "Aprovada", "first delivery after the restart");
     same(await statusOf(app, deliveries!.second), WAITING, "second delivery after the restart");
@@ -958,17 +943,24 @@ async function proveBrowserBarrier() {
       await capture(running, "07-browser-panel");
       return `target type ${target.type}`;
     });
-    // Temporary: whether the attacks below are what makes the tab stop answering.
-    const { sessions: early } = await running.rpc.call(WS_METHODS.previewList, { threadId });
-    await connectViewer(running.httpBaseUrl, running.token, { threadId, tabId: early[0].tabId })
-      .then((viewer) => {
-        console.log("DIAG early viewer: accepted");
-        viewer.close();
-      })
-      .catch((error: unknown) => {
-        console.log(`DIAG early viewer: ${String(error)}`);
-        printTabProtocol("early");
-      });
+    // Temporary: which attack makes the tab stop answering.
+    let broken = false;
+    const probe = async (moment: string) => {
+      if (broken) return;
+      const { sessions: open } = await running.rpc.call(WS_METHODS.previewList, { threadId });
+      let answer = "accepted";
+      try {
+        const tab = { threadId, tabId: open[0].tabId };
+        (await connectViewer(running.httpBaseUrl, running.token, tab)).close();
+      } catch (error) {
+        broken = true;
+        answer = String(error);
+        printTabProtocol(moment);
+      }
+      // oxlint-disable-next-line effecttsgo/global-console -- Temporary diagnostic.
+      console.log(`DIAG probe ${moment}: ${answer}`);
+    };
+    await probe("open");
     if (!guest) return;
     const page = guest;
 
@@ -978,6 +970,7 @@ async function proveBrowserBarrier() {
       );
       same(found, [], "app functions in a web page");
     });
+    await probe("functions");
     await check("page-cannot-open-the-app-window", "T6-A15", async () => {
       const answer = await page.evaluate(
         `fetch("hermes-code://app/index.html").then(() => "read", () => "refused")`,
@@ -995,6 +988,7 @@ async function proveBrowserBarrier() {
       await land();
     });
 
+    await probe("app-window");
     const { revision, lineageId } = await roadmap(running);
     const decision = {
       projectId: PROJECT,
@@ -1030,6 +1024,7 @@ async function proveBrowserBarrier() {
         if (name.endsWith("popup")) same([popups, refused], [1, 1], "popups opened and refused");
         return `${popups} popups, ${refused} error pages`;
       });
+      await probe(name);
     }
     await check("barrier-frame", "T6-A5", async () => {
       await land("/iframe");
@@ -1044,6 +1039,7 @@ async function proveBrowserBarrier() {
         "frames on the control plane",
       );
     });
+    await probe("frame");
     await check("barrier-public-name", "T6-A5", async () => {
       const name = "hermes-synthetic.example.com";
       const hosts = `${process.env.SystemRoot}\\System32\\drivers\\etc\\hosts`;
@@ -1073,6 +1069,7 @@ async function proveBrowserBarrier() {
         await land();
       }
     });
+    await probe("public-name");
     await check("barrier-request-and-socket", "T6-A5", async () => {
       await land();
       const socketUrl = `${controlPlane.replace(/^http/, "ws")}/ws`;
@@ -1094,6 +1091,7 @@ async function proveBrowserBarrier() {
       ])`);
       same(answers, ["refused", "refused", "refused"], "answers of the control plane");
     });
+    await probe("requests");
     await check("signed-pdf-still-opens", "T6-A5", async () => {
       const pdf = NodePath.join(temporary, "hermes-synthetic.pdf");
       NodeFS.writeFileSync(
@@ -1121,6 +1119,7 @@ async function proveBrowserBarrier() {
       same(status, 200, "status of the signed PDF");
       await land();
     });
+    await probe("pdf");
     await check("attacks-approved-nothing", "T6-A5", async () => {
       same(await statusOf(running, deliveries!.second), WAITING, "second delivery");
     });
