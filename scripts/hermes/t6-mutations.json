@@ -795,8 +795,8 @@
       "id": "t6-redact-item-of-any-name",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "if (isTarget) yield* values;",
-      "replace": "yield* values;"
+      "find": "return isTarget ? values : null;",
+      "replace": "return values;"
     },
     {
       "id": "t6-redact-block-only-under-a-name",
@@ -844,29 +844,29 @@
       "id": "t6-redact-target-named-in-a-value",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "isTarget ||= !isClosed && nextTarget(start) < at;",
+      "find": "isTarget ||= !isSure && nextTarget(start) < at;",
       "replace": "isTarget ||= nextTarget(start) < at;"
     },
     {
       "id": "t6-redact-value-sent-without-its-quotes",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "      if (!piped.has(CLOSING.lastIndex)) continue;\n",
-      "replace": "      if (end > start) continue;\n"
+      "find": "        if (!piped.has(CLOSING_QUOTE.lastIndex)) continue;\n",
+      "replace": "        if (end > start) continue;\n"
     },
     {
       "id": "t6-redact-read-a-block-again",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "    blocks.splice(after, 0, block);\n",
+      "find": "      blocks.push(block);\n",
       "replace": ""
     },
     {
       "id": "t6-redact-command-on-one-line-only",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "const CONTINUED = `(?:${SPACES}|${NEXT_LINE})`;",
-      "replace": "const CONTINUED = SPACES;"
+      "find": "const CONTINUED = `(?:${BLANK}|${NEXT_LINE})`;",
+      "replace": "const CONTINUED = BLANK;"
     },
     {
       "id": "t6-redact-name-at-the-end-of-a-value",
@@ -921,7 +921,7 @@
       "id": "t6-redact-argument-of-a-shell",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "const isPowerShell = /-item|SecureString/i.test(command.source);",
+      "find": "const isPowerShell = /-item|SecureString/i.test(pattern.source);",
       "replace": "const isPowerShell = false;"
     },
     {
@@ -939,11 +939,11 @@
       "replace": "if (next === null) return"
     },
     {
-      "id": "t6-redact-keep-only-the-last-block",
+      "id": "t6-redact-block-known-only-where-it-starts",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "blocks.splice(after, 0, block);",
-      "replace": "blocks.splice(0, blocks.length, block);"
+      "find": "part <= partOf(block.next)",
+      "replace": "part <= partOf(start)"
     },
     {
       "id": "t6-redact-stop-at-an-unknown-operand",
@@ -977,14 +977,14 @@
       "id": "t6-redact-value-that-looks-like-the-target",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "          !VALUE_OPTION.test(option) &&\n",
+      "find": "        !VALUE_OPTION.test(option) &&\n",
       "replace": ""
     },
     {
       "id": "t6-redact-read-past-a-separator",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "        if ((isPowerShell || count > 0) && startsAt(text, SEPARATOR, at)) break;\n",
+      "find": "      if ((isPowerShell || count > 0) && startsAt(text, SEPARATOR, at)) break;\n",
       "replace": ""
     },
     {
@@ -1026,7 +1026,7 @@
       "id": "t6-redact-option-only-without-quotes",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "|\\\\\\\\{0,7}[\"'][ \\\\t]{0,8}(?:,${GAP}{0,40}|(?<=[ \\\\t]))(?=\\\\\\\\{0,7}[\"'](?!-))",
+      "find": "|\\\\\\\\{0,7}[\"']${BLANK}{0,8}(?:,${GAP}{0,40}|(?<=${BLANK}))(?=\\\\\\\\{0,7}[\"'](?!-))",
       "replace": ""
     },
     {
@@ -1040,8 +1040,190 @@
       "id": "t6-redact-set-without-spaces",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "[ \\\\t]{0,8}=[ \\\\t]{0,8}`,\n      \"gi\"",
+      "find": "${BLANK}{0,8}=${BLANK}{0,8}`,\n      \"gi\"",
       "replace": "=`,\n      \"gi\""
+    },
+    {
+      "id": "t6-redact-comment-read-in-two-ways",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "[^\\\\r\\\\n]){0,200}(?=${NEW_LINE})){0,80}` +",
+      "replace": "[^\\\\r\\\\n]){0,200}){0,80}` +"
+    },
+    {
+      "id": "t6-redact-pipe-to-a-command-on-one-line",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "-item|set-content)(?=${CONTINUED}))`",
+      "replace": "-item|set-content)(?=${SPACES}{1,8}[^\\\\\\\\\\\\s\\`]))`"
+    },
+    {
+      "id": "t6-redact-parenthesis-only-before-straight-quotes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?=@?${OPENING.source})",
+      "replace": "(?=\\\\\\\\{0,7}[\"'\\`])"
+    },
+    {
+      "id": "t6-redact-one-parenthesis-only",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:\\\\(${GAP}{0,40}){1,8}",
+      "replace": "(?:\\\\(${GAP}{0,40}){1}"
+    },
+    {
+      "id": "t6-redact-expression-on-one-line",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const EXPRESSION = /\\((?:[^()]|",
+      "replace": "const EXPRESSION = /\\((?:[^()\\r\\n]|"
+    },
+    {
+      "id": "t6-redact-parenthesis-closed-on-the-same-line",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const CLOSING_PARENTHESES = new RegExp(`(?:${GAP}{0,40}",
+      "replace": "const CLOSING_PARENTHESES = new RegExp(`(?:${SPACES}{0,40}"
+    },
+    {
+      "id": "t6-redact-needed-set-with-plain-spaces",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "set${CONTINUED}{1,8}-`, \"i\")",
+      "replace": "set[ \\\\t]{1,8}-`, \"i\")"
+    },
+    {
+      "id": "t6-redact-word-over-an-escaped-tab",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?!\\\\w)|${ESCAPED_TAB})\\\\S`",
+      "replace": "(?!\\\\w))\\\\S`"
+    },
+    {
+      "id": "t6-redact-operand-over-an-escaped-tab",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:(?!${ESCAPED_TAB})[^\\\\s\"'\\`;|])+",
+      "replace": "(?:[^\\\\s\"'\\`;|])+"
+    },
+    {
+      "id": "t6-redact-operand-over-the-end-of-the-command",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "[^\\\\s\"'\\`;|])+`, \"y\")",
+      "replace": "[^\\\\s\"'\\`])+`, \"y\")"
+    },
+    {
+      "id": "t6-redact-setx-on-one-line-only",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:setx(?:\\\\.exe)?${CONTINUED}{1,8}",
+      "replace": "(?:setx(?:\\\\.exe)?${BLANK}{1,8}"
+    },
+    {
+      "id": "t6-redact-block-in-parentheses-is-not-sent",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "[\\\"'`“”‘’»›]@?)\" +",
+      "replace": "[\\\"'`“”‘’»›]@?\\\\)?)\" +"
+    },
+    {
+      "id": "t6-redact-space-after-the-parenthesis-of-a-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:[([*_]${GAP}{0,16}|",
+      "replace": "(?:[([*_]|"
+    },
+    {
+      "id": "t6-redact-passout-in-quotes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "    new RegExp(`-pass(?:in|out)?${CONTINUED}",
+      "replace": "    new RegExp(`-pass(?:in)?${CONTINUED}"
+    },
+    {
+      "id": "t6-redact-tag-or-anchor-only",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "${SPACES}{1,8}){0,2}(?:[([*_]",
+      "replace": "${SPACES}{1,8}){0,1}(?:[([*_]"
+    },
+    {
+      "id": "t6-redact-tag-or-anchor-of-a-block-only",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "[ \\\\t]{1,8}){0,2}` +",
+      "replace": "[ \\\\t]{1,8}){0,1}` +"
+    },
+    {
+      "id": "t6-redact-argument-before-a-comment",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:-[a-z]|<?#|[\\\\d*]?>)",
+      "replace": "-[a-z]"
+    },
+    {
+      "id": "t6-redact-argument-in-parentheses-is-in-doubt",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:${GAP}{0,8}\\\\)){0,8}${CONTINUED}{1,40}",
+      "replace": "${CONTINUED}{1,40}"
+    },
+    {
+      "id": "t6-redact-target-inside-a-value-in-doubt",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const isSure = isClosed && end === quotes.endInPowerShell(start, quote, slashes.length);",
+      "replace": "const isSure = isClosed;"
+    },
+    {
+      "id": "t6-redact-quoted-argument-that-starts-with-a-space",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(isInside || !/[\\s,;:)}\\]]/.test(text.charAt(start)))",
+      "replace": "!/[\\s,;:)}\\]]/.test(text.charAt(start))"
+    },
+    {
+      "id": "t6-redact-options-of-the-next-command",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "        if (startsAt(text, NEXT_COMMAND, at)) break;\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-word-past-the-end-of-the-command",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "[^\\s\\\\^\"'`;|&]|\\^",
+      "replace": "[^\\s\\\\^\"'`]|\\^"
+    },
+    {
+      "id": "t6-redact-escaped-tab-is-a-letter",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "          !isSpace &&\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-pipe-to-an-item-of-any-name",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "item === undefined || valuesAt(index + whole.length) !== null",
+      "replace": "index >= 0"
+    },
+    {
+      "id": "t6-redact-comment-after-a-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "      if (isPowerShell && hasValue && startsAt(text, COMMENT, at)) break;\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-redirection-is-a-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "isPowerShell && hasValue && startsAt(text, REDIRECTION, at)",
+      "replace": "text === \"\""
     }
   ]
 }

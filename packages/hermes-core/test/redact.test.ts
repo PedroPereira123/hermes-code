@@ -347,6 +347,11 @@ describe("secret patterns added in T6", () => {
       'ConvertTo-SecureString -AsPlainText:$true -Force:$true -String "@"'.replace("@", MARK),
     ],
     [
+      "a phrase of an item, and what comes after it when its end is in doubt",
+      JSON.stringify({ linha: 'Set-Item -Value ("vento brando azul\\" + $x) -Path Env:SENHA' }),
+      JSON.stringify({ linha: 'Set-Item -Value ("@' }).replace("@", MARK),
+    ],
+    [
       "a phrase of an item with a quote after a backslash and before a semicolon",
       'Set-Item Env:SENHA "vento brando\\"; azul firme"',
       'Set-Item Env:SENHA "@"'.replace("@", MARK),
@@ -670,6 +675,49 @@ describe("secret patterns added in T6", () => {
     ['ConvertTo-SecureString "', "vento brando\\", '" -AsPlainText -Force'],
     ["ConvertTo-SecureString -String '", "vento brando\\", "' -AsPlainText -Force"],
     ['Set-Item Env:SENHA (\n  "', "vento brando azul", '")'],
+    ["Set-Item -Path Env:SENHA -Value ( “", "vento brando azul", "” )"],
+    ["ConvertTo-SecureString ( ‘", "vento brando azul", "’ ) -AsPlainText"],
+    ['Set-Item Env:SENHA (("', "vento brando azul", '"))'],
+    ['Set-Item -Value (\n  "', "vento brando azul", '"\n) -Path Env:SENHA'],
+    ['Set-Item Env:SENHA "', "vento brando azul", '" -Confirm:$false; npm test'],
+    ['"', "vento brando azul", '" | Set-Item Env:SENHA -ErrorAction Stop; npm test'],
+    ["(@'\n", "vento brando azul", "\n'@) | Set-Item Env:SENHA"],
+    ['Set-Item\tEnv:SENHA\t-Force\t-Value\t"', "vento brando azul", '"\t-Verbose'],
+    ["ConvertTo-SecureString -ErrorAction Stop\t-String\t'", "vento brando azul", "'"],
+    ["curl\t-sS\t-u\t'ana:", "vento brando azul", "'\thttps://x.test"],
+    ["curl -u ana:", "laranja47", "\t-sS https://x.test"],
+    ['app\t--password\t"', "vento brando azul", '"'],
+    ['veracrypt\t/v x.hc\t/p\t"', "vento brando azul", '"\t/q'],
+    ['setx ^\n  SENHA ^\n  "', "vento brando azul", '"'],
+    ['setx\tSENHA\t"', "vento brando azul", '"'],
+    ['senha = ( "', "vento brando azul", '" )'],
+    ['ConvertTo-SecureString -AsPlainText "', "vento brando\nazul claro\\", '" # uso local'],
+    ['Set-Item Env:SENHA "', "vento brando\nazul claro\\", '" 2>$null'],
+    ['Set-Item -Value "', "vento brando azul", '" 2>$null -Path Env:SENHA # uso local'],
+    ['curl -d " foo -u ana:$x" -d "a "\t--user "bob:', "vento brando azul", '" https://x.test'],
+    ['Set-Item -Value ("', "vento brando azul\\", '") -Path Env:SENHA'],
+    ['Set-Item -Value ( "', "vento brando azul\\", '" ) -Force `\n  -Path "Env:SENHA"'],
+    ["Set-Item -Value ('", "vento brando azul\\", "'\n) -Force -Path Env:SENHA"],
+    ['curl -d " foo -u ana:$x" --user "bob:', "vento brando azul", '" https://x.test'],
+    ["curl -H ' ' -d ' -u ana:$x ' -u 'bob:", "vento brando azul", "' https://x.test"],
+    ['senha: !!str &cofre "', "vento brando azul", '"'],
+    ["senha: &cofre !!str |\n  ", "vento brando azul", "\nnome: x"],
+    ["curl -u ana:", "ventobrando", " https://x.test && echo -u ajuda:documentacao"],
+    ["curl -u ana:", "ventobrando", " https://x.test; echo -u ajuda:documentacao"],
+    ["curl -u ana:", "ventobrando", " https://x.test # veja -u ajuda:documentacao"],
+    ["curl -u ana:", "ventobrando", " https://x.test/?a=1\\&b=2 -o x"],
+    ["curl https://x.test/?a=1\\&b=$c -o -u -u ana:", "ventobrando", ""],
+    ['set \\\n  -g SENHA "', "vento brando azul", '"'],
+    ['senha = (\n  "', "vento brando azul", '"\n)'],
+    ['openssl enc -passout "pass:', "vento brando azul", '" -in x'],
+    ['ConvertTo-SecureString -SecureKey (\n  Get-Key 1\n) -String "', "vento brando azul", '"'],
+    ['"', "vento brando azul", '" | Set-Item `\n  -Path Env:SENHA'],
+    ['"', "vento brando azul", '" | Set-Item -Force `\r\n  -Path `\r\n  Env:SENHA'],
+    ['"', "vento brando azul", '" | # uma # nota\n  # outra\n  Set-Item Env:SENHA'],
+    ['"', "vento brando azul", '"\u00a0|\u00a0Set-Item\u00a0Env:SENHA'],
+    ['set\u00a0-g SENHA "', "vento brando azul", '"'],
+    ["set\u00a0SENHA\u00a0=", "vento brando azul", ""],
+    ['curl\u00a0-u\u00a0"ana:', "vento brando azul", '" https://x.test'],
     ['"', 'vento `"brando`"', '" | ConvertTo-SecureString -AsPlainText'],
     ['Set-Item -Value "', 'vento `"brando`"', '" -Path Env:SENHA'],
     ['Set-Item Env:SENHA "', "vento (brando\nazul", '"; dir'],
@@ -750,6 +798,8 @@ describe("secret patterns added in T6", () => {
   const ORDINARY = [
     'veracrypt /volume x.hc /password "$senha"',
     'curl -u "ana:$SENHA" https://x.test',
+    '"texto comum aqui" | Set-Item -Path C:/tmp -Value "Use Env:SENHA no terminal"',
+    '"texto comum aqui" | Set-Item -Path C:/tmp; dir Env:SENHA',
     'curl -u "ana: $SENHA" https://x.test',
     'veracrypt /volume x.hc /password " $senha"',
     JSON.stringify({ linha: 'curl -u "ana:\t$SENHA" https://x.test' }),
@@ -935,12 +985,30 @@ describe("secret patterns added in T6", () => {
   it("reads two blocks of PowerShell once, however many commands the first one has", () => {
     readsInTime("Set-Item Env:SENHA @'\n", "vento brando\n'@ -ErrorVariable @'\nsaida\n'@");
     readsInTime(`Set-Item Env:SENHA @'\n${"a\n".repeat(40)}'@ -b @"\n${"a\n".repeat(40)}"@\n`);
+    readsInTime("Set-Item Env:SENHA @'\nvento\n'@\n$senha = @'\nbrando\n'@\n");
   });
 
   it("reads the quotes of PowerShell once, however many are doubled", () => {
     readsInTime('""', " | Set-Item Env:SENHA");
     readsInTime('a b""', 'a" "b" | Set-Item Env:SENHA');
   });
+
+  it.each(["#", "# ", "` ", "( ", "- ", "\\", "\u00a0", "/a "])(
+    "reads a short run of %j in one way only",
+    (unit) => {
+      // Each length can double the time of the one before it, so the first slow one tells.
+      for (let count = 8; count <= 80; count += 2) {
+        const run = unit.repeat(count);
+        const text = `"a b" | ${run}\nx\n"a b" | Set-Item ${run}\nsetx ${run}\ncurl ${run}\n# ConvertTo-SecureString env:SENHA`;
+        // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- one way takes far less than 5 ms, and two ways each time take hours.
+        const start = performance.now();
+        redact(text);
+        // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- as above.
+        const elapsed = performance.now() - start;
+        NodeAssert.ok(elapsed < 150, `${count} times took ${Math.round(elapsed)} ms`);
+      }
+    },
+  );
 
   function readsInTime(unit: string, last = ""): void {
     // A small part of the text tells sooner when the time does not follow the length.
