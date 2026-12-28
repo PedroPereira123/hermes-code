@@ -1550,7 +1550,7 @@ const COMMANDS: ReadonlyArray<SecretFinder> = [
     new RegExp(
       `(?:(?<![\\w-])|(?<=\\\\[nrt]))--?[\\w-]{0,40}?${NAMED}` +
         // `"--password", "`, `'--password' '`.
-        `(?:${CONTINUED}{1,8}|\\\\{0,7}["']${BLANK}{0,8}(?:,${GAP}{0,40}|(?<=${BLANK}))(?=\\\\{0,7}["'](?!-)))`,
+        `(?:${CONTINUED}{1,8}|=(?=\\\\{0,7}["'“”„‘’‚‛])|\\\\{0,7}["']${BLANK}{0,8}(?:,${GAP}{0,40}|(?<=${BLANK}))(?=\\\\{0,7}["'](?!-)))`,
       "gi",
     ),
     LIKE_A_PASSWORD,

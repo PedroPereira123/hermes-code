@@ -1160,6 +1160,47 @@ describe("secret patterns added in T6", () => {
     }
   });
 
+  // The table in the manual, `docs/internals/22_hermes-manual-pessoal.md`. Each row tells whether a
+  // word of letters, a word with a digit, a quoted word, a quoted phrase, a quoted instruction, a
+  // phrase, a short word, and a quoted short word are hidden.
+  it.each([
+    ["SENHA=", "yes yes yes yes yes no no no"],
+    ["API_KEY = ", "yes yes yes yes yes no no no"],
+    ["export TOKEN=", "yes yes yes yes yes no no no"],
+    ["$env:API_KEY = ", "yes yes yes yes yes no no no"],
+    ["SENHA: ", "no yes yes yes yes no no no"],
+    ["API_KEY: ", "no yes yes yes yes no no no"],
+    ["senha: ", "no yes yes yes no no no no"],
+    ["Senha: ", "no yes yes yes no no no no"],
+    ["password = ", "no yes yes yes no no no no"],
+    ["token: ", "no yes yes no no no no no"],
+    ["Token: ", "no yes yes no no no no no"],
+    ["api_key=", "no yes yes no no no no no"],
+    ["client_secret = ", "no yes yes no no no no no"],
+    ["--password ", "no yes yes yes yes no no yes"],
+    ["--password=", "no yes yes yes yes no no yes"],
+    ["--token ", "no yes yes yes yes no no yes"],
+    ["--token=", "no yes yes yes yes no no yes"],
+    ["--api-key ", "no yes yes yes yes no no yes"],
+    ["--api-key=", "no yes yes yes yes no no yes"],
+    ["set SENHA=", "yes yes yes yes yes yes no yes"],
+    ["setx api_key ", "yes yes yes yes yes no yes yes"],
+    ["Set-Item Env:SENHA ", "yes yes yes yes yes yes yes yes"],
+  ])("hides after %j what the manual tells", (before, hidden) => {
+    const values = [
+      "ventoazul",
+      "ventoazul47",
+      '"ventoazul"',
+      '"vento brando azul"',
+      '"Digite a senha vento"',
+      "vento brando azul",
+      "vento4",
+      '"vento4"',
+    ];
+    const read = values.map((value) => (/vento|azul/.test(redact(before + value)) ? "no" : "yes"));
+    NodeAssert.equal(read.join(" "), hidden);
+  });
+
   const ORDINARY = [
     "setx MAX_TOKENS 40960000",
     'if (process.env["API_KEY"] === "um texto comum") sair();',

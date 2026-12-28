@@ -2038,6 +2038,13 @@
       "replace": "[\"']${SPACES}{0,8},${SPACES}{0,8})` +"
     },
     {
+      "id": "t6-redact-short-password-after-an-equals",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "|=(?=\\\\\\\\{0,7}[\"'“”„‘’‚‛])|\\\\\\\\{0,7}[\"']${BLANK}{0,8}(?:,",
+      "replace": "|\\\\\\\\{0,7}[\"']${BLANK}{0,8}(?:,"
+    },
+    {
       "id": "t6-redact-variable-in-braces",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
