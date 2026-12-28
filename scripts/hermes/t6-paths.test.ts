@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { refusedPaths, summarize } from "./t6-paths.ts";
+import { onlyReviewedKeys, refusedPaths, summarize } from "./t6-paths.ts";
 
 describe("T6 matrix §8.1", () => {
   it.each([
@@ -78,5 +78,30 @@ describe("T6 matrix §8.1", () => {
       status: "PASS",
       refused: [],
     });
+  });
+});
+
+describe("generated translation IDs", () => {
+  const reviewed = new Set(["hermes"]);
+  const base = { shared: "before", hermes: "old" };
+  it("permits only reviewed Hermes keys to change", () => {
+    expect(onlyReviewedKeys(base, { ...base, hermes: "new" }, reviewed)).toBe(true);
+    expect(onlyReviewedKeys(base, { ...base, shared: "new" }, reviewed)).toBe(false);
+    expect(onlyReviewedKeys(base, { ...base, extra: "new" }, reviewed)).toBe(false);
+    expect(onlyReviewedKeys(base, { hermes: "new" }, reviewed)).toBe(false);
+  });
+
+  it("compares structured GT values by content", () => {
+    const before = { shared: ["Thread on ", [1]] };
+    expect(onlyReviewedKeys(before, { shared: ["Thread on ", [1]] })).toBe(true);
+    expect(onlyReviewedKeys(before, { shared: ["Thread on ", [2]] })).toBe(false);
+  });
+
+  it("fails closed by default and on malformed catalogs", () => {
+    expect(onlyReviewedKeys(base, base)).toBe(true);
+    expect(onlyReviewedKeys(base, { ...base, hermes: "new" })).toBe(false);
+    expect(onlyReviewedKeys(base, { ...base, hermes: 1 }, reviewed)).toBe(false);
+    expect(onlyReviewedKeys([], {})).toBe(false);
+    expect(onlyReviewedKeys(null, {})).toBe(false);
   });
 });

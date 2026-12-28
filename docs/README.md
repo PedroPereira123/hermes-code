@@ -63,6 +63,8 @@ anything.
 - [17 · Scripts](./internals/17_scripts.md)
 - [18 · Client parity](./internals/18_client-parity.md)
 - [19 · Hermes outside sources](./internals/19_hermes-outside-sources.md)
+- [20 · Empacotamento do Hermes Code](./internals/20_hermes-empacotamento.md)
+- [21 · Proteção dos dados em repouso](./internals/21_hermes-dados-em-repouso.md)
 
 ### Runbooks
 
