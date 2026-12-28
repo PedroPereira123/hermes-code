@@ -571,8 +571,8 @@
       "id": "t6-redact-any-grave-escapes",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "graves % 2 === 1",
-      "replace": "graves > 0"
+      "find": "(quote === '\"' && graves % 2 === 1)",
+      "replace": "(quote === '\"' && graves > 0)"
     },
     {
       "id": "t6-redact-single-quotes-as-written",
@@ -669,7 +669,7 @@
       "id": "t6-redact-read-a-line-of-windows-again",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "        announced.lastIndex = end;\n",
+      "find": "      if (value.isBare) announced.lastIndex = value.end;\n",
       "replace": ""
     },
     {
@@ -830,8 +830,8 @@
       "id": "t6-redact-operand-of-another-option",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "const isOther = OTHER_OPTION.test(option);",
-      "replace": "const isOther = false;"
+      "find": "const isOther = isOperand || OTHER_OPTION.test(option);",
+      "replace": "const isOther = isOperand;"
     },
     {
       "id": "t6-redact-target-named-in-a-value",
@@ -844,14 +844,14 @@
       "id": "t6-redact-value-sent-without-its-quotes",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "if (startsAt(text, PIPE, block?.next ?? CLOSING.lastIndex))",
-      "replace": "if (false)"
+      "find": "      if (!piped.has(CLOSING.lastIndex)) continue;\n",
+      "replace": "      if (end > start) continue;\n"
     },
     {
       "id": "t6-redact-read-a-block-again",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "    known.set(way, block);\n",
+      "find": "    blocks.splice(after, 0, block);\n",
       "replace": ""
     },
     {
@@ -874,6 +874,146 @@
       "suite": "detector",
       "find": "found.endsWith(\"n\") && !isPrompt",
       "replace": "found.endsWith(\"n\")"
+    },
+    {
+      "id": "t6-redact-read-a-powershell-value-again",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "    for (const at of passed) ends.set(at, end);\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-doubled-quote-ends-a-powershell-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "} else if (text.startsWith(written, found + 1)) {",
+      "replace": "} else if (at < 0) {"
+    },
+    {
+      "id": "t6-redact-grave-ends-a-powershell-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "} else if (quote === '\"' && isAfterGrave(text, at, opening)) {",
+      "replace": "} else if (at < 0) {"
+    },
+    {
+      "id": "t6-redact-any-grave-escapes-in-powershell",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "return graves % 2 === 1;",
+      "replace": "return graves > 0;"
+    },
+    {
+      "id": "t6-redact-pipe-of-a-shell",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "[quotes.endInPowerShell, quotes.endOf]",
+      "replace": "[quotes.endOf]"
+    },
+    {
+      "id": "t6-redact-argument-of-a-shell",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const isPowerShell = /-item|SecureString/i.test(command.source);",
+      "replace": "const isPowerShell = false;"
+    },
+    {
+      "id": "t6-redact-trust-a-quote-before-a-semicolon",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const isInDoubt = next[1] !== undefined && text.charAt(end - 1) === \"\\\\\";",
+      "replace": "const isInDoubt = false;"
+    },
+    {
+      "id": "t6-redact-trust-a-quote-before-another",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (next === null || isInside) return",
+      "replace": "if (next === null) return"
+    },
+    {
+      "id": "t6-redact-keep-only-the-last-block",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "blocks.splice(after, 0, block);",
+      "replace": "blocks.splice(0, blocks.length, block);"
+    },
+    {
+      "id": "t6-redact-stop-at-an-unknown-operand",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "} else if (isPowerShell && option !== \"\" && startsAt(text, ANY_WORD, at)) {",
+      "replace": "} else if (at < 0) {"
+    },
+    {
+      "id": "t6-redact-stop-at-an-expression",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "} else if (isPowerShell && startsAt(text, EXPRESSION, at)) {",
+      "replace": "} else if (at < 0) {"
+    },
+    {
+      "id": "t6-redact-stop-after-a-parenthesis",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (isInParentheses && startsAt(text, CLOSING_PARENTHESES, at)) {",
+      "replace": "if (at < 0) {"
+    },
+    {
+      "id": "t6-redact-any-parenthesis-closes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (isInParentheses && startsAt(",
+      "replace": "if (startsAt("
+    },
+    {
+      "id": "t6-redact-value-that-looks-like-the-target",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "          !VALUE_OPTION.test(option) &&\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-read-past-a-separator",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "        if ((isPowerShell || count > 0) && startsAt(text, SEPARATOR, at)) break;\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-quote-of-the-text-as-an-argument",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const isLast = hasValue && quote !== undefined;",
+      "replace": "const isLast = false;"
+    },
+    {
+      "id": "t6-redact-only-one-value-of-each-option",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "  optionValues(\"command_password\", /curl/i, \"curl\", CURL_USER),\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-option-of-a-volume-in-quotes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "  optionValues(\"volume_password\", /veracrypt/i, \"veracrypt\", VOLUME_PASSWORD),\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-few-arguments",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "count < 40 &&",
+      "replace": "count < 16 &&"
+    },
+    {
+      "id": "t6-redact-search-back",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "from < searched",
+      "replace": "from < found"
     }
   ]
 }

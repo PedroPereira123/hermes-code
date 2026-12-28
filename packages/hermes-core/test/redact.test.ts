@@ -347,6 +347,26 @@ describe("secret patterns added in T6", () => {
       'ConvertTo-SecureString -AsPlainText:$true -Force:$true -String "@"'.replace("@", MARK),
     ],
     [
+      "a phrase of an item with a quote after a backslash and before a semicolon",
+      'Set-Item Env:SENHA "vento brando\\"; azul firme"',
+      'Set-Item Env:SENHA "@"'.replace("@", MARK),
+    ],
+    [
+      "a phrase sent to ConvertTo-SecureString with two quotes after backslashes",
+      'ConvertTo-SecureString "vento brando \\" \\" azul firme" -AsPlainText',
+      'ConvertTo-SecureString "@" -AsPlainText'.replace("@", MARK),
+    ],
+    [
+      "the two passwords of a command",
+      "curl -u ana:laranja47 --proxy-user 'bob:vento brando azul' https://x.test",
+      "curl -u ana:@ --proxy-user 'bob:@' https://x.test".replaceAll("@", MARK),
+    ],
+    [
+      "a phrase sent to ConvertTo-SecureString by a shell",
+      "ConvertTo-SecureString 'copo d'\\''agua brando' -AsPlainText",
+      "ConvertTo-SecureString '@' -AsPlainText".replace("@", MARK),
+    ],
+    [
       "a phrase sent to ConvertTo-SecureString",
       '"vento brando azul" | ConvertTo-SecureString -AsPlainText -Force',
       '"@" | ConvertTo-SecureString -AsPlainText -Force'.replace("@", MARK),
@@ -598,6 +618,49 @@ describe("secret patterns added in T6", () => {
     ["'", "copo d''agua brando", "' |ConvertTo-SecureString -AsPlainText"],
     ["“", "vento brando azul", "” | ConvertTo-SecureString -AsPlainText"],
     ["@'\n", "vento 'brando'\nazul", "\n'@ | ConvertTo-SecureString -AsPlainText"],
+    // The arguments before the value do not matter, whatever they are.
+    ['ConvertTo-SecureString -OutBuffer 1 -String "', "vento brando azul", '" -AsPlainText'],
+    ['ConvertTo-SecureString -SecureKey (Get-Key 1) -String "', "vento brando azul", '"'],
+    ['Set-Item -Path ("Env:SENHA") -Value "', "vento brando azul", '"'],
+    ['Set-Item -Value ("', "vento brando azul", '") -Path ("Env:SENHA")'],
+    ['Set-Item Env:SENHA -Value "', "Env:BACKUP_SENHA", '"'],
+    ['Set-Item -Value "', "Env:BACKUP_SENHA", '" -Path Env:SENHA'],
+    ["Set-Item Env:SENHA ", "laranja47", " "],
+    [
+      'Set-Item -Filter a -Include b -Exclude c -ItemType d -Type e -Encoding f -OutVariable g -ErrorAction h Env:SENHA "',
+      "vento brando azul",
+      '"',
+    ],
+    // Two grave accents are one in the value, so the quote after them ends it.
+    ['"', "vento\n\nbrando azul``", '" | ConvertTo-SecureString -AsPlainText; "fim"'],
+    ["dir\nSet-Item Env:SENHA ", "laranja47", " "],
+    ["Set-Item Env:SENHA ", ")laranja47", ""],
+    ['curl -d "flag -u ana:$x" --user "bob:', "vento brando azul", '" https://x.test'],
+    ["curl -H 'X: --user a:$b' -u ana:", "laranja47", " https://x.test"],
+    ['curl -u "$conta" --proxy-user "bob:', "vento brando azul", '" https://x.test'],
+    ["curl -d \"it's -u a\" -u ana:'", "vento brando azul", "' https://x.test"],
+    ['veracrypt /v "a /p $b.hc" /p "', "vento brando azul", '" /q'],
+    ['veracrypt /v "C:/a b/x.hc" /k "" /password "', "vento brando azul", '" /q'],
+    // In PowerShell a backslash is a character as any other, and a line can end after a pipe.
+    ['"', "vento brando\\", '" | ConvertTo-SecureString -AsPlainText -Force'],
+    ["'", "vento brando\\", "' |\n  ConvertTo-SecureString -AsPlainText -Force"],
+    ['"', 'vento ""brando"" azul\\', '" |\r\n  ConvertTo-SecureString -AsPlainText'],
+    ['"', 'vento `"brando`" azul\\', '" | ConvertTo-SecureString -AsPlainText'],
+    ['"', "vento\n\nbrando azul", '" | ConvertTo-SecureString -AsPlainText'],
+    ['"', "vento brando azul", '" `\n  | ConvertTo-SecureString -AsPlainText -Force'],
+    ['("', "vento brando azul", '") | # nota\n  ConvertTo-SecureString -AsPlainText'],
+    ["@'\n", "vento 'brando'\nazul", "\n'@ |\n  ConvertTo-SecureString -AsPlainText"],
+    ["“", "vento brando azul", "” |\n  ConvertTo-SecureString -AsPlainText"],
+    ['"', "vento brando\\", '" | Set-Item -Path Env:SENHA'],
+    ['Set-Item -Value "', "vento brando\\", '" -Path Env:SENHA'],
+    ['Set-Item -Path Env:SENHA -Value "', "vento brando\\", '" -Force'],
+    ['ConvertTo-SecureString "', "vento brando\\", '" -AsPlainText -Force'],
+    ["ConvertTo-SecureString -String '", "vento brando\\", "' -AsPlainText -Force"],
+    ['Set-Item Env:SENHA (\n  "', "vento brando azul", '")'],
+    ['"', 'vento `"brando`"', '" | ConvertTo-SecureString -AsPlainText'],
+    ['Set-Item -Value "', 'vento `"brando`"', '" -Path Env:SENHA'],
+    ['Set-Item Env:SENHA "', "vento (brando\nazul", '"; dir'],
+    ['Set-Item Env:SENHA "', "vento brando=", '"\ndir'],
     ['ConvertTo-SecureString -ErrorAction "Stop" -String "', "vento brando azul", '" -AsPlainText'],
     ['ConvertTo-SecureString -ErrorAction Stop -Force "', "vento brando azul", '"'],
     ["ConvertTo-SecureString -AsPlainText -String ", "ventobrando", " -Force"],
@@ -703,6 +766,14 @@ describe("secret patterns added in T6", () => {
     'Set-Item -Path "C:/tmp" -Value "Use Env:SENHA para ler o valor"',
     "read -rs -p 'Manual \\n Senha: ' HERMES_BACKUP_PASSPHRASE",
     '"$frase" | ConvertTo-SecureString -AsPlainText',
+    'Set-Item Env:SENHA -Value "$frase" ;Write-Output "texto comum"',
+    'Set-Item Env:SENHA (Read-Host "Texto comum")',
+    JSON.stringify({ linha: "Set-Item Env:SENHA $frase ", nome: "Ana Maria" }),
+    'Set-Item -Path Env:PATH -Value "Env:SENHA"; Write-Output "texto comum"',
+    'curl https://x.test -d "texto -u comum"; curl -u "$conta" https://x.test',
+    '"texto comum aqui" | Set-Content nota.txt; Set-Item Env:SENHA $frase',
+    'Write-Output "texto comum aqui"\nConvertTo-SecureString $frase -AsPlainText',
+    '"texto comum aqui" | Out-Null; $frase | ConvertTo-SecureString -AsPlainText',
     "setx SENHA && echo pronto",
     'Set-Item Env:SENHA (Read-Host "Senha dos backups")',
     'curl -s https://x.test\n-u "nome: valor comum aqui"',
@@ -820,20 +891,46 @@ describe("secret patterns added in T6", () => {
     "ConvertTo-SecureString @'\n",
     "@'\n",
     "'a' | ConvertTo-SecureString ",
+    "'a' |\n\n\n ConvertTo-SecureString ",
+    "ConvertTo-SecureString 'a\\'' ",
+    'ConvertTo-SecureString "a""',
+    'ConvertTo-SecureString \\"a ',
     "Set-Item Env:SENHA ",
+    "Set-Item Env:SENHA @'\n",
+    'Set-Item Env:SENHA "a" -b "c" ',
+    'Set-Item "a" ',
+    'curl "a" -u ',
+    "curl a'b ",
+    'veracrypt "a" ',
+    "(",
+    "Set-Item -a (b ",
+    'Set-Item """" ',
+    `ConvertTo-SecureString "${'""'.repeat(40)} `,
     "Set-Item ",
     "senha=@'\n",
     "senha: |\n  a\n",
     "glpat-",
     "https://discord.com/api/webhooks/1/",
-  ])("reads 120000 characters of %j in less than 500 ms", (unit) => {
+  ])("reads 120000 characters of %j in less than 500 ms", (unit) => readsInTime(unit));
+
+  it("reads two blocks of PowerShell once, however many commands the first one has", () => {
+    readsInTime("Set-Item Env:SENHA @'\n", "vento brando\n'@ -ErrorVariable @'\nsaida\n'@");
+    readsInTime(`Set-Item Env:SENHA @'\n${"a\n".repeat(40)}'@ -b @"\n${"a\n".repeat(40)}"@\n`);
+  });
+
+  it("reads the quotes of PowerShell once, however many are doubled", () => {
+    readsInTime('""', " | Set-Item Env:SENHA");
+    readsInTime('""', 'a" "b" | Set-Item Env:SENHA');
+  });
+
+  function readsInTime(unit: string, last = ""): void {
     // A small part of the text tells sooner when the time does not follow the length.
     for (const [size, limit] of [
       [BRIEFING_MAX_CHARS / 16, 200],
       [BRIEFING_MAX_CHARS / 4, 300],
       [BRIEFING_MAX_CHARS, 500],
     ] as const) {
-      const text = unit.repeat(Math.ceil(size / unit.length));
+      const text = unit.repeat(Math.ceil(size / unit.length)) + last;
       // Another program can only make a reading slower, so a slow one is tried again.
       let elapsed = limit;
       for (let attempt = 0; attempt < 3 && elapsed >= limit; attempt += 1) {
@@ -847,5 +944,5 @@ describe("secret patterns added in T6", () => {
       }
       NodeAssert.ok(elapsed < limit, `${size} characters took ${Math.round(elapsed)} ms`);
     }
-  });
+  }
 });
