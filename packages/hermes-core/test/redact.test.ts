@@ -366,7 +366,7 @@ describe("secret patterns added in T6", () => {
     [
       "the passwords of two commands with tabs that a string has",
       'curl -u ana:ventoazul;curl\\t-u\\t\\"bob:cobre cinza firme\\" https://x.test',
-      `curl -u ana:${MARK};${MARK}\\t\\"bob:${MARK}\\" https://x.test`,
+      `curl -u ana:${MARK};${MARK}\\" https://x.test`,
     ],
     [
       "a password that ends with a backslash, and not what comes after it",
@@ -401,7 +401,7 @@ describe("secret patterns added in T6", () => {
     [
       "the passwords of two options, with the quotes after a tab that a string has",
       'curl -u ana:ventoazul47\\t--proxy-user\\t\\"bob:cobre cinza firme\\" https://x.test',
-      `curl -u ana:${MARK}\\t\\"bob:${MARK}\\" https://x.test`,
+      `curl -u ana:${MARK}\\" https://x.test`,
     ],
     [
       "the passwords of two options with a tab that a string has",
@@ -842,6 +842,39 @@ describe("secret patterns added in T6", () => {
     ["gh auth --token ", "ventoazul47", " -h x"],
     ['app --api-key "', "ventoazul47", '" -x'],
     ["app --client-secret='", "vento brando azul", "' -x"],
+    ["app --secret-key ", "ventoazul47", " -x"],
+    ['app --secret-key "', "vento brando azul", '" -x'],
+    ['secretKey: "', "ventoazulforte", '"'],
+    ['export API_KEY="', "vento brando azul", '"'],
+    ["docker run -e CLIENT_SECRET='", "vento brando azul", "' x"],
+    ['$env:GITHUB_TOKEN = "', "vento brando azul", '"'],
+    ['API_KEY = "', "vento brando azul", '"'],
+    ['API_KEY: "', "vento brando azul", '"'],
+    ['"CLIENT_SECRET" : "', "vento brando azul", '", x'],
+    ['process.env.API_KEY = "', "vento brando azul", '";'],
+    ['$env:api_key = "', "vento brando azul", '"'],
+    ["import.meta.env.TOKEN_DO_BANCO = '", "vento brando azul", "';"],
+    ["mysql --password ", "vento4;brando", " -u ana"],
+    ['process.env.API_KEY || "', "vento brando azul", '";'],
+    ["process.env.SENHA ??= '", "vento brando azul", "';"],
+    ['os.environ.get("API_KEY", "', "vento brando azul", '")'],
+    ['os.getenv("API_KEY", "', "vento brando azul", '")'],
+    ['Deno.env.set("API_KEY", "', "vento brando azul", '");'],
+    ['env::set_var("API_KEY", "', "vento brando azul", '");'],
+    ['System.setProperty("API_KEY", "', "vento brando azul", '");'],
+    ['const API_KEY: string = "', "vento brando azul", '";'],
+    ['API_KEY: str = "', "vento brando azul", '"'],
+    ['API_KEY := "', "vento brando azul", '"'],
+    ['SENHA_DO_BANCO="', "vento brando azul", '"'],
+    ["DB_PASSWORD_PROD: '", "vento brando azul", "'"],
+    ['export SECRET_KEY_BASE="', "vento brando azul", '"'],
+    ['API_KEY ?= "', "vento brando azul", '"'],
+    ['SENHA ?= "', "vento brando azul", '"'],
+    ['process.env[ "API_KEY" ] = "', "vento brando azul", '";'],
+    ['[Environment]::SetEnvironmentVariable( "API_KEY" , "', "vento brando azul", '", "User" )'],
+    ["SetEnvironmentVariable(\n  'API_KEY',\n  '", "vento brando azul", "',\n  'User')"],
+    ['definir( "SENHA", "', "vento brando azul", '" )'],
+    ['os.environ.setdefault("API_KEY", "', "vento brando azul", '")'],
     ['curl -u "ana":"', "vento brando azul", '" https://x.test'],
     ['${env:API_KEY} = "', "ventoazul47", '"'],
     ["process.env['API_KEY'] = '", "ventoazul47", "';"],
@@ -1022,6 +1055,10 @@ describe("secret patterns added in T6", () => {
     ["Set-Item Env:SENHA -Value ", "laranja\\t-Force", ""],
     ["setx SENHA ", "vento123\\t-Force", " /M"],
     ["setx SENHA ", "vento123\\t'firme", " /M"],
+    ["setx SENHA ", 'vento123\\t\\"firme', " /M"],
+    ["curl.exe -u ana:", 'laranja\\t\\"violaforte', " https://x.test"],
+    ["curl.exe -u ana:", 'laranja\\\\t\\\\\\"violaforte', " https://x.test"],
+    ["app --api-key ", 'laranja47\\t\\"violaforte', " -x"],
     ['"', "‘vento brando azul\\", '" | ConvertTo-SecureString -AsPlainText'],
     ["'", "“vento brando azul\\", "' | Set-Item Env:SENHA"],
     ["curl -u ana:", "laranja\\t-Force", " https://x.test"],
@@ -1030,13 +1067,24 @@ describe("secret patterns added in T6", () => {
     NodeAssert.equal(redact(before + secret + after), before + MARK + after);
   });
 
-  it.each(['"', "'"])("leaves the argument in %j after a password and an escaped tab", (quote) => {
-    const line = (secret: string) =>
-      `curl -u ana:${secret}\t${quote}X-Nota: texto comum${quote} https://x.test`;
+  // The quotes stay, because the text around them needs both. The word next to them can be a part
+  // of the password, when what looks like a string of JSON is a command.
+  it.each(['"', "'"])("leaves the quotes %j after a password and an escaped tab", (quote) => {
+    const line = (secret: string, name: string) =>
+      `curl -u ana:${secret}\t${quote}${name} texto comum${quote} https://x.test`;
     for (const layers of [1, 2]) {
-      const text = (secret: string) => nested({ linha: line(secret), nome: "Ana" }, layers);
-      NodeAssert.equal(redact(text("ventoazul47\t-H")), text(MARK));
+      const text = (secret: string, name: string) =>
+        nested({ linha: line(secret, name), nome: "Ana" }, layers);
+      NodeAssert.equal(redact(text("ventoazul47\t-H", "X-Nota:")), text(MARK, MARK));
     }
+  });
+
+  it("removes both parts of a password with a backslash, a letter, and a quote in it", () => {
+    const command = String.raw`curl.exe -H "Hora: 10" -u ana:laranja\t\"violaforte https://x.test`;
+    NodeAssert.equal(
+      redact(command),
+      String.raw`curl.exe -H "Hora: 10" -u ana:${MARK}\t\"${MARK} https://x.test`,
+    );
   });
 
   // In a string nothing tells such a tab from that, so the options after it go too, once read.
@@ -1056,6 +1104,21 @@ describe("secret patterns added in T6", () => {
     "setx MAX_TOKENS 40960000",
     'if (process.env["API_KEY"] === "um texto comum") sair();',
     "setx TOKENIZERS_PARALLELISM desativado",
+    'const INVALID_TOKEN = "O texto que aparece na tela";',
+    'if (API_KEY === "um texto comum") sair();',
+    'if (process.env.API_KEY === "um texto comum" || x) sair();',
+    "setx TOKEN_COUNT 40960000",
+    'export API_KEY="..."',
+    'const env = { API_KEY: "token" };',
+    'process.env.API_KEY = "curta";',
+    "Set-Item Env:TOKEN_LIMIT 40960000",
+    'process.env["TOKEN_TYPE"] = "Bearer comum";',
+    '{"name":"MAX_TOKEN_COUNT","value":"40960000","nome":"Ana Lima"}',
+    'TOKEN_LABEL="O texto que aparece na tela"',
+    'const PASSWORD_ERROR_MESSAGE = "O texto que aparece na tela";',
+    'SENHA_INVALIDA: "O texto que aparece na tela"',
+    "setx SECRET_NAME cofre-principal",
+    "app --secret-key recebe a chave",
     "app --max-tokens 40960000 --tokenizer modelo47grande",
     'app.option("--token", "o texto que descreve")',
     'expect(texto).toBe("token=um texto comum")',

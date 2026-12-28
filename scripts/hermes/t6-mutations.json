@@ -662,7 +662,7 @@
       "id": "t6-redact-any-list-as-arguments",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(?<=\\\\w\\\\(\\\\\\\\{0,7}[\"'][\\\\w-]{0,40})",
+      "find": "(?<=\\\\w\\\\(${GAP}{0,16}\\\\\\\\{0,7}[\"'][\\\\w-]{0,40})",
       "replace": ""
     },
     {
@@ -1390,8 +1390,8 @@
       "id": "t6-redact-hide-each-glued-option-again",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "else if (value.end > hidden) yield* wordSpans(name, text, value.start, value.end);",
-      "replace": "else yield* wordSpans(name, text, value.start, value.end);"
+      "find": "else if (value.end > hidden) yield* wordSpans(name, text, quotes, value.start, value.end);",
+      "replace": "else yield* wordSpans(name, text, quotes, value.start, value.end);"
     },
     {
       "id": "t6-redact-option-after-a-tab-in-a-value",
@@ -1502,8 +1502,78 @@
       "id": "t6-redact-option-after-a-tab-ends-the-word",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(?<!\\\\)(?:\\\\t(?=\\\\\"|')",
-      "replace": "(?<!\\\\)(?:\\\\t(?=-Force|\\\\\"|')"
+      "find": "const end = /\\s|",
+      "replace": "const end = /\\s|\\\\t(?=-Force)|"
+    },
+    {
+      "id": "t6-redact-quotes-after-a-tab-that-go-too",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "isInString ? word.matchAll(TAB_AND_QUOTE) : []",
+      "replace": "[]"
+    },
+    {
+      "id": "t6-redact-tab-and-a-quote-that-are-the-password",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "isInString ? word.matchAll(TAB_AND_QUOTE) : []",
+      "replace": "word.matchAll(TAB_AND_QUOTE)"
+    },
+    {
+      "id": "t6-redact-password-after-a-tab-and-a-quote",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "  yield* parts(from, word.length);",
+      "replace": "  if (from === 0) yield* parts(from, word.length);"
+    },
+    {
+      "id": "t6-redact-quotes-after-a-tab-in-two-strings",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "|\\\\{2}t(?:\\\\{3}\"|')",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-secret-key-option",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:api|private|access|secret)[_-]?key)\";",
+      "replace": "(?:api|private|access)[_-]?key)\";"
+    },
+    {
+      "id": "t6-redact-secret-key-name",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:api|private|access|secret)[_-]?key)$/i",
+      "replace": "(?:api|private|access)[_-]?key)$/i"
+    },
+    {
+      "id": "t6-redact-phrase-in-a-variable-of-powershell",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:env[:.]${VARIABLE}\\\\}?|",
+      "replace": "(?:env[:.]${VARIABLE}\\\\}|"
+    },
+    {
+      "id": "t6-redact-phrase-in-a-key-of-the-environment",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "|ERROR))${CAPITALS}${QUOTE_OF_NAME}",
+      "replace": "|ERROR))SENHA${QUOTE_OF_NAME}"
+    },
+    {
+      "id": "t6-redact-label-of-a-key-of-the-environment",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "|name|label|title",
+      "replace": "|title"
+    },
+    {
+      "id": "t6-redact-signs-in-the-value-of-an-option",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "hasSigns ? ",
+      "replace": "true ? "
     },
     {
       "id": "t6-redact-count-only-some-backslashes",
@@ -1628,8 +1698,8 @@
       "id": "t6-redact-variable-that-tells-what-it-is-for",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(?:_[\\\\w-]{0,40})?`;",
-      "replace": "`;"
+      "find": "(?![\\\\w-]))[\\\\w-]{0,40})?`;",
+      "replace": "(?![\\\\w-]))[\\\\w-]{0,40}){0}`;"
     },
     {
       "id": "t6-redact-option-of-a-key",
@@ -1642,29 +1712,29 @@
       "id": "t6-redact-variable-of-the-environment-by-function",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "needed: new RegExp(`${NAMED}|EnvironmentVariable`, \"i\"),",
+      "find": "needed: new RegExp(`${NAMED}|${SETTER}`, \"i\"),",
       "replace": "needed: SOME_NAME,"
     },
     {
       "id": "t6-redact-any-function-with-the-name-of-a-key",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "|(?<=EnvironmentVariable\\\\(",
+      "find": "|(?<=${SETTER}\\\\(",
       "replace": "|(?<=\\\\w\\\\("
     },
     {
       "id": "t6-redact-pair-with-the-name-of-a-key",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(?<=[\"'\\`\\\\s:])(?:[A-Z0-9_]{0,40}(?:${ENVIRONMENT_KEYWORD.source})",
-      "replace": "(?<=[\"'\\`\\\\s:])(?:[A-Z0-9_]{0,40}(?:PASSWORD|SENHA)"
+      "find": "(?<=[\"'\\`\\\\s:])(?:${CAPITALS}`",
+      "replace": "(?<=[\"'\\`\\\\s:])(?:[A-Z0-9_]{0,40}(?:PASSWORD|SENHA)`"
     },
     {
       "id": "t6-redact-text-with-a-key-in-small-letters",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(?:_[A-Z0-9_]{0,40})?=(?!\\\\\\\\{0,7}[\"'\\`])`,\n      \"g\",",
-      "replace": "(?:_[A-Z0-9_]{0,40})?=(?!\\\\\\\\{0,7}[\"'\\`])`,\n      \"gi\","
+      "find": "${CAPITALS}=(?!\\\\\\\\{0,7}[\"'\\`])`, \"g\"",
+      "replace": "${CAPITALS}=(?!\\\\\\\\{0,7}[\"'\\`])`, \"gi\""
     },
     {
       "id": "t6-redact-user-with-another-quote",
@@ -1709,20 +1779,6 @@
       "replace": "const pipe = beforePipe(end);"
     },
     {
-      "id": "t6-redact-quoted-argument-after-a-tab",
-      "target": "packages/hermes-core/src/redact.ts",
-      "suite": "detector",
-      "find": "|(?<!\\\\)(?:\\\\t(?=\\\\\"|')|\\\\{2}t(?=\\\\{3}\"|')|\\\\{4}t(?=\\\\{7}\"|'))/g",
-      "replace": "/g"
-    },
-    {
-      "id": "t6-redact-tab-and-a-quote-that-are-the-password",
-      "target": "packages/hermes-core/src/redact.ts",
-      "suite": "detector",
-      "find": ", at) && !isInString(at)) return at + 1;",
-      "replace": ", at) && false) return at + 1;"
-    },
-    {
       "id": "t6-redact-user-in-a-variable",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
@@ -1761,29 +1817,141 @@
       "id": "t6-redact-variable-in-brackets",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "|env(?:iron)?\\\\[\\\\\\\\{0,7}[\"']${VARIABLE}\\\\\\\\{0,7}[\"']\\\\])",
+      "find": "|env(?:iron)?\\\\[${GAP}{0,16}\\\\\\\\{0,7}[\"']${VARIABLE}\\\\\\\\{0,7}[\"']${GAP}{0,16}\\\\])",
       "replace": ")"
+    },
+    {
+      "id": "t6-redact-value-when-a-variable-has-none",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "|(?:\\\\|\\\\||\\\\?\\\\?)=?)${BLANK}{0,8}`,",
+      "replace": ")${BLANK}{0,8}`,"
+    },
+    {
+      "id": "t6-redact-key-with-a-type",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "|:(?:${SPACES}?[\\\\w.<>|]{1,40}${SPACES}?=(?!=))?)${BLANK}",
+      "replace": "|:)${BLANK}"
+    },
+    {
+      "id": "t6-redact-key-with-a-sign-before-the-equals",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:[:?+]?=(?!=)|:(?:${SPACES}?[",
+      "replace": "(?:=(?!=)|:(?:${SPACES}?["
+    },
+    {
+      "id": "t6-redact-password-with-a-sign-before-the-equals",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "`(?:[:?+]=|={1,3}>?|",
+      "replace": "`(?::=|={1,3}>?|"
+    },
+    {
+      "id": "t6-redact-variable-by-any-function",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "|env(?:iron)?\\\\.[gs]et|setdefault|set_var|setProperty)\"",
+      "replace": "|setdefault)\""
+    },
+    {
+      "id": "t6-redact-short-value-of-a-key",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (end - start < shortest) continue;",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-setting-that-is-no-secret",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "`(?:_(?!(?:[\\\\w-]{0,40}_)?(?:${settings})(?![\\\\w-]))",
+      "replace": "`(?:_"
+    },
+    {
+      "id": "t6-redact-setting-in-capitals",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "purpose(SETTINGS.toUpperCase())",
+      "replace": "purpose(SETTINGS)"
+    },
+    {
+      "id": "t6-redact-message-with-the-name-of-a-key",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?![A-Z0-9_]{0,40}?(?:INVALID|MISSING|EXPIRED|UNKNOWN|ERROR))",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-comparison-with-a-key",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:[:?+]?=(?!=)|:(?:${SPACES}?[",
+      "replace": "(?:===|[:?+]?=(?!=)|:(?:${SPACES}?["
+    },
+    {
+      "id": "t6-redact-key-with-a-colon",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:[:?+]?=(?!=)|:(?:${SPACES}?[",
+      "replace": "(?:[:?+]?=(?!=)|::(?:${SPACES}?["
+    },
+    {
+      "id": "t6-redact-variable-of-a-member",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:env[:.]${VARIABLE}",
+      "replace": "(?:env:${VARIABLE}"
+    },
+    {
+      "id": "t6-redact-blank-in-the-brackets",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:iron)?\\\\[${GAP}{0,16}",
+      "replace": "(?:iron)?\\\\["
+    },
+    {
+      "id": "t6-redact-blank-before-the-name-of-a-variable",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "${SETTER}\\\\(${GAP}{0,16}",
+      "replace": "${SETTER}\\\\("
+    },
+    {
+      "id": "t6-redact-blank-before-the-name-of-a-password",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?<=\\\\w\\\\(${GAP}{0,16}",
+      "replace": "(?<=\\\\w\\\\("
+    },
+    {
+      "id": "t6-redact-line-after-the-name-of-a-variable",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "[\"']${GAP}{0,16},${GAP}{0,16}` +",
+      "replace": "[\"']${SPACES}{0,8},${SPACES}{0,8}` +"
     },
     {
       "id": "t6-redact-variable-in-braces",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(?:env:${VARIABLE}\\\\}|",
-      "replace": "(?:"
+      "find": "(?:env[:.]${VARIABLE}\\\\}?|",
+      "replace": "(?:env[:.]${VARIABLE}|"
     },
     {
       "id": "t6-redact-comparison-is-an-assignment",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "${BLANK}{0,8}=(?!=)${BLANK}",
-      "replace": "${BLANK}{0,8}={1,3}${BLANK}"
+      "find": "(?:[:?+]?=(?!=)|(?:\\\\|\\\\|",
+      "replace": "(?:={1,3}|(?:\\\\|\\\\|"
     },
     {
       "id": "t6-redact-option-of-a-key-with-a-common-word",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "    LIKE_A_PASSWORD,\n  ),\n  // `${env:",
-      "replace": "    WORD,\n  ),\n  // `${env:"
+      "find": "    LIKE_A_PASSWORD,\n  ),\n  // `$env:",
+      "replace": "    WORD,\n  ),\n  // `$env:"
     },
     {
       "id": "t6-redact-quote-and-comment-in-a-value",
