@@ -396,8 +396,8 @@
       "id": "t6-redact-label-as-passphrase",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "if (isLabel && name",
-      "replace": "if (false && name"
+      "find": "if (isLabel && /^",
+      "replace": "if (false && /^"
     },
     {
       "id": "t6-redact-keep-connection-ticket",
@@ -515,7 +515,7 @@
       "id": "t6-redact-label-past-the-quote",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "!value.includes(quote) && INSTRUCTION",
+      "find": "!value.includes(quote ?? typographic) && INSTRUCTION",
       "replace": "INSTRUCTION"
     },
     {
@@ -643,6 +643,34 @@
       "suite": "detector",
       "find": "isLineEnd && (reach === \"line\" || startsAt(text, BLANK_LINE, at))",
       "replace": "isLineEnd && reach === \"line\""
+    },
+    {
+      "id": "t6-redact-only-plain-announcements",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "    if (nextSpace(start) >= end && PLAIN.test(before)) continue;",
+      "replace": "    if (!PLAIN.test(before)) continue;"
+    },
+    {
+      "id": "t6-redact-apostrophe-closes-the-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "/’(?![\\p{L}\\d])|",
+      "replace": "/’|"
+    },
+    {
+      "id": "t6-redact-any-list-as-arguments",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?<=\\\\w\\\\(\\\\\\\\{0,7}[\"'][\\\\w-]{0,40})",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-read-a-line-of-windows-again",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "        announced.lastIndex = end;\n",
+      "replace": ""
     }
   ]
 }

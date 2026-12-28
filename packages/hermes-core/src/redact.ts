@@ -9,7 +9,9 @@ interface SecretSpan {
   readonly end: number;
 }
 /** Every finder reads the text once, in time proportional to its length, whatever it holds. */
-type SecretFinder = (text: string) => Iterable<SecretSpan>;
+type SecretFinder = (text: string, endOfQuoted: QuoteReader) => Iterable<SecretSpan>;
+/** Where the value after a quote with so many backslashes ends. */
+type QuoteReader = (start: number, quote: string, slashes: number) => number;
 
 /**
  * The first group of a pattern, when it has one, is context that stays. Every match must have one
@@ -25,16 +27,18 @@ const byPattern = (name: string, pattern: RegExp, needed?: ReadonlyArray<string>
   };
 
 /**
- * Tells where `pattern` next matches at or after a position, or the length of the text. Positions
- * may only grow, so all the calls together read the text once.
+ * Tells where `pattern` next matches at or after a position, or the length of the text. While the
+ * positions grow, all the calls together read the text once.
  */
 function forward(text: string, pattern: RegExp): (from: number) => number {
   let found = -1;
+  let asked = 0;
   return (from) => {
-    if (found < from) {
+    if (found < from || from < asked) {
       pattern.lastIndex = from;
       found = pattern.exec(text)?.index ?? text.length;
     }
+    asked = from;
     return found;
   };
 }
@@ -109,7 +113,7 @@ const layersOf = (slashes: number): number => Math.floor(Math.log2(slashes + 1))
  * Tells where quoted values end. A quote inside a value is written as `\"`, `""`, `'\''`, or
  * `` `" ``, and any of these can also be the end, when no other quote follows.
  */
-function quoteReader(text: string) {
+function quoteReader(text: string): QuoteReader {
   // Reading goes on in the same way after the same quote, wherever it began. So what one reading
   // finds answers the ones that reach any of its quotes, and none of them reads a part again.
   const known = new Map<string, Map<number, number>>();
@@ -213,7 +217,7 @@ const isPlaceholder = (text: string, start: number, slashes: number): boolean =>
  * value that starts with `$`, `<`, `[`, or `{` is a placeholder and survives, and so does code that
  * reads the secret from somewhere else.
  */
-const assignments: SecretFinder = function* (text) {
+const assignments: SecretFinder = function* (text, endOfQuoted) {
   const assignment =
     /(?<![\w$.-])([\w$.-]+)(\\{0,7}["'`]?([ \t]*)(:=|[:=])[ \t]*(?:(\\{0,7})(["'`]))?)/g;
   const nextEnd = forward(text, /[\s"'`;]/g);
@@ -221,7 +225,6 @@ const assignments: SecretFinder = function* (text) {
   const nextDigit = forward(text, /\d/g);
   const nextSymbol = forward(text, /[-+/!@#%^&*~]/g);
   const nextRandom = forward(text, /[A-Z0-9%+/-]/g);
-  const endOfQuoted = quoteReader(text);
 
   const secretAt = (match: RegExpExecArray, start: number): Omit<SecretSpan, "start"> | null => {
     const [, key = "", operator = "", space, sign, slashes = "", quote] = match;
@@ -290,10 +293,10 @@ const argument = (
   bare: RegExp,
   needed: ReadonlyArray<string>,
 ): SecretFinder =>
-  function* (text) {
+  function* (text, endOfQuoted) {
     if (!needed.some((part) => text.includes(part))) return;
-    const endOfQuoted = quoteReader(text);
-    for (const match of text.matchAll(before)) {
+    const announced = new RegExp(before);
+    for (let match = announced.exec(text); match !== null; match = announced.exec(text)) {
       let start = match.index + match[0].length;
       let [, slashes = "", quote] = match;
       OPENING.lastIndex = start;
@@ -304,7 +307,10 @@ const argument = (
       }
       if (isPlaceholder(text, start, slashes.length)) continue;
       let end = quote === undefined ? undefined : endOfQuoted(start, quote, slashes.length);
-      if (end === undefined && startsAt(text, bare, start)) end = bare.lastIndex;
+      if (end === undefined && startsAt(text, bare, start)) {
+        end = bare.lastIndex;
+        announced.lastIndex = end;
+      }
       if (end !== undefined && end > start) yield { name, start, end };
     }
   };
@@ -327,26 +333,64 @@ const puttyKey: SecretFinder = function* (text) {
 const INSTRUCTION =
   /^\s*(?:informe|digite|insira|escolha|crie|confirme|repita|type|enter|choose|create|confirm|repeat)[ \t].*?(?<![a-zà-ÿ])(?:senha|frase|pass(?:word|phrase))(?![a-zà-ÿ])/i;
 
+/** What closes each typographic quote. An apostrophe before a letter is part of the value. */
+const TYPOGRAPHIC: ReadonlyMap<string, RegExp> = new Map([
+  ...["“", "”", "„"].map((open) => [open, /[“”"]|\r?\n[ \t]*(?:\r?\n|$)/g] as const),
+  ["‘", /’(?![\p{L}\d])|\r?\n[ \t]*(?:\r?\n|$)/gu],
+  ["«", /»|\r?\n[ \t]*(?:\r?\n|$)/g],
+]);
+
+const NAMED = "(?:PASSPHRASE|PASSWORD|PASSWD|SENHA|[Pp]ass(?:word|wd|[Pp]hrase)|[Ss]enha)";
+const SPACES = "[ \\t\\u00a0]";
+const QUOTE_OF_NAME = "\\\\{0,7}[\"'`]?";
+/** The ways to give a quoted value to a name. */
+const ANNOUNCEMENTS = [
+  // `"name": "SENHA", "value": "`.
+  `${NAMED}${QUOTE_OF_NAME}${SPACES}{0,8},?\\s{0,40}${QUOTE_OF_NAME}[Vv]alue${QUOTE_OF_NAME}` +
+    `${SPACES}{0,8}[:=]${SPACES}{0,8}`,
+  // `senha: "`, `senha === "`, `**Senha:** "`, `senha do cofre: "`, `senha: string = "`, `senha = ("`.
+  `${NAMED}(?:(?:${SPACES}{1,3}[\\wÀ-ÿ()]{1,20}){1,4}|${QUOTE_OF_NAME})[*_]{0,2}${SPACES}{0,8}` +
+    `(?::=|={1,3}>?|[:：](?:${SPACES}?[\\w.<>|]{1,40}${SPACES}?=)?)[*_]{0,2}${SPACES}{0,8}` +
+    `(?:\\r?\\n${SPACES}{0,16})?(?:[([@*_]|[rbfuRBFU](?=\\\\{0,7}["'])){0,3}`,
+  // `SetEnvironmentVariable("SENHA", "`.
+  `(?<=\\w\\(\\\\{0,7}["'][\\w-]{0,40})${NAMED}\\\\{0,7}["']${SPACES}{0,8},${SPACES}{0,8}`,
+  // `setx SENHA "`, `--password "`.
+  `(?<=(?:\\bsetx?${SPACES}{1,8}(?:/[mM]${SPACES}{1,8})?|(?<![\\w-])--?)[\\w-]{0,40})${NAMED}${SPACES}{1,8}`,
+];
+
+const PLAIN = new RegExp(
+  `^${NAMED}\\\\{0,7}["']?[ \\t]{0,8}(?::=|[:=])[ \\t]{0,8}\\\\{0,7}["'\`]$`,
+);
+
 /**
- * A phrase has spaces, so only its quotes tell where it ends. A name in capitals is a variable of
- * the environment. Under any other name, an instruction that asks for a password is a label.
+ * Only the quotes tell where a phrase ends. A name in capitals is a variable of the environment.
+ * Under any other name, an instruction that asks for a password is a label.
  */
-const quotedPhrases: SecretFinder = function* (text) {
-  const announced =
-    /(PASSPHRASE|PASSWORD|PASSWD|SENHA|[Pp]ass(?:word|wd|[Pp]hrase)|[Ss]enha)\\{0,7}["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}(\\{0,7})(["'`])/g;
+const quotedValues: SecretFinder = function* (text, endOfQuoted) {
+  if (!/pass(?:w|p)|senha/i.test(text)) return;
+  const announced = new RegExp(
+    `(?:${ANNOUNCEMENTS.join("|")})(?:(\\\\{0,7})(["'\`])|([“”„‘«]))`,
+    "g",
+  );
   const nextSpace = forward(text, /\s/g);
-  const endOfQuoted = quoteReader(text);
   for (let match = announced.exec(text); match !== null; match = announced.exec(text)) {
-    const [, name = "", slashes = "", quote = ""] = match;
+    const [before, slashes = "", quote, typographic = ""] = match;
     const start = announced.lastIndex;
-    const end = endOfQuoted(start, quote, slashes.length);
-    if (end === undefined || end - start < SHORTEST_VALUE) continue;
-    if (nextSpace(start) >= end) continue;
+    if (isPlaceholder(text, start, slashes.length)) continue;
+    let end: number;
+    if (quote === undefined) {
+      const closing = new RegExp(TYPOGRAPHIC.get(typographic) ?? /$/g);
+      closing.lastIndex = start;
+      end = closing.exec(text)?.index ?? text.length;
+    } else end = endOfQuoted(start, quote, slashes.length);
+    if (end - start < SHORTEST_VALUE) continue;
+    // A plain assignment of one word belongs to `assignments`, which tells code from data.
+    if (nextSpace(start) >= end && PLAIN.test(before)) continue;
     const value = text.slice(start, end);
-    if (!/\S/.test(value) || isPlaceholder(text, start, slashes.length)) continue;
+    if (!/\S/.test(value)) continue;
     // With a quote in it, the value may have ended before the word that makes it an instruction.
-    const isLabel = !value.includes(quote) && INSTRUCTION.test(value);
-    if (isLabel && name !== name.toUpperCase()) continue;
+    const isLabel = !value.includes(quote ?? typographic) && INSTRUCTION.test(value);
+    if (isLabel && /^[A-Z]?[a-z]/.test(before)) continue;
     announced.lastIndex = end;
     yield { name: "quoted_passphrase", start, end };
   }
@@ -355,7 +399,20 @@ const quotedPhrases: SecretFinder = function* (text) {
 // T6, BY-10. Each repetition is bounded or stops at a character that starts the next match, so these
 // also read the text once. A value that starts with `$`, `<`, `[`, or `{` is a placeholder.
 const T6_FINDERS: ReadonlyArray<SecretFinder> = [
-  quotedPhrases,
+  quotedValues,
+  argument(
+    "command_password",
+    /\bConvertTo-SecureString[ \t]{1,8}(?:-String[ \t]{1,8})?/g,
+    /(?!)/y,
+    ["ConvertTo-SecureString"],
+  ),
+  // In the shell of Windows the value goes up to the end of the line or of the quotes around it.
+  argument(
+    "environment_secret",
+    /\b(?:set|SET)[ \t]{1,8}(?:(\\{0,7})(["'`]))?[\w-]{0,40}(?:PASSPHRASE|PASSWORD|PASSWD|SENHA)=/g,
+    /(?!%)[^\r\n&|"'`\\]{8,}/y,
+    ["set ", "SET ", "set\t", "SET\t"],
+  ),
   argument(
     "volume_password",
     /\b(?:veracrypt|VeraCrypt|VERACRYPT)(?:\.exe)?(?:\\{0,7}["'])?[ \t][^\r\n]{0,300}?(?<=[ \t])(?:\/p|\/password|-p|--password)[ \t=]{1,8}/g,
@@ -458,10 +515,11 @@ export interface RedactionCounter {
 /** Detects known patterns: it lowers the risk but does not prove that no secret remains. */
 export function redact(text: string, counter?: RedactionCounter): string {
   let result = String(text);
+  let endOfQuoted = quoteReader(result);
   for (const find of FINDERS) {
     let clean = "";
     let from = 0;
-    for (const { start, end } of find(result)) {
+    for (const { start, end } of find(result, endOfQuoted)) {
       // What announces a secret can also be a part of the one before it.
       if (start >= from) {
         clean += result.slice(from, start) + MARK;
@@ -469,7 +527,9 @@ export function redact(text: string, counter?: RedactionCounter): string {
       }
       from = Math.max(from, end);
     }
-    if (from > 0) result = clean + result.slice(from);
+    if (from === 0) continue;
+    result = clean + result.slice(from);
+    endOfQuoted = quoteReader(result);
   }
   return result;
 }
@@ -502,7 +562,10 @@ export function findResidualSecrets(text: string): ReadonlyArray<string> {
   const names = new Set<string>();
   // Without the invisible characters two words can join, so the text is also read as it is.
   for (const reading of new Set([text.replace(INVISIBLE, ""), text])) {
-    for (const find of DETECTORS) for (const { name } of find(reading)) names.add(name);
+    const endOfQuoted = quoteReader(reading);
+    for (const find of DETECTORS) {
+      for (const { name } of find(reading, endOfQuoted)) names.add(name);
+    }
   }
   return [...names];
 }
