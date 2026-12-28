@@ -316,6 +316,16 @@ function quoteReader(text: string): QuoteReader {
   // longest run that the text has, every depth reads the same.
   const depths = /\\{4}/.test(text) ? [1, 2, 3] : /\\{2}/.test(text) ? [1, 2] : [1];
   const nextLineEnd = forward(text, /[\r\n]/g);
+  /** At each depth, the quote that ends the text around the value, when JSON goes on after it. */
+  const nextFieldEnds = ["", "\\\\", "\\\\{3}"].map((slashes) =>
+    forward(
+      text,
+      new RegExp(
+        `(?<!\\\\)${slashes}"[ \\t]*(?:,[ \\t]*${slashes}"|[}\\]](?:[\\s,}\\]"\\\\]|$)|$)`,
+        "gm",
+      ),
+    ),
+  );
 
   /** The end of a value, and how sure it is. In doubt, the rest of the line is part of it. */
   const endInLayers = (start: number, quote: string, layers: number, holder: string) => {
@@ -327,7 +337,10 @@ function quoteReader(text: string): QuoteReader {
       return { end: line.before, sureness: 1 };
     return line.at >= 0 && line.opening < 0 && startsAt(text, LAST_QUOTE, line.at)
       ? { end: line.at, sureness: 1 }
-      : { end: nextLineEnd(start), sureness: 0 };
+      : {
+          end: Math.min(nextLineEnd(start), nextFieldEnds[layers - 1]?.(start) ?? text.length),
+          sureness: 0,
+        };
   };
 
   /**
@@ -597,7 +610,8 @@ const assignments: SecretFinder = {
       const name = variable.slice(
         Math.max(...[".", "-", "$"].map((at) => variable.lastIndexOf(at))) + 1,
       );
-      if (sign !== ":" && /^[A-Z0-9_]+$/.test(name) && ENVIRONMENT_KEYWORD.test(name)) {
+      const isVariable = ENVIRONMENT_KEYWORD.test(name) && !SETTING.test(name);
+      if (sign !== ":" && /^[A-Z0-9_]+$/.test(name) && isVariable) {
         // An environment file puts no space before the sign, and there `a.b` is a plain value.
         const code =
           readsEnvironment ||
@@ -798,17 +812,21 @@ const NAMED = "(?:pass(?:word|wd|phrase)|senha)";
 /** What else an option or a variable of the environment can hold, as in `ENVIRONMENT_KEYWORD`. */
 const KEY_NAME = "(?:secret|token|(?:api|private|access|secret)[_-]?key)";
 /** What a variable tells about a secret without having it, as in `TOKEN_COUNT`. */
-const SETTINGS =
-  "count|limit|type|length|size|ttl|expiry|expires|expires_in|budget|usage|total" +
-  "|name|label|title|text|message|hint|help|error|header|prefix|pattern|regex|rules?|url";
+const SETTINGS = "count|limit|type|length|size|ttl|expiry|expires|expires_in|budget|usage|total";
+const SETTING = new RegExp(`_(?:${SETTINGS})$`, "i");
 /** What the secret is for, as in `SENHA_DO_BANCO`. */
 const purpose = (settings: string): string =>
   `(?:_(?!(?:[\\w-]{0,40}_)?(?:${settings})(?![\\w-]))[\\w-]{0,40})?`;
 const VARIABLE = `[\\w-]{0,40}?(?:${NAMED}|${KEY_NAME})${purpose(SETTINGS)}`;
 /** The same in capitals only, because in small letters it is also common in code. */
 const CAPITALS = `[A-Z0-9_]{0,40}?(?:${ENVIRONMENT_KEYWORD.source})${purpose(SETTINGS.toUpperCase())}`;
+/** The name of a text that tells about a secret, as in `INVALID_TOKEN` and `TOKEN_LABEL`. */
+const MESSAGE =
+  `[A-Z0-9_]{0,40}?(?:(?<![A-Z0-9])(?:INVALID|MISSING|EXPIRED)_(?:${ENVIRONMENT_KEYWORD.source})` +
+  `|(?:${ENVIRONMENT_KEYWORD.source})_(?:[A-Z0-9_]{0,40}_)?(?:INVALID[AO]?|MISSING|EXPIRED|ERROR|MESSAGE|LABEL|TITLE|TEXT|HINT|HELP))(?![A-Z0-9_])`;
 /** Looking for this first is much faster than any pattern that has it in the middle. */
 const SOME_NAME = new RegExp(NAMED, "i");
+const SOME_SECRET = new RegExp(`${NAMED}|${KEY_NAME}`, "i");
 const SPACES = "[ \\t\\u00a0]";
 const BLANK = `(?:${SPACES}|\\\\{1,7}t)`;
 const NEW_LINE = "(?:\\r?\\n|(?:\\\\{1,7}r)?\\\\{1,7}n)";
@@ -820,19 +838,31 @@ const NAME_QUOTE = "\\\\{0,7}[\"'“”„‘’‚‛]";
 const QUOTE_OF_NAME = "\\\\{0,7}[\"'`“”„‘’‚‛]?";
 /** A function that gives a value to a variable, or one to use when it has none. */
 const SETTER =
-  "(?:EnvironmentVariable|(?:get|put|set|stub)env|env(?:iron)?\\.[gs]et|setdefault|set_var|setProperty)";
+  "(?:EnvironmentVariable|(?:get|put|set|stub)_?env|env(?:iron)?\\.[gs]et|setdefault|set_var|setProperty|define)";
+/** What a typed language has between a name and its value. A comma can only be inside brackets. */
+const TYPE = `(?:[\\w.|&?]|${SPACES}|'static|[<\\[][\\w.|&?, ]{0,40}[>\\]]){1,60}=(?!=)`;
+/** What comes between a name and its value, and the quote that opens it. */
+const given = (equals: string): string =>
+  // `senha: "`, `**Senha:** "`, `senha do cofre: "`, `senha: string = "`, `senha = ("`.
+  `(?:(?:${SPACES}{1,3}[\\wÀ-ÿ()]{1,20}){1,4}|${QUOTE_OF_NAME}(?:[\\]}]|\\[\\w{0,8}\\])?)[*_]{0,2}${BLANK}{0,8}` +
+  `(?:[:?+]=|${equals}>?|[:：](?:${TYPE})?)[*_]{0,2}${BLANK}{0,8}` +
+  `(?:${NEW_LINE}${SPACES}{0,16}(?:-${SPACES})?)?(?:[!&][\\w!-]{1,40}${SPACES}{1,8}){0,2}(?:[([*_]${GAP}{0,16}|[rbfu$](?=\\\\{0,7}["'])|@(?=\\\\{0,7}["'](?!${SPACES}{0,8}${NEW_LINE}))){0,3}`;
+const OPENING_OF_VALUE = "(\\\\{0,7})([\"'`“”„‘’‚‛«»‹])";
 /** The ways to give a quoted value to a name. */
 const ANNOUNCED = new RegExp(
-  "(?:" +
-    // `senha: "`, `senha === "`, `**Senha:** "`, `senha do cofre: "`, `senha: string = "`, `senha = ("`.
-    `${NAMED}(?:(?:${SPACES}{1,3}[\\wÀ-ÿ()]{1,20}){1,4}|${QUOTE_OF_NAME}[\\]}]?)[*_]{0,2}${BLANK}{0,8}` +
-    `(?:[:?+]=|={1,3}>?|[:：](?:${SPACES}?[\\w.<>|]{1,40}${SPACES}?=)?)[*_]{0,2}${BLANK}{0,8}` +
-    `(?:${NEW_LINE}${SPACES}{0,16}(?:-${SPACES})?)?(?:[!&][\\w!-]{1,40}${SPACES}{1,8}){0,2}(?:[([*_]${GAP}{0,16}|[rbfu$](?=\\\\{0,7}["'])){0,3}` +
+  // `senha === "` also tells the password.
+  `(?:${NAMED}${given("={1,3}")}` +
     // `SetEnvironmentVariable("SENHA", "`.
     `|(?:(?<=\\w\\(${GAP}{0,16}\\\\{0,7}["'][\\w-]{0,40})${NAMED}` +
-    `|(?<=${SETTER}\\(${GAP}{0,16}\\\\{0,7}["'])${VARIABLE})\\\\{0,7}["']${GAP}{0,16},${GAP}{0,16}` +
-    ")(\\\\{0,7})([\"'`“”„‘’‚‛«»‹])",
+    `|(?<=${SETTER}\\(${GAP}{0,16}\\\\{0,7}["'])${VARIABLE})\\\\{0,7}["']${GAP}{0,16},${GAP}{0,16})` +
+    OPENING_OF_VALUE,
   "gi",
+);
+/** The same for a variable of the environment. The name of a message is not the one of a secret. */
+const VARIABLE_IN_CAPITALS = `${WORD_START}(?!${MESSAGE})${CAPITALS}`;
+const ANNOUNCED_VARIABLE = new RegExp(
+  VARIABLE_IN_CAPITALS + given("=(?!=)") + OPENING_OF_VALUE,
+  "g",
 );
 /** A plain assignment, which `assignments` also reads. */
 const PLAIN = new RegExp(
@@ -844,10 +874,10 @@ const PLAIN = new RegExp(
  * Only the quotes tell where a phrase ends. A name in capitals is a variable of the environment.
  * Under any other name, an instruction that asks for a password is a label.
  */
-const quotedValues: SecretFinder = {
-  needed: new RegExp(`${NAMED}|${SETTER}`, "i"),
+const quotedValues = (needed: RegExp, pattern: RegExp): SecretFinder => ({
+  needed,
   *find(text, quotes) {
-    const announced = new RegExp(ANNOUNCED);
+    const announced = new RegExp(pattern);
     const nextSpace = forward(text, /\s/g);
     for (let match = announced.exec(text); match !== null; match = announced.exec(text)) {
       const [before, slashes = "", quote = ""] = match;
@@ -866,7 +896,7 @@ const quotedValues: SecretFinder = {
       yield { name: "quoted_passphrase", start, end };
     }
   },
-};
+});
 
 /** One character as a text means it, inside `layers` of JSON. It is empty where one of these ends. */
 function decoded(
@@ -956,10 +986,10 @@ function blockReader(text: string): (at: number) => Block | null {
 }
 
 const powerShellBlocks: SecretFinder = {
-  needed: SOME_NAME,
+  needed: SOME_SECRET,
   *find(text, quotes) {
     if (!text.includes("@")) return;
-    const header = new RegExp(`${NAMED}[ \\t]{0,8}=[ \\t]{0,8}(?=@\\\\{0,7}["'“”„‘’‚‛])`, "gi");
+    const header = new RegExp(`${VARIABLE}[ \\t]{0,8}=[ \\t]{0,8}(?=@\\\\{0,7}["'“”„‘’‚‛])`, "gi");
     while (header.exec(text) !== null) {
       const block = quotes.blockAt(header.lastIndex);
       if (block === null) continue;
@@ -973,11 +1003,11 @@ const powerShellBlocks: SecretFinder = {
 
 /** A block of YAML has the empty lines and the ones that are as far in as its first one. */
 const yamlBlocks: SecretFinder = {
-  needed: SOME_NAME,
+  needed: SOME_SECRET,
   *find(text) {
     if (!/[|>]/.test(text)) return;
     const header = new RegExp(
-      `(?<![\\w$.-])[\\w-]{0,40}?${NAMED}${QUOTE_OF_NAME}:[ \\t]{1,8}(?:[!&][\\w!-]{1,40}[ \\t]{1,8}){0,2}` +
+      `(?<![\\w$.-])${VARIABLE}${QUOTE_OF_NAME}:[ \\t]{1,8}(?:[!&][\\w!-]{1,40}[ \\t]{1,8}){0,2}` +
         `[|>][-+]?(\\d?)[-+]?[ \\t]{0,8}(?:#[^\\r\\n\\\\]{0,200})?(${NEW_LINE})`,
       "gi",
     );
@@ -1546,18 +1576,6 @@ const COMMANDS: ReadonlyArray<SecretFinder> = [
     NO_BARE_VALUE,
     SHORTEST_VALUE,
   ),
-  // `API_KEY="`, `"API_KEY": "`, `API_KEY: str = "`, `SENHA_DO_BANCO="`. The name of a message of error is not the one of a secret.
-  argument(
-    "environment_secret",
-    ENVIRONMENT_KEYWORD,
-    new RegExp(
-      `${WORD_START}(?![A-Z0-9_]{0,40}?(?:INVALID|MISSING|EXPIRED|UNKNOWN|ERROR))${CAPITALS}${QUOTE_OF_NAME}` +
-        `${BLANK}{0,8}(?:[:?+]?=(?!=)|:(?:${SPACES}?[\\w.<>|]{1,40}${SPACES}?=(?!=))?)${BLANK}{0,8}(?=${NAME_QUOTE})`,
-      "g",
-    ),
-    NO_BARE_VALUE,
-    SHORTEST_VALUE,
-  ),
   // `"name": "SENHA", "value": "`. Another name, such as `requirePassword`, can be a setting.
   argument(
     "environment_secret",
@@ -1628,7 +1646,8 @@ const COMMANDS: ReadonlyArray<SecretFinder> = [
 
 const T6_FINDERS: ReadonlyArray<SecretFinder> = [
   yamlBlocks,
-  quotedValues,
+  quotedValues(new RegExp(`${NAMED}|${SETTER}`, "i"), ANNOUNCED),
+  quotedValues(ENVIRONMENT_KEYWORD, ANNOUNCED_VARIABLE),
   ...COMMANDS,
   // The semicolon after the value tells that its spaces are part of it.
   argument(

@@ -864,7 +864,18 @@ describe("secret patterns added in T6", () => {
     ['System.setProperty("API_KEY", "', "vento brando azul", '");'],
     ['const API_KEY: string = "', "vento brando azul", '";'],
     ['API_KEY: str = "', "vento brando azul", '"'],
+    ['const API_KEY: string | undefined = "', "vento brando azul", '";'],
+    ['const SENHA: string  = "', "vento brando azul", '";'],
+    ['API_KEY  :  Optional[str]  =  "', "vento brando azul", '"'],
+    ['const API_KEY: Record<string, string> = "', "vento brando azul", '";'],
+    ['TOKEN_ERROR_TRACKING="', "vento brando azul", '"'],
+    ['API_KEY: "', "Digite a senha do sistema", '"'],
     ['API_KEY := "', "vento brando azul", '"'],
+    ['Set-Item -Path Env:API_KEY_HEADER -Value "', "X-Api-Key: vento brando azul", '"'],
+    ['{"name":"WEBHOOK_SECRET_URL","value":"', "https://x.test/ventoazul47", '"}'],
+    ["setx TOKEN_NAME ", "ventoazul47", ""],
+    ['ERROR_TRACKING_CLIENT_SECRET="', "vento brando azul", '"'],
+    ['MISSING_PEOPLE_API_KEY="', "vento brando azul", '"'],
     ['SENHA_DO_BANCO="', "vento brando azul", '"'],
     ["DB_PASSWORD_PROD: '", "vento brando azul", "'"],
     ['export SECRET_KEY_BASE="', "vento brando azul", '"'],
@@ -877,6 +888,8 @@ describe("secret patterns added in T6", () => {
     ['os.environ.setdefault("API_KEY", "', "vento brando azul", '")'],
     ['curl -u "ana":"', "vento brando azul", '" https://x.test'],
     ['${env:API_KEY} = "', "ventoazul47", '"'],
+    ['${env:API_KEY} ?? "', "vento brando azul", '"'],
+    ['${env:SENHA} ??= "', "vento brando azul", '"'],
     ["process.env['API_KEY'] = '", "ventoazul47", "';"],
     ['os.environ["GITHUB_TOKEN"]="', "ventoazul47", '"'],
     ["’nota\nsenha: “", "vento dos pais’ brando", "”, nome"],
@@ -1079,6 +1092,21 @@ describe("secret patterns added in T6", () => {
     }
   });
 
+  it.each(["API_KEY=", "senha: ", "setx SENHA ", "app --password "])(
+    "keeps the fields after %j with a quote inside the password",
+    (before) => {
+      for (const secret of ['ventoA47 "brando" azul', 'vento "brando azul'])
+        for (const layers of [1, 2, 3]) {
+          const text = (password: string): string => {
+            let value = JSON.stringify({ linha: `${before}"${password}`, nome: "Ana Lima" });
+            for (let layer = 1; layer < layers; layer += 1) value = JSON.stringify(value);
+            return value;
+          };
+          NodeAssert.equal(redact(text(`${secret}"`)), text(MARK));
+        }
+    },
+  );
+
   it("removes both parts of a password with a backslash, a letter, and a quote in it", () => {
     const command = String.raw`curl.exe -H "Hora: 10" -u ana:laranja\t\"violaforte https://x.test`;
     NodeAssert.equal(
@@ -1100,6 +1128,38 @@ describe("secret patterns added in T6", () => {
     );
   });
 
+  // Every way to give a value to `SENHA` counts for the name of a key too.
+  it.each([
+    ['var NOME string = "', '"'],
+    ["let NOME: &'static str = \"", '";'],
+    ['char NOME[] = "', '";'],
+    ['define("NOME", "', '");'],
+    ["'NOME' => '", "',"],
+    [':NOME => "', '"'],
+    ['["NOME"] = "', '"'],
+    ['System.put_env("NOME", "', '")'],
+    ['NOME = r"', '"'],
+    ['NOME = @"', '";'],
+    ['NOME = ("', '")'],
+    ['NOME: !!str "', '"'],
+    ['**NOME:** "', '"'],
+    ['NOME:\n  - "', '"'],
+    ['NOME do cofre: "', '"'],
+    ["NOME：“", "”"],
+    ['$ENV{NOME} = "', '";'],
+    ["NOME: |\n  ", "\nnome: x"],
+    ["NOME: >-\n  ", ""],
+    ["$NOME = @'\n", "\n'@"],
+    ['senha_nome ?= "', '"'],
+  ])("removes what comes after %j, whatever the name of the secret", (before, after) => {
+    for (const name of ["SENHA", "API_KEY", "DB_PASSWORD_PROD", "GITHUB_TOKEN", "CLIENT_SECRET"]) {
+      const text = (secret: string) =>
+        before.replace("senha_nome", "senha").replace("NOME", name) + secret + after;
+      NodeAssert.equal(redact(text("vento brando azul")), text(MARK));
+      NodeAssert.equal(redact(text("ventoazul47")), text(MARK));
+    }
+  });
+
   const ORDINARY = [
     "setx MAX_TOKENS 40960000",
     'if (process.env["API_KEY"] === "um texto comum") sair();',
@@ -1108,6 +1168,9 @@ describe("secret patterns added in T6", () => {
     'if (API_KEY === "um texto comum") sair();',
     'if (process.env.API_KEY === "um texto comum" || x) sair();',
     "setx TOKEN_COUNT 40960000",
+    "TOKEN_COUNT=40960000",
+    'export MAX_TOKEN_LENGTH="40960000"',
+    'function f(senha: string, nome = "Ana Maria Lima") {}',
     'export API_KEY="..."',
     'const env = { API_KEY: "token" };',
     'process.env.API_KEY = "curta";',
@@ -1117,7 +1180,7 @@ describe("secret patterns added in T6", () => {
     'TOKEN_LABEL="O texto que aparece na tela"',
     'const PASSWORD_ERROR_MESSAGE = "O texto que aparece na tela";',
     'SENHA_INVALIDA: "O texto que aparece na tela"',
-    "setx SECRET_NAME cofre-principal",
+    'const TOKEN_EXPIRED = "O texto que aparece na tela";',
     "app --secret-key recebe a chave",
     "app --max-tokens 40960000 --tokenizer modelo47grande",
     'app.option("--token", "o texto que descreve")',
