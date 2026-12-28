@@ -174,15 +174,15 @@
       "id": "t6-restrict-preview-guard-off",
       "target": "apps/desktop/src/app/HermesRestrictions.ts",
       "suite": "restrictions",
-      "find": "if (input.tunnelled) return;",
-      "replace": "if (input.tunnelled || input.session) return;"
+      "find": "yield* tunnel.route(input);\n",
+      "replace": "yield* tunnel.route(input);\n          if (input.session) return;\n"
     },
     {
       "id": "t6-restrict-preview-guard-skips-sockets",
       "target": "apps/desktop/src/app/HermesRestrictions.ts",
       "suite": "restrictions",
-      "find": "cancel: isControlPlanePreviewTarget(url, { port }, { method, resourceType }),",
-      "replace": "cancel: isControlPlanePreviewTarget(url, { port }, { method }) && resourceType !== \"webSocket\","
+      "find": "if (isControlPlanePreviewTarget(url, { port }, { method, resourceType }))",
+      "replace": "if (isControlPlanePreviewTarget(url, { port }, { method }) && resourceType !== \"webSocket\")"
     },
     {
       "id": "t6-restrict-report-wsl",
@@ -407,6 +407,27 @@
       "suite": "detector",
       "find": "veracrypt|VeraCrypt|VERACRYPT",
       "replace": "veracrypt|VERACRYPT"
+    },
+    {
+      "id": "t6-restrict-preview-guard-skips-tunnel",
+      "target": "apps/desktop/src/app/HermesRestrictions.ts",
+      "suite": "restrictions",
+      "find": "yield* tunnel.route(input);\n",
+      "replace": "yield* tunnel.route(input);\n          if (input.tunnelled) return;\n"
+    },
+    {
+      "id": "t6-guard-trust-public-names",
+      "target": "apps/server/src/hermes/previewOriginGuard.ts",
+      "suite": "origin-guard",
+      "find": "(origin.anyName || origin.host === host",
+      "replace": "(origin.host === host"
+    },
+    {
+      "id": "t6-volume-accept-mounted-disk",
+      "target": "apps/desktop/src/app/HermesProfile.ts",
+      "suite": "profile",
+      "find": "if (folders.some((folder) => leavesVolume(folder, volumes)))",
+      "replace": "if (folders.length === 0)"
     }
   ]
 }

@@ -65,7 +65,7 @@ const UNSPECIFIED_ADDRESS_URLS = ["http", "https", "ws", "wss"].flatMap((scheme)
   `${scheme}://[::]/*`,
 ]);
 
-const sendUnspecifiedToLocalhost = (
+export const sendUnspecifiedToLocalhost = (
   details: Electron.OnBeforeRequestListenerDetails,
   callback: (response: Electron.CallbackResponse) => void,
 ) => {

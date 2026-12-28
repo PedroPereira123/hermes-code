@@ -56,6 +56,13 @@ export function volumeProblem(
   return undefined;
 }
 
+/** Another disk can be mounted in a folder of the volume, and the letter says nothing about it. */
+export function leavesVolume(path: string, { serialOf }: VolumeReader): boolean {
+  let existing = path;
+  while (!NodeFS.existsSync(existing)) existing = NodePath.dirname(existing);
+  return serialOf(existing) !== serialOf(NodePath.parse(path).root);
+}
+
 let queryDosDevice: ((drive: string, target: Buffer, size: number) => number) | undefined;
 
 export const systemVolumes: VolumeReader = {

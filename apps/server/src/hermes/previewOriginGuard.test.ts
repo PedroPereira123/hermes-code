@@ -87,19 +87,33 @@ describe("BY-11 control plane targets", () => {
     ).toEqual([]);
   });
 
-  it("leaves other ports, other hosts, and other schemes alone", () => {
+  it("takes every name on the port of the server for a name of this machine", () => {
+    // Anyone can publish a name that resolves to 127.0.0.1, and nothing here sees that answer.
+    const urls = [
+      "https://example.test:3773/",
+      "http://127.0.0.1.example.test:3773/api/auth/session",
+      "http://localhost.example.test:3773/",
+      "http://notlocalhost:3773/",
+      "ws://example.test:3773/ws",
+      "http://128.0.0.1:3773/",
+      "http://[::2]:3773/",
+    ];
+    expect(wrong(urls, true)).toEqual([]);
+    expect(wrong([`http://example.test:3773${PDF}`], false)).toEqual([]);
+    // A port that every site shares says nothing, so there the name decides.
+    expect(wrong(["http://example.test/", "ws://example.test/ws"], false, { port: 80 })).toEqual(
+      [],
+    );
+    expect(wrong(["https://example.test/"], false, { port: 443 })).toEqual([]);
+  });
+
+  it("leaves other ports and other schemes alone", () => {
     const urls = [
       "http://localhost:5173/",
       "http://127.0.0.1:41234/ws",
       "http://localhost/",
       "https://example.test/",
-      "https://example.test:3773/",
-      "http://localhost.example.test:3773/",
-      "http://127.0.0.1.example.test:3773/",
-      "http://notlocalhost:3773/",
-      "http://128.0.0.1:3773/",
-      "http://[::2]:3773/",
-      "http://[::ffff:8000:1]:3773/",
+      "http://127.0.0.1.example.test/",
       "https://example.test/?next=http://localhost:3773/ws",
       "about:blank",
       "data:text/html,http://localhost:3773/",
@@ -116,7 +130,6 @@ describe("BY-11 control plane targets", () => {
     expect(wrong(["http://box.example.test:3773/", "http://localhost:3773/"], true, named)).toEqual(
       [],
     );
-    expect(wrong(["http://other.example.test:3773/"], false, named)).toEqual([]);
     for (const host of ["fd00::5", "[fd00::5]", "[FD00:0::5]"]) {
       expect(wrong(["http://[fd00::5]:3773/"], true, { port: 3773, host })).toEqual([]);
     }
@@ -214,6 +227,9 @@ describe("BY-11 patterns for the engine", () => {
       expect(blocked(`http://${host}:3773${PDF}`)).toBe(false);
     }
     expect(blocked("ws://localhost:3773/ws")).toBe(true);
+    // The protocol cannot pause the socket of a worker, so its pattern takes any name.
+    expect(blocked("ws://alias.example.test:3773/ws?v=1")).toBe(true);
+    expect(blocked("wss://example.test/ws")).toBe(false);
     expect(blocked("https://example.test/?next=http://localhost:3773/ws")).toBe(false);
     expect(blocked("http://localhost:5173/ws")).toBe(false);
   });
@@ -294,11 +310,13 @@ describe("BY-11 installation", () => {
     pause("app", "http://localhost:3773/");
     pause("pdf", `http://localhost:3773${PDF}`);
     pause("post", `http://localhost:3773${PDF}`, "POST", "Fetch");
-    pause("other", "https://example.test:3773/");
+    pause("name", "http://example.test:3773/");
+    pause("other", "https://example.test/");
     expect(browser.calls).toEqual([
       "guard Fetch.failRequest app",
       "guard Fetch.continueRequest pdf",
       "guard Fetch.failRequest post",
+      "guard Fetch.failRequest name",
       "guard Fetch.continueRequest other",
     ]);
     expect(browser.routes("ws://localhost:3773/ws")).toBe(true);

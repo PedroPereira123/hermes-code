@@ -128,7 +128,7 @@ describe("HermesRestrictions", () => {
   it.effect("keeps every page of the browser panel away from the server, popups included", () => {
     type Listener = (
       details: { url: string; method: string; resourceType: string },
-      callback: (answer: { cancel?: boolean }) => void,
+      callback: (answer: { cancel?: boolean; redirectURL?: string }) => void,
     ) => void;
     const steps: Array<string> = [];
     let listener: Listener | null = null;
@@ -150,12 +150,14 @@ describe("HermesRestrictions", () => {
     const exposure = Layer.succeed(DesktopServerExposure.DesktopServerExposure, {
       backendConfig: Effect.succeed({ port: 4888 }),
     } as unknown as DesktopServerExposure.DesktopServerExposure["Service"]);
+    let redirected: string | undefined;
     const cancelled = (url: string, resourceType = "mainFrame", method = "GET") => {
-      let answer: { cancel?: boolean } | undefined;
+      let answer: { cancel?: boolean; redirectURL?: string } | undefined;
       listener!({ url, method, resourceType }, (next) => {
         answer = next;
       });
       assert.isDefined(answer);
+      redirected = answer!.redirectURL;
       return answer!.cancel === true;
     };
     return Effect.gen(function* () {
@@ -169,6 +171,8 @@ describe("HermesRestrictions", () => {
         "http://0.0.0.0:4888/",
         "http://[::1]:4888/",
         "http://[::ffff:127.0.0.1]:4888/",
+        // A public name can resolve to this machine.
+        "http://127.0.0.1.example.com:4888/",
         "http://127.0.0.1:4888/api/assets/token/page.html",
       ])
         assert.isTrue(cancelled(url), url);
@@ -177,12 +181,20 @@ describe("HermesRestrictions", () => {
       assert.isTrue(cancelled("http://127.0.0.1:4888/hermes", "subFrame"));
       // What a person develops, and a file that the server signed, still open.
       assert.isFalse(cancelled("http://127.0.0.1:5173/"));
-      assert.isFalse(cancelled("https://example.com:4888/"));
+      assert.isFalse(cancelled("https://example.com/"));
       assert.isFalse(cancelled("http://127.0.0.1:4888/api/assets/token/report.pdf"));
 
-      // Loopback of a tunnelled session is another machine's, and the tunnel uses the listener.
+      // Only loopback goes through the tunnel; a name that resolves to this machine does not. The
+      // tunnel needs the one listener of the session too, for the unspecified address.
       yield* route({ environmentId: "remote", session, tunnelled: true });
-      assert.deepEqual(steps, ["local", "guard", "remote"]);
+      assert.deepEqual(steps, ["local", "guard", "remote", "guard"]);
+      assert.isTrue(cancelled("http://127.0.0.1.example.com:4888/"));
+      assert.isTrue(cancelled("http://127.0.0.1:4888/hermes"));
+      assert.isFalse(cancelled("http://127.0.0.1:5173/"));
+      assert.isUndefined(redirected);
+      assert.isFalse(cancelled("http://0.0.0.0:5173/app"));
+      assert.equal(redirected, "http://localhost:5173/app");
+      assert.isTrue(cancelled("ws://[::]:5173/app", "webSocket"));
       yield* route({ environmentId: "primary", session, tunnelled: false });
       assert.isTrue(cancelled("http://127.0.0.1:4888/hermes"));
     }).pipe(Effect.provide(withoutControlPlanePreview(tunnel).pipe(Layer.provide(exposure))));

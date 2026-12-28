@@ -51,7 +51,7 @@ Remove-Item Env:HERMES_BACKUP_PASSPHRASE
 
 1. Abra o volume, depois o aplicativo com a frase.
 2. Trabalhe. Aprovações são sempre feitas por você, na tela.
-3. Feche o aplicativo e depois **desmonte** o volume. Fechar a janela do VeraCrypt não desmonta. Com o volume aberto, qualquer programa da sua conta lê os dados.
+3. Feche o aplicativo e depois **desmonte** o volume. Fechar a janela do VeraCrypt não desmonta. Com o volume aberto, qualquer programa da sua conta lê os dados. Não monte outro disco na mesma letra enquanto o aplicativo estiver aberto.
 
 Desmonte também antes de deixar o computador sozinho. A suspensão e a hibernação podem gravar a memória no disco, fora do volume.
 
@@ -110,7 +110,7 @@ Enquanto a lista não estiver completa, o critério T6-A8 continua `NOT_RUN` par
 
 ## O que fica de fora da proteção
 
-**Segredos em textos.** O briefing oculta formatos conhecidos de credencial: tokens de serviços, `senha:` e `password=` com o valor ou a frase entre aspas, chaves privadas, a frase dos backups. Ele **não** reconhece uma senha contada em uma frase ("a senha do banco é…"), uma frase com espaços e sem aspas, uma chave solta sem nome antes, nem dados pessoais como CPF, e-mail e telefone. Leia o texto antes de aprovar.
+**Segredos em textos.** O briefing oculta formatos conhecidos de credencial: tokens de serviços, `senha:` e `password=` com o valor ou a frase entre aspas, chaves privadas, a frase dos backups. Ele **não** reconhece uma senha contada em uma frase ("a senha do banco é…"), uma frase com espaços e sem aspas, uma chave solta sem nome antes, um valor com menos de 8 caracteres, um valor que começa como espaço reservado (`$`, `<`, `[` ou `{`), nem dados pessoais como CPF, e-mail e telefone. Leia o texto antes de aprovar.
 
 **Outros canais.** A aprovação vale para o texto enviado pelo Hermes. Colar à mão, anexar um arquivo, o terminal e as ferramentas dos agentes não passam por ela.
 

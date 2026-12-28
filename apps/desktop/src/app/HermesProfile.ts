@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import {
+  leavesVolume,
   readVolumeRecord,
   systemVolumes,
   volumeProblem,
@@ -184,6 +185,9 @@ function requireVolume(home: string, record: VolumeRecord | undefined, volumes: 
   const real = canonical(home);
   const problem = volumeProblem(real, record, volumes);
   if (problem !== undefined) throw new HermesProfileRefusedError(problem);
+  const folders = [real, ...MANAGED_DIRECTORIES.map((name) => NodePath.join(real, name))];
+  if (folders.some((folder) => leavesVolume(folder, volumes)))
+    throw new HermesProfileRefusedError("unprotected-folder");
   if (record !== undefined && !NodeFS.existsSync(NodePath.join(real, HERMES_HOME_MARKER)))
     throw new HermesProfileRefusedError("other-volume");
 }

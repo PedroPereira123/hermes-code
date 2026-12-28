@@ -38,11 +38,18 @@ function canonicalHost(host: string | undefined): string {
   return normalizeHostname(url?.hostname ?? name);
 }
 
-/** Every port of the control plane, with the one name that is not already an alias of this host. */
+/**
+ * Every port of the control plane, with the one name that is not already an alias of this host.
+ * Any public name can resolve to this machine, so on the server's own port every name counts,
+ * unless that port is one that all sites share.
+ */
 function controlPlaneOrigins({ port, host, devUrl }: ControlPlaneTarget) {
-  const origins = port > 0 ? [{ port: String(port), host: canonicalHost(host) }] : [];
+  const own = String(port);
+  const anyName = !Object.values(DEFAULT_PORTS).includes(own);
+  const origins = port > 0 ? [{ port: own, host: canonicalHost(host), anyName }] : [];
   const devPort = devUrl && effectivePort(devUrl);
-  if (devUrl && devPort) origins.push({ port: devPort, host: canonicalHost(devUrl.hostname) });
+  if (devUrl && devPort)
+    origins.push({ port: devPort, host: canonicalHost(devUrl.hostname), anyName: false });
   return origins;
 }
 
@@ -78,7 +85,8 @@ export function isControlPlanePreviewTarget(
   const host = normalizeHostname(url.hostname);
   const port = effectivePort(url);
   const matches = controlPlaneOrigins(target).some(
-    (origin) => origin.port === port && (origin.host === host || reachesThisHost(host)),
+    (origin) =>
+      origin.port === port && (origin.anyName || origin.host === host || reachesThisHost(host)),
   );
   return matches && !isPdfRead(rawUrl, url, request);
 }
@@ -115,11 +123,16 @@ const PRIVILEGED_PATHS = ["/ws*", "/api/auth/*", "/api/hermes*"];
  * a pattern starts with the origin and never matches an address inside the query of another site.
  */
 export function controlPlaneBlockedUrlPatterns(target: ControlPlaneTarget): Array<string> {
-  const patterns = controlPlaneOrigins(target).flatMap(({ port, host }) => {
+  const patterns = controlPlaneOrigins(target).flatMap(({ port, host, anyName }) => {
     const own =
       host === "" || reachesThisHost(host) ? [] : [host.includes(":") ? `[${host}]` : host];
     return Object.entries(DEFAULT_PORTS).flatMap(([protocol, defaultPort]) =>
-      [...URL_HOSTS, ...own].flatMap((name) =>
+      // In a page's address, `*` could also run into the query. Sockets of workers need it.
+      [
+        ...URL_HOSTS,
+        ...own,
+        ...(anyName && WEB_SOCKET_PROTOCOLS.includes(protocol) ? ["*"] : []),
+      ].flatMap((name) =>
         PRIVILEGED_PATHS.map(
           (path) => `${protocol}//${name}${port === defaultPort ? "" : `:${port}`}${path}`,
         ),

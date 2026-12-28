@@ -33,10 +33,11 @@ afterEach(() => NodeFS.rmSync(root, { recursive: true, force: true }));
 const platform = HostProcess.Platform.defaultValue();
 
 /** Stands in for Windows: which disks are open, and what each one is. */
-let disk: { device: string | undefined; serial: string };
+let disk: { device: string | undefined; serial: string; mounted?: string };
 const volumes = {
   deviceOf: () => disk.device,
-  serialOf: () => disk.serial,
+  serialOf: (path: string) =>
+    disk.mounted !== undefined && path.startsWith(disk.mounted) ? "0badd15c" : disk.serial,
 };
 
 const prepare = (env: NodeJS.ProcessEnv = {}, development = false) => {
@@ -313,7 +314,24 @@ describe("protected mode", () => {
         },
       },
     });
-    expect(seen).toEqual([NodePath.join(target, "Hermes")]);
+    expect(seen).toContain(NodePath.join(target, "Hermes"));
+    expect(seen.filter((path) => path.includes("vault"))).toEqual([]);
+  });
+
+  it("refuses another disk mounted in a folder of the volume", () => {
+    open();
+    const vault = protectedEnv().HERMES_CODE_HOME!;
+    NodeFS.mkdirSync(NodePath.dirname(vault), { recursive: true });
+    disk = { ...disk, mounted: NodePath.dirname(vault) };
+    expect(refusal(protectedEnv())).toBe("unprotected-folder");
+    delete disk.mounted;
+    prepare(protectedEnv());
+    for (const name of ["electron", "userdata", "tmp"]) {
+      NodeFS.mkdirSync(NodePath.join(vault, name), { recursive: true });
+      disk = { ...disk, mounted: NodePath.join(vault, name) };
+      expect(refusal()).toBe("unprotected-folder");
+      expect(closedVolume(home, volumes)?.reason).toBe("unprotected-folder");
+    }
   });
 
   it("checks the volume again before each start of the server", () => {

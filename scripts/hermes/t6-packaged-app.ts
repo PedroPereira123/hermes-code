@@ -725,6 +725,22 @@ function loggedAbout(text: string): string {
   return found.length > 0 ? found.join("\n") : `No log mentions "${text}".`;
 }
 
+/** The commands of the server's last browser connection that the app's tab left without an answer. */
+function unansweredByTab(): string {
+  const logs = NodePath.join(hermesHome, "userdata", "logs");
+  const text = NodeFS.readdirSync(logs, { recursive: true, encoding: "utf8" })
+    .filter((name) => NodePath.basename(name).startsWith("server-child"))
+    .map((name) => NodeFS.readFileSync(NodePath.join(logs, name), "utf8"))
+    .join("\n");
+  const last = text.slice(text.lastIndexOf('"method":"Browser.getVersion"') - 200);
+  const lines = last.split("\n").filter((line) => /SEND|RECV/.test(line));
+  const idOf = (line: string) => /"id":(\d+)/.exec(line)?.[1];
+  const answered = new Set(lines.filter((line) => line.includes("RECV")).map(idOf));
+  const pending = lines.filter((line) => line.includes("SEND") && !answered.has(idOf(line)));
+  const short = (list: ReadonlyArray<string>) => list.map((line) => line.slice(0, 400)).join("\n");
+  return `unanswered:\n${short(pending)}\nlast lines:\n${short(lines.slice(-40))}`;
+}
+
 async function proveBackups() {
   const userdata = NodePath.join(hermesHome, "userdata");
   await check("backup-and-restore-encrypted", "T6-A7", async () => {
@@ -829,6 +845,8 @@ async function proveRestart() {
     app = await startApp(installed().executable, {
       ...hostileEnvironment,
       HERMES_BACKUP_PASSPHRASE: PASSPHRASE,
+      // Temporary: shows which command the app's tab leaves without an answer.
+      DEBUG: "pw:protocol",
     });
     same(await statusOf(app, deliveries!.first), "Aprovada", "first delivery after the restart");
     same(await statusOf(app, deliveries!.second), WAITING, "second delivery after the restart");
@@ -997,6 +1015,33 @@ async function proveBrowserBarrier() {
         "frames on the control plane",
       );
     });
+    await check("barrier-public-name", "T6-A5", async () => {
+      const name = "hermes-synthetic.example.com";
+      const hosts = `${process.env.SystemRoot}\\System32\\drivers\\etc\\hosts`;
+      const original = NodeFS.readFileSync(hosts);
+      const visit = async (address: string) => {
+        await page.evaluate(`void (window.location.href = ${JSON.stringify(address)})`);
+        await sleep(2_000);
+        const { frameTree } = await page.send("Page.getFrameTree");
+        return frameTree.frame.unreachableUrl === undefined ? "loaded" : "refused";
+      };
+      const portOf = (origin: string) => new URL(origin).port;
+      try {
+        NodeFS.appendFileSync(hosts, `\r\n127.0.0.1 ${name}\r\n`);
+        await land();
+        same(
+          [
+            await visit(`http://${name}:${portOf(attacker.origin)}/ok`),
+            await visit(`http://${name}:${portOf(controlPlane)}/hermes`),
+          ],
+          ["loaded", "refused"],
+          "a public name of this machine, on the port of the page and of the server",
+        );
+      } finally {
+        NodeFS.writeFileSync(hosts, original);
+        await land();
+      }
+    });
     await check("barrier-request-and-socket", "T6-A5", async () => {
       await land();
       const socketUrl = `${controlPlane.replace(/^http/, "ws")}/ws`;
@@ -1057,7 +1102,7 @@ async function proveBrowserBarrier() {
         threadId,
         tabId,
       }).catch((error: unknown) => {
-        throw new Error(`${String(error)}\n${loggedAbout("browser failed to start")}`);
+        throw new Error(`${String(error)}\n${loggedAbout("browser failed to start")}\n${unansweredByTab()}`);
       });
       try {
         viewer.send({ type: "takeControl" });

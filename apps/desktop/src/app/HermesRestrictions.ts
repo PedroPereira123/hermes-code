@@ -91,10 +91,13 @@ export const onlyOnThisComputer = <E, R>(
     };
   });
 
+const UNSPECIFIED_HOSTS: ReadonlyArray<string> = ["0.0.0.0", "[::]"];
+
 /**
  * BY-11 for the whole session of the browser panel. The server guards each tab that it draws, but
  * a popup of a page is a window of Electron that the server never sees, and a tab loads before
- * the server reaches it. Every session is routed before the panel learns its name.
+ * the server reaches it. Every session is routed before the panel learns its name. A tunnelled
+ * one sends only loopback to the other machine, so a name can still lead it to this one.
  */
 export const withoutControlPlanePreview = <E, R>(
   layer: Layer.Layer<LoopbackTunnel.LoopbackTunnel, E, R>,
@@ -108,15 +111,18 @@ export const withoutControlPlanePreview = <E, R>(
         ...tunnel,
         route: Effect.fn("HermesRestrictions.route")(function* (input) {
           yield* tunnel.route(input);
-          // Loopback of a tunnelled session is another machine's, and the tunnel has the listener.
-          if (input.tunnelled) return;
           const { port } = yield* exposure.backendConfig;
           input.session.webRequest.onBeforeRequest(
             { urls: ["http", "https", "ws", "wss"].map((scheme) => `${scheme}://*/*`) },
-            ({ url, method, resourceType }, callback) =>
-              callback({
-                cancel: isControlPlanePreviewTarget(url, { port }, { method, resourceType }),
-              }),
+            (details, callback) => {
+              const { url, method, resourceType } = details;
+              if (isControlPlanePreviewTarget(url, { port }, { method, resourceType }))
+                return callback({ cancel: true });
+              // A session has one listener, so this one also does what the tunnel's did.
+              if (input.tunnelled && UNSPECIFIED_HOSTS.includes(new URL(url).hostname))
+                return LoopbackTunnel.sendUnspecifiedToLocalhost(details, callback);
+              callback({});
+            },
           );
         }),
       });
