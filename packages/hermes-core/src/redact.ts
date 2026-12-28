@@ -152,11 +152,11 @@ const assignments: SecretFinder = function* (text) {
 // also read the text once. A value that starts with `$`, `<`, `[`, or `{` is a placeholder.
 const T6_FINDERS: ReadonlyArray<SecretFinder> = [
   // A phrase has spaces, so only its quotes tell where it ends. A name in capitals is a variable of
-  // the environment; under any other name a text without digits is more likely a label.
+  // the environment. Under any other name, a text that itself speaks of a password is a label.
   byPattern(
     "quoted_passphrase",
-    /((?:(?:PASSPHRASE|PASSWORD|SENHA)\\?["']?[ \t]{0,8}[:=][ \t]{0,8}\\?["'])(?=[^"'\r\n]{8,256}["'])|(?:[Pp]assphrase|[Ss]enha)\\?["']?[ \t]{0,8}[:=][ \t]{0,8}\\?["'](?=[^"'\r\n]{8,256}["'])(?=[^"'\d\r\n]{0,256}\d))(?![$<[{])[^"'\\\r\n]+/g,
-    ["PASSPHRASE", "PASSWORD", "SENHA", "assphrase", "enha"],
+    /((?:PASSPHRASE|PASSWORD|SENHA|(?:[Pp]ass(?:word|wd|[Pp]hrase)|[Ss]enha)(?!\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?["'`][^\r\n"`]{0,256}?(?:senha|frase|pass(?:word|phrase))))\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?(["'`]))(?![$<[{])(?=(?:(?!\2)[^\\\s]){1,256}[ \t])(?:(?!\2)[^\\\r\n]){8,256}(?=\\?\2)/g,
+    ["PASSPHRASE", "PASSWORD", "SENHA", "ass", "enha"],
   ),
   byPattern(
     "volume_password",

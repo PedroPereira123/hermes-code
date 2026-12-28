@@ -66,6 +66,7 @@ anything.
 - [20 · Empacotamento do Hermes Code](./internals/20_hermes-empacotamento.md)
 - [21 · Proteção dos dados em repouso](./internals/21_hermes-dados-em-repouso.md)
 - [22 · Manual de operação pessoal do Hermes Code](./internals/22_hermes-manual-pessoal.md)
+- [23 · Paridade do Hermes entre web e desktop](./internals/23_hermes-paridade-web-desktop.md)
 
 ### Runbooks
 

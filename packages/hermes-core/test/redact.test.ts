@@ -33,7 +33,15 @@ describe("secret patterns added in T6", () => {
       `{"HERMES_BACKUP_PASSPHRASE":"${phrase}"}`,
       `{"HERMES_BACKUP_PASSPHRASE":"${MARK}"}`,
     ],
-    ["quoted phrase with a digit", `senha: "${phrase} 47"`, `senha: "${MARK}"`],
+    ["quoted phrase", `senha: "${phrase}"`, `senha: "${MARK}"`],
+    ["quoted phrase with a digit", `Password="${phrase} 47"`, `Password="${MARK}"`],
+    ["quoted phrase in JSON", `{"db_password":"${phrase}"}`, `{"db_password":"${MARK}"}`],
+    [
+      "quoted phrase in escaped JSON",
+      String.raw`{\"passphrase\":\"${phrase}\"}`,
+      String.raw`{\"passphrase\":\"${MARK}\"}`,
+    ],
+    ["quoted phrase with an apostrophe", `passwd = "copo d'água no sol"`, `passwd = "${MARK}"`],
     ["senha", "senha: Abacaxi#2026!", `senha: ${MARK}`],
     ["quoted senha", 'Senha = "Abacaxi#2026!"', `Senha = "${MARK}"`],
     [
@@ -102,6 +110,7 @@ describe("secret patterns added in T6", () => {
     "A senha: deve ter 16 letras; o token: ver doc 47",
     "Definir passphrase: mínimo de 16 caracteres",
     'senha: "Informe a senha do volume"',
+    'password: "Type your password here"',
     "const passphrase = readPassphrase();",
     "$env:HERMES_BACKUP_PASSPHRASE = $frase",
     '$env:HERMES_BACKUP_PASSPHRASE = "$frase"',
@@ -127,6 +136,7 @@ describe("secret patterns added in T6", () => {
     ["a secret with no announcement", "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEYAA"],
     ["a password told in a sentence", "a senha do banco é Abacaxi#2026!"],
     ["a phrase with spaces and no quotes", `passphrase: ${phrase} 47`],
+    ["a quoted phrase that names itself, as a label does", 'senha: "minha senha azul forte"'],
     ["personal data, which is no credential", "CPF 123.456.789-09, ana@example.com"],
   ];
   it.each(LIMITS)("does not see: %s", (_name, text) => {

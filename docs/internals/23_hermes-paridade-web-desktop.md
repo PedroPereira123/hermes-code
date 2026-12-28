@@ -1,0 +1,29 @@
+# Paridade do Hermes entre web e desktop
+
+Critério T6-A12. **Web** é o servidor do repositório aberto em um navegador. **Desktop** é o Hermes Code instalado no Windows. Os dois usam o mesmo painel, o mesmo servidor e os mesmos 49 métodos. As diferenças são restrições do pacote, não recursos a mais.
+
+"Provado" indica um teste que usa aquele ambiente. "Mesmo código" indica que o recurso existe, está provado no outro ambiente e não foi repetido neste.
+
+| Função                                                   | Web                                                     | Desktop                                                                  | Diferença                                                   |
+| -------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------- |
+| Projetos, etapas, dependências e marcos                  | Provado: painel                                         | Roteiro provado: `roadmap-and-approval`. Edição pela tela: mesmo código  | Nenhuma                                                     |
+| Revisão, aprovação e decisão humana                      | Provado: painel                                         | Provado: `roadmap-and-approval`, `person-still-approves`                 | Nenhuma                                                     |
+| Evidências e decisões                                    | Provado: painel                                         | Mesmo código                                                             | Nenhuma                                                     |
+| Briefing com consentimento e avisos                      | Provado: painel e servidor real                         | Provado: `briefing-in-the-panel`, `briefing-and-its-warnings`            | Nenhuma                                                     |
+| Fontes sintéticas                                        | Provado: painel e servidor real                         | Provado: `sources-in-the-panel`                                          | Nenhuma                                                     |
+| Sessões vinculadas, evidência de Git e terminal, handoff | Provado: painel e servidor real                         | Provado no servidor instalado: `packaged-wave4-e2e`                      | Nenhuma                                                     |
+| Backup                                                   | Provado. Aceita cópia sem frase fora do modo protegido  | Provado: `no-backup-without-passphrase`, `backup-and-restore-encrypted`  | No desktop, sem frase não há backup nem restauração         |
+| Recuperação com o aplicativo fechado                     | Provado: `HermesRecovery`                               | Provado: `sealed-backup-recovers-on-a-new-volume`                        | O comando exige o código-fonte e o Node                     |
+| Reinício e queda                                         | Provado: servidor real                                  | Provado: `restart-keeps-the-project`, `reopened-after-the-crash`         | Nenhuma                                                     |
+| Volume cifrado para o banco vivo                         | Não se aplica. A pasta depende de quem opera o servidor | Provado em máquina descartável: `packaged-volume`                        | Só no desktop                                               |
+| Navegador ou celular pareado                             | Permitido conforme a permissão da sessão                | Recusado: `paired-client-refused`, `network-access-refused`              | Restrição do pacote, ADR-HC-002                             |
+| Barreira do navegador interno (BY-11)                    | Provado: servidor e tela                                | Provado: `packaged-by11-barrier`, `packaged-ui-by11`, provas `barrier-*` | O desktop repete a barreira nas janelas abertas por páginas |
+| Gravação e resposta a diálogos no navegador interno      | Disponível, como no T3 Code                             | Recusado: `dialog-answers-refused`                                       | Restrição do pacote                                         |
+| Ferramentas Hermes para agentes (BY-05)                  | Nenhuma                                                 | Nenhuma: `no-hermes-tool-for-agents`                                     | Nenhuma                                                     |
+| Idioma, teclado e leitores de tela                       | Provado: painel                                         | Mesmo código                                                             | Nenhuma                                                     |
+| Links próprios do sistema                                | Não se aplica                                           | Provado: `own-links`, `*-link-ignored`                                   | Nenhum link aprova nada                                     |
+| Atualização                                              | Pelo repositório                                        | Desligada: `no-update-feed`, `updates-off-even-by-hand`                  | Restrição do pacote                                         |
+
+**Sem paridade, por decisão:** macOS e Linux empacotados, aplicativo móvel, importador e sincronização pela rede. Nada disso foi construído nem testado na T6.
+
+O painel provado é [HermesManagementPage.browser.test.tsx](../../apps/web/src/hermes/HermesManagementPage.browser.test.tsx). O servidor real é [HermesWave4E2E.integration.test.ts](../../apps/server/src/hermes/HermesWave4E2E.integration.test.ts). As provas do desktop estão em [t6-packaged-app.ts](../../scripts/hermes/t6-packaged-app.ts) e [t6-packaged-volume.ts](../../scripts/hermes/t6-packaged-volume.ts).

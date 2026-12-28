@@ -391,8 +391,8 @@
       "id": "t6-redact-label-as-passphrase",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(?=[^\"'\\d\\r\\n]{0,256}\\d)",
-      "replace": ""
+      "find": "{0,256}?(?:senha|frase|pass(?:word|phrase))",
+      "replace": "{0,256}?(?:nothing)"
     },
     {
       "id": "t6-redact-keep-connection-ticket",

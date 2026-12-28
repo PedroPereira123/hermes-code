@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Runs synchronously before Electron or any Effect runtime touches the disk.
+// oxlint-disable effecttsgo/node-builtin-import, t3code/no-global-process-runtime -- Runs synchronously before Electron or any Effect runtime touches the disk.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

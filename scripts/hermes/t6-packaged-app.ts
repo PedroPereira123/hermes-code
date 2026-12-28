@@ -715,13 +715,14 @@ const filesHolding = (text: string) =>
 /** What the logs of the app say, for a refusal whose answer gives no reason. */
 function loggedAbout(text: string): string {
   const logs = NodePath.join(hermesHome, "userdata", "logs");
-  return NodeFS.readdirSync(logs)
+  const found = NodeFS.readdirSync(logs, { recursive: true, encoding: "utf8" })
+    .filter((name) => NodeFS.statSync(NodePath.join(logs, name)).isFile())
     .flatMap((name) => {
       const log = NodeFS.readFileSync(NodePath.join(logs, name), "utf8");
       const at = log.lastIndexOf(text);
-      return at < 0 ? [] : [`${name}: ${log.slice(at, at + 1_500)}`];
-    })
-    .join("\n");
+      return at < 0 ? [] : [`${name}: ${log.slice(Math.max(0, at - 1_000), at + 1_500)}`];
+    });
+  return found.length > 0 ? found.join("\n") : `No log mentions "${text}".`;
 }
 
 async function proveBackups() {
@@ -1056,7 +1057,7 @@ async function proveBrowserBarrier() {
         threadId,
         tabId,
       }).catch((error: unknown) => {
-        throw new Error(`${String(error)}\n${loggedAbout("preview browser failed")}`);
+        throw new Error(`${String(error)}\n${loggedAbout("browser failed to start")}`);
       });
       try {
         viewer.send({ type: "takeControl" });
