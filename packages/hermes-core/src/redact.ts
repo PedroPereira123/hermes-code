@@ -77,24 +77,33 @@ const startsAt = (text: string, pattern: RegExp, at: number): boolean => {
   return pattern.test(text);
 };
 
+type Reach = "line" | "paragraph";
+const BLANK_LINE = /\r?\n[ \t]*(?:\r?\n|$)/y;
+
 /**
  * One character as a text means it, inside `layers` of strings that `holder` delimits, and where the
- * next one starts. It is empty where the line or one of these strings ends.
+ * next one starts. It is empty where the line, or the paragraph, or one of these strings ends.
  */
 function characterAt(
   text: string,
   at: number,
   layers: number,
   holder: string,
+  reach: Reach,
 ): { readonly char: string; readonly next: number } {
   if (layers === 0) {
     const char = text.charAt(at);
-    return { char: char === "\r" || char === "\n" ? "" : char, next: at + 1 };
+    const isLineEnd = char === "\r" || char === "\n";
+    const isEnd = isLineEnd && (reach === "line" || startsAt(text, BLANK_LINE, at));
+    return { char: isEnd ? "" : char, next: at + 1 };
   }
-  const first = characterAt(text, at, layers - 1, holder);
+  const first = characterAt(text, at, layers - 1, holder, reach);
   if (first.char === holder) return { char: "", next: at };
-  return first.char === "\\" ? characterAt(text, first.next, layers - 1, holder) : first;
+  return first.char === "\\" ? characterAt(text, first.next, layers - 1, holder, reach) : first;
 }
+
+/** A quote in a string has one backslash, in a string inside it three, and then seven. */
+const layersOf = (slashes: number): number => Math.floor(Math.log2(slashes + 1));
 
 /**
  * Tells where quoted values end. A quote inside a value is written as `\"`, `""`, `'\''`, or
@@ -105,11 +114,17 @@ function quoteReader(text: string) {
   // finds answers the ones that reach any of its quotes, and none of them reads a part again.
   const known = new Map<string, Map<number, number>>();
 
-  const endInLayers = (start: number, quote: string, layers: number, holder: string): number => {
-    const way = `${layers}${quote}${holder}`;
+  const endInLayers = (
+    start: number,
+    quote: string,
+    layers: number,
+    holder: string,
+    reach: Reach,
+  ): number => {
+    const way = `${reach}${layers}${quote}${holder}`;
     const ends = known.get(way) ?? new Map<number, number>();
     known.set(way, ends);
-    const read = (at: number) => characterAt(text, at, layers, holder);
+    const read = (at: number) => characterAt(text, at, layers, holder, reach);
     const passed = [start];
     let end = ends.get(start);
     let last = -1;
@@ -162,18 +177,36 @@ function quoteReader(text: string) {
    * not escape the other quotes, so nothing tells how deep these are, and the longest reading
    * counts.
    */
-  return (start: number, quote: string, slashes: number): number | undefined => {
-    const layers = Math.floor(Math.log2(slashes + 1));
-    const end =
-      layers > 0 || quote === '"'
-        ? endInLayers(start, quote, layers, quote)
-        : Math.max(...[0, 1, 2, 3].map((depth) => endInLayers(start, quote, depth, '"')));
-    return end < 0 ? undefined : end;
+  const endWithin = (start: number, quote: string, layers: number, reach: Reach): number => {
+    if (layers > 0 || quote === '"') return endInLayers(start, quote, layers, quote, reach);
+    const end = endInLayers(start, quote, 0, '"', reach);
+    // The readings differ only by what follows a backslash.
+    if (nextSlash(start) > end + 1) return end;
+    return Math.max(end, ...[1, 2, 3].map((depth) => endInLayers(start, quote, depth, '"', reach)));
+  };
+
+  const nextSlash = forward(text, /\\/g);
+  const nextLineEnd = forward(text, /[\r\n]/g);
+  /** A value with no other quote in its paragraph was cut, and goes up to the end of its line. */
+  return (start: number, quote: string, slashes: number): number => {
+    const layers = layersOf(slashes);
+    const own = endWithin(start, quote, layers, "line");
+    if (own >= 0) return own;
+    const end = endWithin(start, quote, layers, "paragraph");
+    return end >= 0 ? end : nextLineEnd(start);
   };
 }
 
+/** How a space can be written inside so many strings, up to what starts a placeholder. */
+const PLACEHOLDERS = [
+  /[ \t]*(?:$|[$<[{])/y,
+  /(?:[ \t]|\\[nrt])*(?:$|[$<[{])/y,
+  /(?:[ \t]|\\{2}[nrt])*(?:$|[$<[{])/y,
+  /(?:[ \t]|\\{4}[nrt])*(?:$|[$<[{])/y,
+];
 /** A value that is read from somewhere else, or that a person still has to write. */
-const PLACEHOLDER = /[ \t]*(?:$|[$<[{])/y;
+const isPlaceholder = (text: string, start: number, slashes: number): boolean =>
+  startsAt(text, PLACEHOLDERS[layersOf(slashes)] ?? /$/y, start);
 
 /**
  * Values given to a name that announces a secret, as in `password: value` or `API_KEY=value`. A
@@ -193,8 +226,7 @@ const assignments: SecretFinder = function* (text) {
   const secretAt = (match: RegExpExecArray, start: number): Omit<SecretSpan, "start"> | null => {
     const [, key = "", operator = "", space, sign, slashes = "", quote] = match;
     const first = text.charAt(start);
-    // At the end of the text `first` is empty, which every string includes.
-    if ("$<[{".includes(first)) return null;
+    if (isPlaceholder(text, start, slashes.length)) return null;
     const word = nextEnd(start);
     const announces = SECRET_KEY.test(key) || ENVIRONMENT_KEYWORD.test(key);
     const closing =
@@ -270,7 +302,7 @@ const argument = (
         [, slashes = "", quote] = opening;
         start = OPENING.lastIndex;
       }
-      if (startsAt(text, PLACEHOLDER, start)) continue;
+      if (isPlaceholder(text, start, slashes.length)) continue;
       let end = quote === undefined ? undefined : endOfQuoted(start, quote, slashes.length);
       if (end === undefined && startsAt(text, bare, start)) end = bare.lastIndex;
       if (end !== undefined && end > start) yield { name, start, end };
@@ -311,7 +343,7 @@ const quotedPhrases: SecretFinder = function* (text) {
     if (end === undefined || end - start < SHORTEST_VALUE) continue;
     if (nextSpace(start) >= end) continue;
     const value = text.slice(start, end);
-    if (!/\S/.test(value) || /^\s*[$<[{]/.test(value)) continue;
+    if (!/\S/.test(value) || isPlaceholder(text, start, slashes.length)) continue;
     // With a quote in it, the value may have ended before the word that makes it an instruction.
     const isLabel = !value.includes(quote) && INSTRUCTION.test(value);
     if (isLabel && name !== name.toUpperCase()) continue;

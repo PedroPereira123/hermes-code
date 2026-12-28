@@ -218,6 +218,32 @@ describe("secret patterns added in T6", () => {
       `curl -u "ana:vento curl -u bia:brando azul claro" https://x.test`,
       `curl -u "ana:${MARK}" https://x.test`,
     ],
+    [
+      "a phrase on two lines",
+      'senha: "vento brando\n  azul claro"\nnome: "Ana Lima"',
+      `senha: "${MARK}"\nnome: "Ana Lima"`,
+    ],
+    [
+      "a phrase on two lines of a file from Windows",
+      "$senha = 'vento brando\r\nazul claro'\r\n$nome = 'Ana'",
+      `$senha = '${MARK}'\r\n$nome = 'Ana'`,
+    ],
+    [
+      "a volume password on two lines",
+      'veracrypt /p "vento brando\nazul claro" /q',
+      `veracrypt /p "${MARK}" /q`,
+    ],
+    ["a phrase that the end of the text cuts", 'senha: "vento brando az', `senha: "${MARK}`],
+    [
+      "a phrase with no last quote before another paragraph",
+      'senha: "vento brando az\n\nO "outro" assunto',
+      `senha: "${MARK}\n\nO "outro" assunto`,
+    ],
+    [
+      "a phrase whose last quote is escaped, on its own line",
+      String.raw`senha: "vento brando azul\"` + '\nnome: "Ana Lima"',
+      `senha: "${MARK}"\nnome: "Ana Lima"`,
+    ],
     ["Telegram", `a ${join("123456789", ":AA", MIXED.slice(0, 33))} b`, `a 123456789${MARK} b`],
   ];
   it.each(CAUGHT)("removes: %s", (_name, text, expected) => {
@@ -293,6 +319,10 @@ describe("secret patterns added in T6", () => {
     'curl -u "ana:$SENHA" https://x.test',
     'curl -u "ana: $SENHA" https://x.test',
     'veracrypt /volume x.hc /password " $senha"',
+    JSON.stringify({ linha: 'curl -u "ana:\t$SENHA" https://x.test' }),
+    JSON.stringify({ linha: 'senha: "\t$SENHA do cofre"' }),
+    JSON.stringify(JSON.stringify({ linha: 'veracrypt /p "\t$SENHA"' })),
+    'password: "\n\nOutro texto com "aspas" depois',
     "let a; password=readPassword(b);",
     "A senha: deve ter 16 letras; o token: ver doc 47",
     "Definir passphrase: mínimo de 16 caracteres",
@@ -366,6 +396,9 @@ describe("secret patterns added in T6", () => {
     "senha='$a'\\'' b ",
     'SENHA="a\\" ',
     'senha: "a"" ',
+    'senha: "a\n',
+    "senha: 'a \"b\n",
+    'senha: "\n \n',
     "senha: 'a\\\\\\' ",
     'curl -u "a:b ',
     "veracrypt /p 'a ",

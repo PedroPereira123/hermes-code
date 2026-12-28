@@ -578,8 +578,8 @@
       "id": "t6-redact-single-quotes-as-written",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "[0, 1, 2, 3].map((depth)",
-      "replace": "[0].map((depth)"
+      "find": "...[1, 2, 3].map((depth)",
+      "replace": "...[0].map((depth)"
     },
     {
       "id": "t6-redact-argument-without-its-quotes",
@@ -606,8 +606,8 @@
       "id": "t6-redact-placeholder-after-a-space",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "/[ \\t]*(?:$|[$<[{])/y",
-      "replace": "/(?:$|[$<[{])/y"
+      "find": "  /[ \\t]*(?:$|[$<[{])/y,",
+      "replace": "  /(?:$|[$<[{])/y,"
     },
     {
       "id": "t6-list-stops-at-an-unreadable-copy",
@@ -615,6 +615,34 @@
       "suite": "data-at-rest",
       "find": "must not hide the others.\n    return false;",
       "replace": "must not hide the others.\n    throw new Error();"
+    },
+    {
+      "id": "t6-redact-placeholder-as-written",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "PLACEHOLDERS[layersOf(slashes)]",
+      "replace": "PLACEHOLDERS[0]"
+    },
+    {
+      "id": "t6-redact-only-one-line",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const end = endWithin(start, quote, layers, \"paragraph\");",
+      "replace": "const end = -1;"
+    },
+    {
+      "id": "t6-redact-keep-a-cut-phrase",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "return end >= 0 ? end : nextLineEnd(start);",
+      "replace": "return end >= 0 ? end : start;"
+    },
+    {
+      "id": "t6-redact-past-the-paragraph",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "isLineEnd && (reach === \"line\" || startsAt(text, BLANK_LINE, at))",
+      "replace": "isLineEnd && reach === \"line\""
     }
   ]
 }
