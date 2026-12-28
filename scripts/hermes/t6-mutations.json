@@ -1,0 +1,41 @@
+{
+  "command": ["vp", "test", "run"],
+  "timeoutMs": 180000,
+  "suites": {
+    "paths": {
+      "cwd": "scripts",
+      "copy": ["scripts/hermes"],
+      "tests": ["--config", "../vite.config.ts", "--dir", ".", "hermes/t6-paths.test.ts"]
+    }
+  },
+  "mutations": [
+    {
+      "id": "t6-paths-allow-golden",
+      "target": "scripts/hermes/t6-paths.ts",
+      "suite": "paths",
+      "find": "if (golden.test(path)) return false;",
+      "replace": "if (golden.test(path)) return true;"
+    },
+    {
+      "id": "t6-paths-accept-empty",
+      "target": "scripts/hermes/t6-paths.ts",
+      "suite": "paths",
+      "find": "paths.length > 0 && refused.length === 0",
+      "replace": "refused.length === 0"
+    },
+    {
+      "id": "t6-paths-allow-unknown",
+      "target": "scripts/hermes/t6-paths.ts",
+      "suite": "paths",
+      "find": "return allowed.some((pattern) => pattern.test(path));",
+      "replace": "return true;"
+    },
+    {
+      "id": "t6-paths-accept-traversal",
+      "target": "scripts/hermes/t6-paths.ts",
+      "suite": "paths",
+      "find": "!part || /[. ]$/.test(part)",
+      "replace": "!part"
+    }
+  ]
+}

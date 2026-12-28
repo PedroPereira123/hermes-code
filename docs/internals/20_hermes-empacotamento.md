@@ -1,0 +1,22 @@
+# Hermes Code pessoal no Windows
+
+Decisão de empacotamento da T6-0, 27/12/2026. Escopo autorizado pela T6-D2. A implementação e a prova operacional da T6-1 continuam pendentes. Referências na [matriz, seções 4 e 8.1](https://github.com/PedroPereira123/Projeto-Hermes/blob/474d8f9b9d11468fbf990dcce1ca86c909653916/docs/evidence/t6/t6-readiness-and-acceptance-matrix.md) e no [modelo de ameaças](https://github.com/PedroPereira123/Projeto-Hermes/blob/474d8f9b9d11468fbf990dcce1ca86c909653916/docs/evidence/t6/t6-threat-model.md).
+
+## Decisão e alternativas
+
+Manter o build Electron do fork. Usar nome Hermes Code, ícones próprios, aviso visível de produto não oficial, licença MIT e atribuições. Separar o identificador do instalador, executável, atalhos, protocolo, identidade de janela, diretórios, cache e trava de instância. Desativar atualizações e o canal oficial inclusive em acionamento manual. Não registrar o protocolo oficial. Usar o esquema próprio apenas nos fluxos permitidos. Pareamento remoto continua desabilitado.
+
+A instalação por cima do T3 comprometeria a coexistência. Um certificado comercial excede o orçamento e a distribuição está proibida. Gerar SHA-256 do instalador na CI e repetir antes de instalar na mesma execução. Não publicar o binário. O hash permite detectar divergência dos bytes em relação à referência confiável. Sem assinatura não há validação da identidade do editor pelo Windows. Pode haver avisos de editor desconhecido ou SmartScreen. Não desativar proteções. Registrar o aceite escrito desse residual de RR-04 antes de fechar A13.
+
+## Contrato de isolamento
+
+1. Resolver os caminhos antes do primeiro acesso, incluindo cache de compilação, processos auxiliares e aquisição da trava. Não sondar nem importar perfis antigos. Ignorar herança de configuração oficial como fonte de identidade. Recusar sobreposição ou destino ambíguo antes de criar arquivos, com aviso sem caminho privado. Considerar caminhos relativos, diferença de caixa, aliases, links e junções. Falha ao validar deve encerrar a abertura.
+2. Manter separados estado, configurações, registro de ambientes, logs, artefatos do navegador, dados Chromium, armazenamento local e credenciais. Evitar anexar a servidor existente. Usar loopback e provar, com ocupante sintético da porta, que a resposta vem do processo lançado pelo Hermes.
+3. Registrar somente o protocolo próprio. A entrada externa é dado não confiável. Não concede acesso ao preload, IPC, credencial ou aprovação. Não carregar origem não confiável na janela privilegiada. Testar a barreira BY-11, a exceção PDF assinada e a aprovação manual em separado.
+4. Em runner Windows descartável, criar sentinelas sintéticas em cada local oficial antes de instalar. Monitorar leituras e gravações da árvore de processos desde o instalador até a remoção. Incluir controle positivo de leitura e comparação de hashes. Perda da coleta invalida a prova. Ensaiar primeiro início limpo, conflito, falha, reinício, painel, URLs, atualização, remoção e nova abertura do ocupante sintético. Revalidar BY-05 e BY-07. Reter somente contagens e resultados sanitizados.
+
+## Ordem de trabalho
+
+T6-1 controla desktop, scripts de build e interface. T6-2 controla persistência e backup. Há interseção no arranque do servidor, no destino dos dados e em testes de falha. Serializar mudanças nesses pontos. T6-3 depende da prova de T6-2. A matriz mantém T6-4 e T6-5 fechadas até as respectivas dependências.
+
+Em falha, bloquear o artefato e descartar o runner. A baseline homologada permanece intacta. Nunca apontar o aplicativo anterior ao banco de uma versão posterior.
