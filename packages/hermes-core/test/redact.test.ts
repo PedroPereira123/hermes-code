@@ -361,12 +361,47 @@ describe("secret patterns added in T6", () => {
     [
       "both passwords of a command with a tab that a string has",
       'curl -u ana:ventoazul47\\t--proxy-user \\"bob:cobre cinza firme\\" https://x.test',
-      `curl -u ana:${MARK} \\"bob:${MARK}\\" https://x.test`,
+      `curl -u ana:${MARK}\\t--proxy-user \\"bob:${MARK}\\" https://x.test`,
     ],
     [
       "the passwords of two commands with tabs that a string has",
       'curl -u ana:ventoazul;curl\\t-u\\t\\"bob:cobre cinza firme\\" https://x.test',
-      `curl -u ana:${MARK};${MARK}\\" https://x.test`,
+      `curl -u ana:${MARK};${MARK}\\t\\"bob:${MARK}\\" https://x.test`,
+    ],
+    [
+      "a password that ends with a backslash, and not what comes after it",
+      "curl -u ana:vento\\\\ https://x.test",
+      `curl -u ana:${MARK} https://x.test`,
+    ],
+    [
+      "the passwords of two options, the second one short, after a tab that a string has",
+      'curl -u ana:ventoazul47\\t-U \\"bob:cobre cinza firme\\" https://x.test',
+      `curl -u ana:${MARK} \\"bob:${MARK}\\" https://x.test`,
+    ],
+    [
+      "a plain text with short options after a tab that a string has",
+      "ConvertTo-SecureString\\tventobrando\\t-a\\t-f",
+      `ConvertTo-SecureString\\t${MARK}`,
+    ],
+    [
+      "a password that ends with a backslash, and not the comment after it",
+      "app --password ventobrando47\\ # nota",
+      `app --password ${MARK} # nota`,
+    ],
+    [
+      "the passwords of two options of curl with a space after a backslash",
+      'curl -u ana:ventoazul\\ --proxy-user "bob:cobre cinza firme" https://x.test',
+      `curl -u ana:${MARK} "bob:${MARK}" https://x.test`,
+    ],
+    [
+      "the passwords of two options with a space after a backslash",
+      'app --password vento47\\ --db-password "cobre cinza firme" x',
+      `app --password ${MARK} "${MARK}" x`,
+    ],
+    [
+      "the passwords of two options, with the quotes after a tab that a string has",
+      'curl -u ana:ventoazul47\\t--proxy-user\\t\\"bob:cobre cinza firme\\" https://x.test',
+      `curl -u ana:${MARK}\\t--proxy-user\\t\\"bob:${MARK}\\" https://x.test`,
     ],
     [
       "the passwords of two options with a tab that a string has",
@@ -751,11 +786,28 @@ describe("secret patterns added in T6", () => {
     ['"', "vento brando azul", `" | # ${LONG}\n Set-Item Env:SENHA`],
     ["x 'a'; \"", "vento' #brando", '" `\n | ConvertTo-SecureString -AsPlainText'],
     [`Set-Item <# ${LONG} #> Env:SENHA <# ${LONG} #> "`, "vento brando azul", '"'],
+    ["Set-Item -Value ", "vento\\", " <# nota #> -Path Env:SENHA"],
+    ["Set-Item Env:SENHA ", "ventobrando\\", " # nota"],
+    ["curl -u ana:", "vento\\ /brando", " https://x.test"],
+    ["curl -u ana:", "vento\\ -brando", " https://x.test"],
+    ["ConvertTo-SecureString\t", "ventobrando", "\t-AsPlainText\t-Force"],
+    ["ConvertTo-SecureString\t-Force\t", "ventobrando", "\t-AsPlainText"],
+    ['"', "vento brando azul", '" | & “ConvertTo-SecureString” –AsPlainText –Force'],
+    ["“", "vento brando azul", "” | & ‘Set-Item’ “Env:SENHA”"],
+    ["& “Set-Item” “Env:SENHA” “", "vento brando azul", "”"],
+    ["& „Set-Item“ –Value ", "ventobrando", " –Path ‘Env:SENHA’"],
+    ["ConvertTo-SecureString –String “", "vento brando azul", "” –AsPlainText"],
+    ["ConvertTo-SecureString ", "ventobrando", " –AsPlainText"],
+    ["& “C:\\a b\\veracrypt.exe” /p “", "vento brando azul", "” /q"],
+    ["& 'setx' SENHA “", "vento brando azul", "”"],
+    ["curl –u “ana:", "vento brando azul", "” https://x.test"],
+    ["app —password “", "vento brando azul", "” –x"],
+    ["$senha = @“\n", "vento\nbrando", "\n”@"],
     ['Set-Item <#nota Env:SENHA "', "vento brando azul", '"'],
     ["Set-Item -Path Env:SENHA -Value ", "vento`&brandoforte", " -Force"],
     ["Set-Item Env:SENHA ", "vento` brando`;azul", "; dir"],
     ["`Set-Item Env:SENHA ", "vento`&brando", "` depois"],
-    ["Set-Item -Value ", "vento\\ Env:SENHA", ""],
+    ["Set-Item -Value ", "vento\\", " Env:SENHA"],
     ["curl -u ana:", "vento\\ brando", " https://x.test"],
     ["mysql --password ", "vento4\\ brando", " -u ana"],
     ["ConvertTo-SecureString ", "ventobrando", " -AsPlainText -Force"],
@@ -896,7 +948,7 @@ describe("secret patterns added in T6", () => {
   it("finds the name of the item after a value and an escaped tab", () => {
     NodeAssert.equal(
       redact(JSON.stringify({ linha: "Set-Item -Value laranja47\t-Path\tEnv:SENHA" })),
-      JSON.stringify({ linha: `Set-Item -Value ${MARK}` }),
+      JSON.stringify({ linha: `Set-Item -Value ${MARK}\t-Path\tEnv:SENHA` }),
     );
   });
 
@@ -909,6 +961,7 @@ describe("secret patterns added in T6", () => {
     '"texto comum aqui" | Set-Item -Path C:/tmp -Value "Use Env:SENHA no terminal"',
     '"texto comum aqui" | Set-Item -Path C:/tmp; dir Env:SENHA',
     "Set-Item -Path C:/tmp -Value “Env:SENHA”",
+    "o “ConvertTo-SecureString” – e não outro – converte o ‘texto comum’ do operador",
     'curl -u "ana: $SENHA" https://x.test',
     'veracrypt /volume x.hc /password " $senha"',
     JSON.stringify({ linha: 'curl -u "ana:\t$SENHA" https://x.test' }),
@@ -1104,6 +1157,9 @@ describe("secret patterns added in T6", () => {
     "app\\t--password\\tlaranja47\\t",
     '" <# " | # ',
     "Set-Item <# a #>",
+    "app --password a\\ ",
+    "setx SENHA a\\\\ ",
+    "curl –u “ana:a” ",
     "curl -u ana:a`&",
     "curl -u ana:a\\ ",
     "ConvertTo-SecureString laranja\\t",
@@ -1120,6 +1176,7 @@ describe("secret patterns added in T6", () => {
     readsInTime('" <# ', `#>${"<# a #>".repeat(1_000)} | Set-Item Env:SENHA`);
     readsInTime("Set-Item <# ", `#>${"<# a #>".repeat(1_000)}`);
     readsInTime('a b""', 'a" "b" | Set-Item Env:SENHA');
+    readsInTime("`\n", ' | ConvertTo-SecureString "a b"');
   });
 
   it.each(["#", "# ", "` ", "( ", "- ", "\\", "\u00a0", "/a "])(

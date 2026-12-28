@@ -35,7 +35,7 @@ interface Quotes {
   /** The block of PowerShell that opens at a position. */
   readonly blockAt: (at: number) => Block | null;
   /** Where a value without quotes ends, or `at` when nothing like `bare` is there. */
-  readonly endOfBare: (at: number, bare: Bare) => number;
+  readonly endOfBare: (at: number, bare: Bare, isPowerShell?: boolean) => number;
 }
 /**
  * A pattern, or a word that starts as told. A word has no limit, so only a reader that goes once
@@ -85,8 +85,11 @@ function forward(
   };
 }
 
-/** Like `forward`, for positions that come in any order. */
-function finderOf(text: string, pattern: RegExp): (from: number) => number {
+/** Like `forward`, for positions that come in any order. It also tells the match before each one. */
+function finderOf(
+  text: string,
+  pattern: RegExp,
+): (from: number) => { readonly before: number; readonly next: number } {
   let positions: ReadonlyArray<number> | undefined;
   return (from) => {
     positions ??= Array.from(text.matchAll(pattern), (match) => match.index);
@@ -97,7 +100,7 @@ function finderOf(text: string, pattern: RegExp): (from: number) => number {
       if ((positions[middle] ?? 0) < from) low = middle + 1;
       else high = middle;
     }
-    return positions[low] ?? text.length;
+    return { before: positions[low - 1] ?? -1, next: positions[low] ?? text.length };
   };
 }
 
@@ -591,13 +594,16 @@ const argument = (name: string, needed: RegExp, before: RegExp, bare: Bare): Sec
   *find(text, quotes) {
     const announced = new RegExp(before);
     const nextTab = forward(text, new RegExp(ESCAPED_TAB, "g"));
+    const nextSpace = forward(text, /\s/g);
     let hidden = 0;
     for (let match = announced.exec(text); match !== null; match = announced.exec(text)) {
       const value = valueAfter(text, quotes, match, bare);
       if (value === null) continue;
       const { start, end } = value;
-      // The word goes as a whole, but after a tab in it there can be another option.
-      if (value.isBare) announced.lastIndex = Math.min(end, nextTab(start));
+      // The word goes as a whole, but after a blank in it there can be another option.
+      if (value.isBare)
+        announced.lastIndex =
+          bare instanceof RegExp ? end : Math.min(end, nextTab(start), nextSpace(start));
       if (value.isBare && end <= hidden) continue;
       hidden = end;
       if (value.isBare && bare === WORD) yield* wordSpans(name, text, start, end);
@@ -635,10 +641,11 @@ function* wordSpans(name: string, text: string, start: number, end: number): Ite
     yield { name, start: start + part.index, end: start + part.index + part[0].length };
 }
 
-/** Only what a shell takes as a part of a word, and not what ends a text between two of them. */
-const ESCAPED_PART = /`(?:[&;|<>(){}$#@,]| (?=[^\s/-])|\\{0,7}["'`](?=\w)|[^\s\w](?=\w))/y;
+/** Only what PowerShell takes as a part of a word, and not what ends a text between two of them. */
+const ESCAPED_PART = /`(?:[&;|<>(){}$#@,]| (?=\S)|\\{0,7}["'`](?=\w)|[^\s\w](?=\w))/y;
 const ESCAPED_SIGN = /`[&;|<>$#@](?=\w)/y;
-const ESCAPED_SPACE = /(?<=\\) (?=[^\s/-])/y;
+/** What other shells take as a part of a word. */
+const ESCAPED_SPACE = / (?=\S)(?!<#|#\s)/y;
 
 /** A quote inside a word is part of it, and the one that ends the text around it is not. */
 function bareReader(text: string): Quotes["endOfBare"] {
@@ -652,18 +659,32 @@ function bareReader(text: string): Quotes["endOfBare"] {
     );
     return closing.has(at);
   };
+  const lineEnds = finderOf(text, /[\r\n]/g);
+  const strings = finderOf(text, /"/g);
+  /** In a string of JSON a backslash is two, so there one that escapes looks like one that does not. */
+  const isEscaped = (at: number): boolean => {
+    let slashes = 0;
+    while (slashes < 8 && text.charAt(at - slashes - 1) === "\\") slashes += 1;
+    if (slashes % 2 === 1) return true;
+    return slashes > 0 && strings(at).before > lineEnds(at).before;
+  };
+  const skipSpace = (at: number): number =>
+    startsAt(text, ESCAPED_SPACE, at) && isEscaped(at) ? at + 1 : skipEscape(at);
   const skipEscape = (at: number): number => {
-    if (startsAt(text, ESCAPED_SPACE, at)) return ESCAPED_SPACE.lastIndex;
     if (text.charAt(at) !== "`") return at;
     const escaped = closesCode(at) ? ESCAPED_SIGN : ESCAPED_PART;
     return startsAt(text, escaped, at) ? escaped.lastIndex : at;
   };
-  const nextEnd = forward(text, /\s|\\{0,7}["'`](?!\w)/g, skipEscape);
+  // After a tab in a string, a quote opens the next argument, and only these are surely options.
+  const end =
+    /\s|\\{0,7}["'`](?!\w)|\\{1,7}t(?=\\{0,7}["'`“”„‘‚«»‹]|-(?:AsPlainText|Force|String|(?:Literal)?Path|Value|-(?:proxy-)?user)(?![\w-]))/gi;
+  const nextEnd = forward(text, end, skipSpace);
+  const nextEndInPowerShell = forward(text, end, skipEscape);
   const nextDigit = forward(text, /\d/g);
-  return (at, bare) => {
+  return (at, bare, isPowerShell = false) => {
     if (bare instanceof RegExp) return startsAt(text, bare, at) ? bare.lastIndex : at;
     if (!startsAt(text, bare.starts, at)) return at;
-    const end = nextEnd(at);
+    const end = isPowerShell ? nextEndInPowerShell(at) : nextEnd(at);
     const isMissing = bare.needsDigit && (end - at < SHORTEST_VALUE || nextDigit(at) >= end);
     return isMissing ? at : end;
   };
@@ -698,7 +719,9 @@ const NEW_LINE = "(?:\\r?\\n|(?:\\\\{1,7}r)?\\\\{1,7}n)";
 /** In a string, the letter of an escape is no part of the word that comes after it. */
 const WORD_START = "(?:(?<!\\w)|(?<=\\\\[nrt]))";
 const GAP = "(?:\\s|\\\\{1,7}[nrt])";
-const QUOTE_OF_NAME = "\\\\{0,7}[\"'`]?";
+/** The quotes that PowerShell takes around the name of a command, which can be curved. */
+const NAME_QUOTE = "\\\\{0,7}[\"'“”„‘’‚‛]";
+const QUOTE_OF_NAME = "\\\\{0,7}[\"'`“”„‘’‚‛]?";
 /** The ways to give a quoted value to a name. */
 const ANNOUNCED = new RegExp(
   "(?:" +
@@ -790,7 +813,8 @@ function* linesFrom(text: string, start: number, lineEnd: string): Generator<Lin
   }
 }
 
-const POWERSHELL_BLOCK = new RegExp(`@\\\\{0,7}(["'])[ \\t]{0,8}(${NEW_LINE})`, "y");
+const SINGLE_QUOTE = /['‘’‚‛]/;
+const POWERSHELL_BLOCK = new RegExp(`@\\\\{0,7}(["'“”„‘’‚‛])[ \\t]{0,8}(${NEW_LINE})`, "y");
 /** Few blocks fit in so many characters. */
 const BLOCK_PART = 64;
 /** A block of PowerShell ends only at a quote and an at sign that start a line. */
@@ -804,7 +828,8 @@ function blockReader(text: string): (at: number) => Block | null {
     if (lineEnd === undefined) return null;
     const start = POWERSHELL_BLOCK.lastIndex;
     const partOf = (position: number) => Math.floor(position / BLOCK_PART);
-    const way = `${quote}${lineEnd.replaceAll("\r", "")}`;
+    const isSingle = SINGLE_QUOTE.test(quote);
+    const way = `${isSingle}${lineEnd.replaceAll("\r", "")}`;
     const covering = known
       .get(`${way}${partOf(start)}`)
       ?.find((block) => block.start <= start && start <= block.next);
@@ -813,7 +838,8 @@ function blockReader(text: string): (at: number) => Block | null {
     let next: number | undefined;
     for (const line of linesFrom(text, start, lineEnd)) {
       const first = decoded(text, line.start, line.layers);
-      if (first.char === quote && text.charAt(first.next) === "@") {
+      const isQuote = isSingle ? SINGLE_QUOTE.test(first.char) : /["“”„]/.test(first.char);
+      if (isQuote && text.charAt(first.next) === "@") {
         next = first.next + 1;
         break;
       }
@@ -833,7 +859,7 @@ const powerShellBlocks: SecretFinder = {
   needed: SOME_NAME,
   *find(text, quotes) {
     if (!text.includes("@")) return;
-    const header = new RegExp(`${NAMED}[ \\t]{0,8}=[ \\t]{0,8}(?=@\\\\{0,7}["'])`, "gi");
+    const header = new RegExp(`${NAMED}[ \\t]{0,8}=[ \\t]{0,8}(?=@\\\\{0,7}["'“”„‘’‚‛])`, "gi");
     while (header.exec(text) !== null) {
       const block = quotes.blockAt(header.lastIndex);
       if (block === null) continue;
@@ -890,31 +916,35 @@ const SEPARATION = `${SPACES}|(?<!${SPACES})\\\\{1,7}t|(?<=${SPACES})${ESCAPED_T
 const CONTINUED = `(?:${SEPARATION}|${BLOCK_COMMENT})`;
 /** The arguments before the one that matters. */
 const ARGUMENTS = `${BLANK}(?:[^\\r\\n]|(?<=[\\\\^\`])\\r?\\n){0,300}?(?<=[ \\t\\u00a0\\n]|\\\\[nt])`;
-const BETWEEN = new RegExp(`(?:${SEPARATION})+`, "y");
+const BETWEEN = new RegExp(`(?:${SEPARATION})`, "y");
 
 /**
- * Tells where the blanks and the comments that start at a position end. A comment has any length, so
- * each one is read only once, however many texts it comes after.
+ * Tells where the blanks and the comments that start at a position end. There can be any number of
+ * them, so each one is read only once, wherever the reading starts. `blank` matches only one.
  */
-function gapReader(text: string, blanks: RegExp, hasLines: boolean): (from: number) => number {
-  const known = new Map<number, number>();
-  const nextLineEnd = finderOf(text, new RegExp(NEW_LINE, "g"));
-  const nextBlockEnd = finderOf(text, /#>/g);
+function gapReader(text: string, blank: RegExp, hasLines: boolean): (from: number) => number {
+  // Where the gap of each position ends, or 0 when nothing asked for it yet.
+  let known: Uint32Array | undefined;
+  const lineEnds = finderOf(text, new RegExp(NEW_LINE, "g"));
+  const blockEnds = finderOf(text, /#>/g);
   return (from) => {
+    known ??= new Uint32Array(text.length + 1);
     const passed: Array<number> = [];
     let at = from;
     for (;;) {
-      const end = known.get(at);
+      const end = known[at] ?? 0;
+      if (end > 0) {
+        at = end;
+        break;
+      }
       passed.push(at);
-      if (end !== undefined) at = end;
-      else if (startsAt(text, blanks, at)) at = blanks.lastIndex;
-      else if (hasLines && text.charAt(at) === "#") at = nextLineEnd(at);
-      else if (text.startsWith("<#", at) && nextBlockEnd(at + 2) < text.length)
-        at = nextBlockEnd(at + 2) + 2;
+      if (startsAt(text, blank, at)) at = blank.lastIndex;
+      else if (hasLines && text.charAt(at) === "#") at = lineEnds(at).next;
+      else if (text.startsWith("<#", at) && blockEnds(at + 2).next < text.length)
+        at = blockEnds(at + 2).next + 2;
       else break;
-      if (end !== undefined) break;
     }
-    for (const position of passed) known.set(position, at);
+    for (const position of passed) known[position] = at;
     return at;
   };
 }
@@ -1069,7 +1099,9 @@ function commandReader(
         } else {
           const isOperandOnly = OTHER_OPTION.test(option) || isPlaceholder(text, at, 0);
           const known = VALUE_OPTION.test(option) ? WORD : bare;
-          const end = isOperandOnly ? endOfOperand(at, option) : quotes.endOfBare(at, known);
+          const end = isOperandOnly
+            ? endOfOperand(at, option)
+            : quotes.endOfBare(at, known, isPowerShell);
           if (end > at) {
             value = { name, start: at, end, isBare: true };
             // With an escaped blank in it, the next arguments can seem a part of the value.
@@ -1081,10 +1113,12 @@ function commandReader(
             option = "";
             isOperand = true;
           } else if (isSecureString && word === undefined && option === "") {
-            const wordEnd = quotes.endOfBare(at, WORD);
-            if (wordEnd - at < SHORTEST_VALUE) break;
+            const wordEnd = quotes.endOfBare(at, WORD, true);
+            // The word goes as a whole, but after a tab in it there can be an option.
+            const next = Math.min(wordEnd, nextTab(at));
+            if (next - at < SHORTEST_VALUE) break;
             word = { name, start: at, end: wordEnd, isBare: true };
-            at = wordEnd;
+            at = next;
             hasValue = true;
             isOperand = true;
           } else break;
@@ -1186,13 +1220,14 @@ const optionValues = (
   needed,
   *find(text, quotes) {
     const head = new RegExp(
-      `${WORD_START}${command}(?:\\.exe)?(?:\\\\{0,7}["'])?(?=${CONTINUED})`,
+      `${WORD_START}${command}(?:\\.exe)?(?:${NAME_QUOTE})?(?=${CONTINUED})`,
       "gi",
     );
     const announced = new RegExp(option, "iy");
     const gap = gapReader(text, BETWEEN, false);
     const nextSign = forward(text, SIGN);
     const nextTab = forward(text, new RegExp(ESCAPED_TAB, "g"));
+    const nextSpace = forward(text, /\s/g);
     let hidden = 0;
     while (head.exec(text) !== null) {
       let at = head.lastIndex;
@@ -1210,15 +1245,15 @@ const optionValues = (
           at = startsAt(text, CLOSING, value.end) ? CLOSING.lastIndex : value.end;
           if (value.isBare) {
             const sign = nextSign(value.start);
-            const tab = nextTab(value.start);
+            const blank = Math.min(nextTab(value.start), nextSpace(value.start));
             // The options after what ends a command are of another one.
-            if (sign < Math.min(tab, value.end)) {
+            if (sign < Math.min(blank, value.end)) {
               at = sign;
               break;
             }
-            // The word went as a whole, but there can be another option after a tab in it.
-            if (tab < value.end) {
-              at = tab;
+            // The word went as a whole, but there can be another option after a blank in it.
+            if (blank < value.end) {
+              at = blank;
               continue;
             }
           }
@@ -1231,12 +1266,12 @@ const optionValues = (
 });
 
 /** What comes before and after a pipe, which can also have the lines around it. */
-const BEFORE_PIPE = new RegExp(`(?:${BLANK}|\\)|\`?${NEW_LINE})+`, "y");
-const AFTER_PIPE = new RegExp(`(?:${BLANK}|\`?${NEW_LINE})+`, "y");
+const BEFORE_PIPE = new RegExp(`(?:${BLANK}|\\)|\`?${NEW_LINE})`, "y");
+const AFTER_PIPE = new RegExp(`(?:${BLANK}|\`?${NEW_LINE})`, "y");
 /** `"ConvertTo-SecureString"`, `Microsoft.PowerShell.Security\ConvertTo-SecureString`. */
 const PIPED_COMMAND = new RegExp(
-  "(?:\\\\{0,7}[\"'])?(?:[\\w.]{1,60}\\\\{1,7})?" +
-    "(?:ConvertTo-SecureString|((?:set|new)-item|set-content)(?:\\\\{0,7}[\"'])?)",
+  `(?:${NAME_QUOTE})?(?:[\\w.]{1,60}\\\\{1,7})?` +
+    `(?:ConvertTo-SecureString|((?:set|new)-item|set-content)(?:${NAME_QUOTE})?)`,
   "iy",
 );
 /** A value that goes to the command from before it, as in `"value" | ConvertTo-SecureString`. */
@@ -1295,7 +1330,8 @@ const LIKE_A_PASSWORD: Bare = { starts: /\S/y, needsDigit: true };
 
 const SET_ITEM: Command = {
   name: "environment_secret",
-  pattern: /(?:(?<!\w)|(?<=\\[nrt]))(?:(?:set|new)-item|set-content)(?:\\{0,7}["'])?(?=[\s\\^`])/gi,
+  pattern:
+    /(?:(?<!\w)|(?<=\\[nrt]))(?:(?:set|new)-item|set-content)(?:\\{0,7}["'“”„‘’‚‛])?(?=[\s\\^`])/gi,
   bare: ENVIRONMENT_WORD,
   target: new RegExp(
     `${QUOTE_OF_NAME}env:[\\\\/]{0,16}[\\w-]{0,40}?${NAMED}${QUOTE_OF_NAME}(?!\\w)`,
@@ -1310,13 +1346,11 @@ const CURL_USER =
 
 // T6, BY-10. Each repetition is bounded or stops at a character that starts the next match, so these
 // also read the text once. A value that starts with `$`, `<`, `[`, or `{` is a placeholder.
-const T6_FINDERS: ReadonlyArray<SecretFinder> = [
+const COMMANDS: ReadonlyArray<SecretFinder> = [
   powerShellBlocks,
-  yamlBlocks,
-  quotedValues,
   commandValues(/SecureString/i, {
     name: "command_password",
-    pattern: /(?:(?<!\w)|(?<=\\[nrt]))ConvertTo-SecureString(?:\\{0,7}["'])?(?=[\s\\^`])/gi,
+    pattern: /(?:(?<!\w)|(?<=\\[nrt]))ConvertTo-SecureString(?:\\{0,7}["'“”„‘’‚‛])?(?=[\s\\^`])/gi,
     bare: LIKE_A_PASSWORD,
   }),
   pipedValues,
@@ -1324,7 +1358,7 @@ const T6_FINDERS: ReadonlyArray<SecretFinder> = [
     name: "environment_secret",
     bare: ENVIRONMENT_WORD,
     pattern: new RegExp(
-      `${WORD_START}(?:setx(?:\\.exe)?${CONTINUED}{1,8}(?:[/-][a-z]${CONTINUED}{1,8}(?:[^\\s/"'\`]{1,60}${CONTINUED}{1,8})??){0,4}` +
+      `${WORD_START}(?:setx(?:\\.exe)?(?:${NAME_QUOTE})?${CONTINUED}{1,8}(?:[/-][a-z]${CONTINUED}{1,8}(?:[^\\s/"'\`]{1,60}${CONTINUED}{1,8})??){0,4}` +
         `|setenv${CONTINUED}{1,8}|set${CONTINUED}{1,8}(?:-{1,2}[a-z]{1,10}${CONTINUED}{1,8}){1,3})` +
         `${QUOTE_OF_NAME}[\\w-]{0,40}?${NAMED}${QUOTE_OF_NAME}(?=[\\s\\\\^\`])`,
       "gi",
@@ -1386,7 +1420,7 @@ const T6_FINDERS: ReadonlyArray<SecretFinder> = [
     "volume_password",
     VERACRYPT,
     new RegExp(
-      `${WORD_START}veracrypt(?:\\.exe)?(?:\\\\{0,7}["'])?${ARGUMENTS}${VOLUME_PASSWORD}`,
+      `${WORD_START}veracrypt(?:\\.exe)?(?:${NAME_QUOTE})?${ARGUMENTS}${VOLUME_PASSWORD}`,
       "gi",
     ),
     WORD,
@@ -1395,10 +1429,16 @@ const T6_FINDERS: ReadonlyArray<SecretFinder> = [
   argument(
     "command_password",
     /curl/i,
-    new RegExp(`${WORD_START}curl(?:\\.exe)?${ARGUMENTS}${CURL_USER}`, "gi"),
+    new RegExp(`${WORD_START}curl(?:\\.exe)?(?:${NAME_QUOTE})?${ARGUMENTS}${CURL_USER}`, "gi"),
     WORD,
   ),
   optionValues("command_password", /curl/i, "curl", CURL_USER),
+];
+
+const T6_FINDERS: ReadonlyArray<SecretFinder> = [
+  yamlBlocks,
+  quotedValues,
+  ...COMMANDS,
   // The semicolon after the value tells that its spaces are part of it.
   argument(
     "connection_password",
@@ -1507,6 +1547,26 @@ const anyNeeded = (finders: ReadonlyArray<SecretFinder>): RegExp => {
 };
 const ANY_NEEDED = anyNeeded(FINDERS);
 
+/** What an editor of texts puts in the place of a hyphen. PowerShell takes them all. */
+const DASH = /[–—―](?=[a-z])/gi;
+
+const COMMAND_FINDERS = new Set(COMMANDS);
+
+/**
+ * What one finder hides never hides the name or the command that another one looks for, because
+ * each one reads all of the text. A hyphen has the same length, so the positions are the same.
+ */
+function* spansIn(text: string, finders: ReadonlyArray<SecretFinder>): Iterable<SecretSpan> {
+  const quotes = quotesOf(text);
+  const typed = text.replaceAll(DASH, "-");
+  const typedQuotes = typed === text ? quotes : quotesOf(typed);
+  for (const finder of finders) {
+    const isCommand = COMMAND_FINDERS.has(finder);
+    const reading = isCommand ? typed : text;
+    if (isNeeded(finder, reading)) yield* finder.find(reading, isCommand ? typedQuotes : quotes);
+  }
+}
+
 export interface RedactionCounter {
   count: number;
 }
@@ -1515,14 +1575,7 @@ export interface RedactionCounter {
 export function redact(text: string, counter?: RedactionCounter): string {
   const source = String(text);
   if (!ANY_NEEDED.test(source)) return source;
-  const quotes = quotesOf(source);
-  // Every finder reads the text as it is, so what one of them hides never hides the name or the
-  // command that another one looks for.
-  const spans: Array<SecretSpan> = [];
-  for (const finder of FINDERS) {
-    if (!isNeeded(finder, source)) continue;
-    for (const span of finder.find(source, quotes)) spans.push(span);
-  }
+  const spans = [...spansIn(source, FINDERS)];
   if (spans.length === 0) return source;
   spans.sort((one, other) => one.start - other.start || other.end - one.end);
   let result = "";
@@ -1578,11 +1631,7 @@ export function findResidualSecrets(text: string): ReadonlyArray<string> {
   for (const reading of new Set([text.replace(INVISIBLE, ""), text])) {
     // The last detector needs the same as one of the finders.
     if (!ANY_NEEDED.test(reading)) continue;
-    const quotes = quotesOf(reading);
-    for (const finder of DETECTORS) {
-      if (!isNeeded(finder, reading)) continue;
-      for (const { name } of finder.find(reading, quotes)) names.add(name);
-    }
+    for (const { name } of spansIn(reading, DETECTORS)) names.add(name);
   }
   return [...names];
 }
