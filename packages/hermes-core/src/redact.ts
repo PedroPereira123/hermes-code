@@ -152,10 +152,10 @@ const assignments: SecretFinder = function* (text) {
 // also read the text once. A value that starts with `$`, `<`, `[`, or `{` is a placeholder.
 const T6_FINDERS: ReadonlyArray<SecretFinder> = [
   // A phrase has spaces, so only its quotes tell where it ends. A name in capitals is a variable of
-  // the environment. Under any other name, a text that itself speaks of a password is a label.
+  // the environment. Under any other name, an instruction that asks for a password is a label.
   byPattern(
     "quoted_passphrase",
-    /((?:PASSPHRASE|PASSWORD|SENHA|(?:[Pp]ass(?:word|wd|[Pp]hrase)|[Ss]enha)(?!\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?["'`][^\r\n"`]{0,256}?(?:senha|frase|pass(?:word|phrase))))\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?(["'`]))(?![$<[{])(?=(?:(?!\2)[^\\\s]){1,256}[ \t])(?:(?!\2)[^\\\r\n]){8,256}(?=\\?\2)/g,
+    /((?:PASSPHRASE|PASSWORD|SENHA|(?:[Pp]ass(?:word|wd|[Pp]hrase)|[Ss]enha)(?!\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?["'`](?:[Ii]nforme|[Dd]igite|[Ii]nsira|[Ee]scolha|[Cc]rie|[Cc]onfirme|[Rr]epita|[Tt]ype|[Ee]nter|[Cc]hoose|[Cc]reate|[Cc]onfirm|[Rr]epeat)[ \t][^\r\n"`]{0,256}?(?<![A-Za-zÀ-ÿ])(?:senha|frase|pass(?:word|phrase))(?![A-Za-zÀ-ÿ])))\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?(["'`]))(?![$<[{])(?=(?:(?!\2)[^\\\s]){1,256}[ \t])(?:(?!\2)[^\\\r\n]){8,256}(?=\\?\2)/g,
     ["PASSPHRASE", "PASSWORD", "SENHA", "ass", "enha"],
   ),
   byPattern(

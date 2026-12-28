@@ -1531,39 +1531,32 @@ describe("T4 interrupted approvals and backup hygiene", () => {
     }),
   );
 
-  it.effect("removes the decrypting staging file when inspection throws after decrypt", () =>
+  it.effect("opens an encrypted backup without writing it anywhere", () =>
     Effect.gen(function* () {
       const previous = process.env.HERMES_BACKUP_PASSPHRASE;
       process.env.HERMES_BACKUP_PASSPHRASE = "frase-sintetica-t4";
       const nodeFs: typeof NodeFS = NodeModule.createRequire(import.meta.url)("node:fs");
-      const originalRead = nodeFs.readFileSync;
-      let spy: ReturnType<typeof vi.spyOn> | undefined;
+      const spies: Array<ReturnType<typeof vi.spyOn>> = [];
       try {
         const { stateDir, backupId } = yield* closedWithBackup();
-        const backups = NodePath.join(stateDir, "hermes-backups");
-        const decrypting = NodePath.join(backups, `${backupId}.sqlite.decrypting`);
         const opened = openDatabase(stateDir);
         try {
-          expect(opened.verifyBackup("p1", backupId)).toMatchObject({ valid: true, problems: [] });
-          expect(NodeFS.existsSync(decrypting)).toBe(false);
-          spy = vi.spyOn(nodeFs, "readFileSync").mockImplementation(((
-            path: Parameters<typeof originalRead>[0],
-            ...args: Array<unknown>
-          ) => {
-            if (String(path).endsWith(".decrypting")) throw new Error("leitura-sintetica");
-            return originalRead(path, ...(args as [never]));
-          }) as typeof originalRead);
+          for (const name of ["writeFileSync", "copyFileSync", "openSync"] as const) {
+            spies.push(vi.spyOn(nodeFs, name));
+          }
           NodeModule.syncBuiltinESMExports();
-          expect(() => opened.verifyBackup("p1", backupId)).toThrow(/leitura-sintetica/);
-          expect(NodeFS.existsSync(decrypting)).toBe(false);
+          expect(opened.verifyBackup("p1", backupId)).toMatchObject({ valid: true, problems: [] });
+          // `readFileSync` opens the encrypted file itself, to read it.
+          const touched = spies
+            .flatMap((spy) => spy.mock.calls as Array<ReadonlyArray<unknown>>)
+            .filter(([path, flags]) => String(path).startsWith(stateDir) && flags !== "r");
+          expect(touched).toEqual([]);
         } finally {
-          spy?.mockRestore();
+          for (const spy of spies) spy.mockRestore();
           NodeModule.syncBuiltinESMExports();
           opened.close();
         }
       } finally {
-        spy?.mockRestore();
-        NodeModule.syncBuiltinESMExports();
         if (previous === undefined) delete process.env.HERMES_BACKUP_PASSPHRASE;
         else process.env.HERMES_BACKUP_PASSPHRASE = previous;
       }

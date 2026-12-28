@@ -8,10 +8,10 @@ import { hasPersistedPassphrase, holdBackupPassphrase } from "./app/HermesPassph
 import { HermesProfileRefusedError, prepareHermesProfile } from "./app/HermesProfile.ts";
 
 try {
-  const passphraseGiven = process.env.HERMES_BACKUP_PASSPHRASE !== undefined;
   holdBackupPassphrase(process.env);
+  // Asked every time: a terminal opened before Windows kept the phrase does not hand it over.
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Runs before any Effect runtime.
-  if (passphraseGiven && hasPersistedPassphrase(process.platform)) {
+  if (hasPersistedPassphrase(process.platform)) {
     throw new HermesProfileRefusedError("persisted-passphrase");
   }
   const profile = prepareHermesProfile({

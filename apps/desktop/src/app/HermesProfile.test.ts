@@ -326,7 +326,7 @@ describe("protected mode", () => {
     expect(refusal(protectedEnv())).toBe("unprotected-folder");
     delete disk.mounted;
     prepare(protectedEnv());
-    for (const name of ["electron", "userdata", "tmp"]) {
+    for (const name of ["electron", "userdata", "tmp", "userdata/hermes-backups", "worktrees"]) {
       NodeFS.mkdirSync(NodePath.join(vault, name), { recursive: true });
       disk = { ...disk, mounted: NodePath.join(vault, name) };
       expect(refusal()).toBe("unprotected-folder");

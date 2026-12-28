@@ -323,7 +323,7 @@ describe("a crash", () => {
     return left;
   };
 
-  it.effect("leaves nothing in the clear once Hermes opens again", () =>
+  it.effect("leaves no backup in the clear, and nothing at all once Hermes opens again", () =>
     Effect.gen(function* () {
       const root = yield* temporaryDirectory;
       const { stateDir, backupId } = yield* closedWithBackup();
@@ -345,13 +345,17 @@ describe("a crash", () => {
       } finally {
         database.close();
       }
-      left.push(
-        ...crashes(stateDir, folder("offline"), () =>
-          restoreBackupOffline(stateDir, backupId, LATER),
-        ),
+      expect(left.length).toBeGreaterThan(5);
+      for (const copy of left) expect([copy, plaintextCopies(copy)]).toEqual([copy, []]);
+      const offline = crashes(stateDir, folder("offline"), () =>
+        restoreBackupOffline(stateDir, backupId, LATER),
       );
-      // The control: without it, a scan that finds nothing would prove nothing.
-      expect(left.some((copy) => plaintextCopies(copy).length > 0)).toBe(true);
+      // The next live database, which the disk below has to protect like the one it replaces. It
+      // is also the control: without it, a scan that finds nothing would prove nothing.
+      expect(new Set(offline.flatMap(plaintextCopies))).toEqual(
+        new Set(["hermes.sqlite.restoring"]),
+      );
+      left.push(...offline);
       for (const copy of left) {
         openDatabase(copy).close();
         expect([copy, plaintextCopies(copy)]).toEqual([copy, []]);
@@ -371,7 +375,11 @@ describe("a crash", () => {
         const fs = NodeModule.createRequire(import.meta.url)("node:fs");
         const { openHermesDatabase } = await import(${JSON.stringify(moduleUrl("HermesSqlite.ts"))});
         const database = openHermesDatabase(process.argv[1], { nowIso: ${JSON.stringify(LATER)} });
-        fs.writeFileSync = () => process.kill(process.pid, "SIGKILL");
+        const write = fs.writeFileSync;
+        fs.writeFileSync = (path, ...rest) => {
+          write(path, ...rest);
+          process.kill(process.pid, "SIGKILL");
+        };
         NodeModule.syncBuiltinESMExports();
         database.createBackup("p1", "interrompido", ${JSON.stringify(LATER)});`;
       const result = NodeChildProcess.spawnSync(
@@ -381,7 +389,24 @@ describe("a crash", () => {
       );
       expect(result.stderr).not.toMatch(/Error/);
       expect(result.status).not.toBe(0);
-      expect(plaintextCopies(stateDir)).not.toEqual([]);
+      const left = NodeFS.readdirSync(backupsPath(stateDir));
+      expect(left.filter((name) => name.startsWith("interrompido"))).toEqual([
+        expect.stringMatching(/\.parcial$/),
+      ]);
+      expect(plaintextCopies(stateDir)).toEqual([]);
+      openDatabase(stateDir).close();
+      expect(NodeFS.readdirSync(backupsPath(stateDir)).join()).not.toContain("interrompido");
+    }),
+  );
+
+  it.effect("of an earlier version leaves copies in the clear, which the next start removes", () =>
+    Effect.gen(function* () {
+      const { stateDir } = yield* closedWithBackup();
+      for (const suffix of ["vacuum", "decrypting", "decrypting-wal"]) {
+        const path = NodePath.join(backupsPath(stateDir), `antigo.sqlite.${suffix}`);
+        NodeFS.copyFileSync(databasePath(stateDir), path);
+      }
+      expect(plaintextCopies(stateDir)).toHaveLength(3);
       openDatabase(stateDir).close();
       expect(plaintextCopies(stateDir)).toEqual([]);
     }),

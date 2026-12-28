@@ -84,18 +84,13 @@ const BACKUP_PROJECT = "p-backup";
 const PASSPHRASE = `frase sintetica ${NodeCrypto.randomBytes(9).toString("hex")}`;
 const WAITING = "Aguardando aprovação";
 
-const { check, finish } = makeProofs("packaged-app", [
-  "T6-A2",
-  "T6-A3",
-  "T6-A4",
-  "T6-A5",
-  "T6-A6",
-  "T6-A7",
-  "T6-A8",
-  "T6-A10",
-  "T6-A13",
-  "T6-A15",
-]);
+const { check, finish } = makeProofs(
+  "packaged-app",
+  ["T6-A2", "T6-A3", "T6-A4", "T6-A5", "T6-A6", "T6-A7", "T6-A8", "T6-A10", "T6-A13", "T6-A15"],
+  async (id) => {
+    if (app) await capture(app, `failed-${id}`);
+  },
+);
 
 const officialFolders = [
   NodePath.join(home, ".t3"),
@@ -244,6 +239,9 @@ async function statusOf(app: App, { approval }: Delivery): Promise<string> {
 async function openPanel(app: App) {
   await openRoute(app, "/hermes");
   await app.page.getByTestId("hermes-da01-banner").waitFor({ timeout: 60_000 });
+  // An open panel keeps what it read, and refuses to write over what these proofs changed since.
+  const entry = app.page.getByTestId(`hermes-project-${PROJECT}`);
+  if ((await entry.count()) > 0) await entry.locator("button").last().click();
 }
 async function approveInPanel(app: App, delivery: Delivery) {
   await openPanel(app);
@@ -805,11 +803,15 @@ async function provePersistedPassphraseRefused() {
     const name = "HERMES_BACKUP_PASSPHRASE";
     NodeChildProcess.execFileSync("reg.exe", ["add", key, "/v", name, "/d", PASSPHRASE, "/f"]);
     try {
-      const { stderr } = spawnApp(installed().executable, { [name]: PASSPHRASE });
-      await until("the refusal", () =>
-        stderr().includes("HERMES_PROFILE_REFUSED persisted-passphrase"),
-      );
-      truthy(!stderr().includes(PASSPHRASE), "The refusal repeats the passphrase.");
+      // A terminal that was open before Windows kept the phrase starts the app without it.
+      for (const given of [{ [name]: PASSPHRASE }, {}]) {
+        const { stderr } = spawnApp(installed().executable, given);
+        await until("the refusal", () =>
+          stderr().includes("HERMES_PROFILE_REFUSED persisted-passphrase"),
+        );
+        truthy(!stderr().includes(PASSPHRASE), "The refusal repeats the passphrase.");
+        await stopProcesses(installed().directory);
+      }
     } finally {
       NodeChildProcess.execFileSync("reg.exe", ["delete", key, "/v", name, "/f"]);
       await stopProcesses(installed().directory);
@@ -1195,6 +1197,7 @@ async function proveBrowserBarrier() {
         const events = page.events.map(({ method }) => method).filter((m) => m.startsWith("Page."));
         throw new Error(
           `${String(error)}\nviewer: ${viewer.seen()}\npage: ${events.join(", ")}\ntargets: ${pages.join(", ")}`,
+          { cause: error },
         );
       } finally {
         viewer.close();

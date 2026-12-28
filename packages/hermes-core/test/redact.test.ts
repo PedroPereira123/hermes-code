@@ -97,6 +97,9 @@ describe("secret patterns added in T6", () => {
       `a ${MARK} b`,
     ],
     ["SendGrid", `a ${join("S", "G.", MIXED.slice(0, 22), ".", MIXED, "abc")} b`, `a ${MARK} b`],
+    ["a phrase with a longer word", 'senha: "cedro fraseiro céu laranja"', `senha: "${MARK}"`],
+    ["a phrase that names itself", 'senha: "minha senha azul forte"', `senha: "${MARK}"`],
+    ["an instruction for another word", 'senha: "Digite fraseiro céu azul"', `senha: "${MARK}"`],
     ["Telegram", `a ${join("123456789", ":AA", MIXED.slice(0, 33))} b`, `a 123456789${MARK} b`],
   ];
   it.each(CAUGHT)("removes: %s", (_name, text, expected) => {
@@ -111,6 +114,7 @@ describe("secret patterns added in T6", () => {
     "Definir passphrase: mínimo de 16 caracteres",
     'senha: "Informe a senha do volume"',
     'password: "Type your password here"',
+    '"senha": "Repita a frase dos backups"',
     "const passphrase = readPassphrase();",
     "$env:HERMES_BACKUP_PASSPHRASE = $frase",
     '$env:HERMES_BACKUP_PASSPHRASE = "$frase"',
@@ -136,7 +140,7 @@ describe("secret patterns added in T6", () => {
     ["a secret with no announcement", "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEYAA"],
     ["a password told in a sentence", "a senha do banco é Abacaxi#2026!"],
     ["a phrase with spaces and no quotes", `passphrase: ${phrase} 47`],
-    ["a quoted phrase that names itself, as a label does", 'senha: "minha senha azul forte"'],
+    ["a quoted phrase that reads as an instruction", 'senha: "Digite a senha azul forte"'],
     ["personal data, which is no credential", "CPF 123.456.789-09, ana@example.com"],
   ];
   it.each(LIMITS)("does not see: %s", (_name, text) => {

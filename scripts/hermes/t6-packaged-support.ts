@@ -358,7 +358,11 @@ export const clean = (text: string) =>
     .replaceAll(/(wsTicket=|Bearer )[^\s"'&]+/g, "$1<removed>");
 
 /** Collects the proofs of one driver and writes its summary. */
-export function makeProofs(name: string, required: ReadonlyArray<string>) {
+export function makeProofs(
+  name: string,
+  required: ReadonlyArray<string>,
+  onFailure: (id: string) => Promise<void> = async () => undefined,
+) {
   const checks: Array<Check> = [];
   return {
     /** Records one proof. A failure never hides the proofs that come after it. */
@@ -374,6 +378,7 @@ export function makeProofs(name: string, required: ReadonlyArray<string>) {
       } catch (error) {
         ok = false;
         detail = error instanceof Error ? error.message : String(error);
+        await onFailure(id);
       }
       detail = clean(detail).slice(0, 1_500);
       checks.push({ id, criterion, ok, detail });
@@ -462,6 +467,8 @@ export async function startApp(
     return /DevTools listening on (ws:\/\/\S+)/.exec(stderr())?.[1];
   });
   const browser = await chromium.connectOverCDP(endpoint, { timeout: 60_000 });
+  // Playwright answers a question that nobody listens to, also in the pages of the browser panel.
+  for (const context of browser.contexts()) context.on("dialog", () => undefined);
   const page = await until("the main window", () =>
     browser
       .contexts()

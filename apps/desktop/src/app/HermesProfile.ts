@@ -178,6 +178,21 @@ function knownVolume(homeDirectory: string): VolumeRecord | undefined {
   }
 }
 
+/** Every folder down to those that Hermes writes to, because a disk can be mounted in any of them. */
+function foldersOf(real: string): ReadonlyArray<string> {
+  const inside = (folder: string) => {
+    try {
+      return NodeFS.readdirSync(folder, { withFileTypes: true })
+        .filter((entry) => !entry.isFile())
+        .map((entry) => NodePath.join(folder, entry.name));
+    } catch {
+      return [];
+    }
+  };
+  const first = inside(real);
+  return [real, ...first, ...first.flatMap(inside)];
+}
+
 /** Throws unless `home` is on an open encrypted volume, and on the recorded one if there is one. */
 function requireVolume(home: string, record: VolumeRecord | undefined, volumes: VolumeReader) {
   if (!NodeFS.existsSync(NodePath.parse(home).root))
@@ -185,7 +200,7 @@ function requireVolume(home: string, record: VolumeRecord | undefined, volumes: 
   const real = canonical(home);
   const problem = volumeProblem(real, record, volumes);
   if (problem !== undefined) throw new HermesProfileRefusedError(problem);
-  const folders = [real, ...MANAGED_DIRECTORIES.map((name) => NodePath.join(real, name))];
+  const folders = foldersOf(real);
   if (folders.some((folder) => leavesVolume(folder, volumes)))
     throw new HermesProfileRefusedError("unprotected-folder");
   if (record !== undefined && !NodeFS.existsSync(NodePath.join(real, HERMES_HOME_MARKER)))

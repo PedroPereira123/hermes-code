@@ -9,7 +9,13 @@ import { canonicalizeJson } from "@t3tools/hermes-core/canonical";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { decryptHermesBackupFile, encryptHermesBackupFile } from "./HermesBackupCrypto.ts";
+import {
+  decryptHermesBackup,
+  decryptHermesBackupFile,
+  encryptHermesBackup,
+  encryptHermesBackupFile,
+  publishHermesBackup,
+} from "./HermesBackupCrypto.ts";
 import {
   isPassphraseOfFolder,
   isProtectedMode,
@@ -197,8 +203,52 @@ const decodeManifest = Schema.decodeUnknownOption(
 );
 
 export const newLineageId = (): string => `lin-${NodeCrypto.randomBytes(16).toString("hex")}`;
-const sha256File = (path: string) =>
-  NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(path)).digest("hex");
+/** A backup in the clear is a file. An encrypted one is only ever opened in memory. */
+type BackupCopy = string | Buffer;
+
+const sha256Of = (copy: BackupCopy) =>
+  NodeCrypto.createHash("sha256")
+    .update(typeof copy === "string" ? NodeFS.readFileSync(copy) : copy)
+    .digest("hex");
+
+// The types of Node do not have these methods yet.
+type InMemory = NodeSqlite.DatabaseSync & {
+  readonly serialize?: () => Uint8Array;
+  readonly deserialize?: (image: Uint8Array) => void;
+};
+
+function openCopy(copy: BackupCopy): InMemory {
+  if (typeof copy === "string") return new NodeSqlite.DatabaseSync(copy, { readOnly: true });
+  const db: InMemory = new NodeSqlite.DatabaseSync(":memory:");
+  try {
+    if (db.deserialize === undefined) {
+      throw new HermesInvalidBackupError({ problems: ["runtime_too_old"] });
+    }
+    // Two bytes of the header ask for a log, which a database in memory cannot have.
+    const image = Buffer.from(copy).fill(1, 18, 20);
+    // Sorting and VACUUM would otherwise spill rows into a temporary file.
+    db.exec("PRAGMA temp_store = MEMORY");
+    db.deserialize(image);
+    return db;
+  } catch (cause) {
+    db.close();
+    throw cause;
+  }
+}
+
+/** The same content as `VACUUM INTO`, without what was deleted, and without a file. */
+function vacuumInMemory(live: InMemory): Buffer {
+  if (live.serialize === undefined) {
+    throw new HermesInvalidBackupError({ problems: ["runtime_too_old"] });
+  }
+  const db = openCopy(Buffer.from(live.serialize()));
+  try {
+    db.exec("VACUUM");
+    return Buffer.from(db.serialize!());
+  } finally {
+    db.close();
+  }
+}
 
 const pathsOf = (stateDir: string): HermesPaths => ({
   database: NodePath.join(stateDir, "hermes.sqlite"),
@@ -317,12 +367,17 @@ function createBackup(
   NodeFS.mkdirSync(paths.backups, { recursive: true });
   try {
     const vacuum = `${target.database}.vacuum`;
-    db.exec(`VACUUM INTO '${vacuum.replaceAll("'", "''")}'`);
     const encrypted = passphrase !== undefined;
-    if (encrypted) encryptHermesBackupFile(vacuum, `${target.database}.enc`, passphrase);
-    else NodeFS.renameSync(vacuum, target.database);
-    const inspected = encrypted ? vacuum : target.database;
-    const copy = new NodeSqlite.DatabaseSync(inspected, { readOnly: true });
+    let inspected: BackupCopy = target.database;
+    if (encrypted) {
+      // On the disk, a crash would leave it in the clear in the folder that people copy elsewhere.
+      inspected = vacuumInMemory(db);
+      publishHermesBackup(encryptHermesBackup(inspected, passphrase), `${target.database}.enc`);
+    } else {
+      db.exec(`VACUUM INTO '${vacuum.replaceAll("'", "''")}'`);
+      NodeFS.renameSync(vacuum, target.database);
+    }
+    const copy = openCopy(inspected);
     let summary: ReturnType<typeof projectSummary>;
     try {
       if (!isIntact(copy)) throw new HermesInvalidBackupError({ problems: ["integrity"] });
@@ -337,8 +392,9 @@ function createBackup(
       ...summary,
       schemaVersion: readSqliteUserVersion(inspected) ?? 0,
       createdAt: nowIso,
-      sha256: sha256File(inspected),
+      sha256: sha256Of(inspected),
     };
+    // An earlier version put the copy here.
     if (encrypted) NodeFS.rmSync(vacuum, { force: true });
     NodeFS.writeFileSync(target.manifest, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
     return manifest;
@@ -351,15 +407,15 @@ function createBackup(
   }
 }
 
-function contentProblems(path: string, manifest: BackupManifest): Array<string> {
+function contentProblems(copy: BackupCopy, manifest: BackupManifest): Array<string> {
   const problems: Array<string> = [];
   let db: NodeSqlite.DatabaseSync | undefined;
   try {
-    const userVersion = readSqliteUserVersion(path);
+    const userVersion = readSqliteUserVersion(copy);
     if (userVersion !== manifest.schemaVersion) problems.push("schema_version_mismatch");
     assertSupportedSchema(userVersion);
-    assertSupportedSchema(readSqliteWalUserVersion(path));
-    db = new NodeSqlite.DatabaseSync(path, { readOnly: true });
+    if (typeof copy === "string") assertSupportedSchema(readSqliteWalUserVersion(copy));
+    db = openCopy(copy);
     if (!isIntact(db)) problems.push("integrity");
     const names = tableNames(db);
     if (REQUIRED_TABLES.some((table) => !names.has(table))) return [...problems, "missing_tables"];
@@ -399,35 +455,31 @@ function verifyBackup(
     problems.push("other_project");
   }
   const encrypted = `${target.database}.enc`;
-  let inspected = target.database;
-  const temporary = `${target.database}.decrypting`;
-  try {
-    if (NodeFS.existsSync(encrypted)) {
-      const passphrase = openingPassphrase();
-      if (passphrase === undefined) problems.push("passphrase_missing");
-      else {
-        try {
-          NodeFS.rmSync(temporary, { force: true });
-          decryptHermesBackupFile(encrypted, temporary, passphrase);
-          inspected = temporary;
-        } catch {
-          problems.push("unreadable");
-        }
+  let inspected: BackupCopy = target.database;
+  if (NodeFS.existsSync(encrypted)) {
+    const passphrase = openingPassphrase();
+    if (passphrase === undefined) problems.push("passphrase_missing");
+    else {
+      try {
+        inspected = decryptHermesBackup(NodeFS.readFileSync(encrypted), passphrase);
+      } catch {
+        problems.push("unreadable");
       }
     }
-    if (!NodeFS.existsSync(inspected)) {
-      if (!NodeFS.existsSync(encrypted)) problems.push("missing_file");
-    } else if (problems.length === 0) {
-      if (sha256File(inspected) !== manifest.value.sha256) problems.push("sha256_mismatch");
-      // The checksum covers the main file alone, so SQLite must not open it next to a foreign WAL.
-      if (SIDE_FILES.some((suffix) => NodeFS.existsSync(inspected + suffix))) {
-        problems.push("unexpected_side_files");
-      } else problems.push(...contentProblems(inspected, manifest.value));
-    }
-    return { manifest: manifest.value, valid: problems.length === 0, problems };
-  } finally {
-    NodeFS.rmSync(temporary, { force: true });
   }
+  if (typeof inspected === "string" && !NodeFS.existsSync(inspected)) {
+    if (!NodeFS.existsSync(encrypted)) problems.push("missing_file");
+  } else if (problems.length === 0) {
+    if (sha256Of(inspected) !== manifest.value.sha256) problems.push("sha256_mismatch");
+    // The checksum covers the main file alone, so SQLite must not open it next to a foreign WAL.
+    if (
+      typeof inspected === "string" &&
+      SIDE_FILES.some((suffix) => NodeFS.existsSync(`${inspected}${suffix}`))
+    ) {
+      problems.push("unexpected_side_files");
+    } else problems.push(...contentProblems(inspected, manifest.value));
+  }
+  return { manifest: manifest.value, valid: problems.length === 0, problems };
 }
 
 function requireValidBackup(paths: HermesPaths, projectId: string | undefined, backupId: string) {
@@ -529,8 +581,8 @@ interface ProjectRows {
 }
 
 /** Reads one project out of a backup that was already verified. */
-function readProjectRows(path: string, projectId: string): ProjectRows {
-  const db = new NodeSqlite.DatabaseSync(path, { readOnly: true });
+function readProjectRows(copy: BackupCopy, projectId: string): ProjectRows {
+  const db = openCopy(copy);
   try {
     const project = db.prepare("SELECT * FROM hermes_projects WHERE id = ?").get(projectId);
     if (project === undefined) throw new HermesInvalidBackupError({ problems: ["no_project"] });
@@ -743,7 +795,7 @@ function openLive(paths: HermesPaths, options: HermesMigrationOptions): NodeSqli
   }
 }
 
-/** What a crash can leave in the clear beside the backups. Only the lock's owner may remove it. */
+/** What a crash of an earlier version left in the clear. Only the lock's owner may remove it. */
 function removeBackupLeftovers(paths: HermesPaths): void {
   if (!NodeFS.existsSync(paths.backups)) return;
   const leftover = /\.sqlite\.(?:vacuum|decrypting)(?:-wal|-shm|-journal)?$|\.parcial$/;
@@ -777,7 +829,7 @@ function copyVerified(paths: HermesPaths, manifest: BackupManifest, staging: str
     NodeFS.copyFileSync(target.database, staging);
   }
   syncFile(staging);
-  if (sha256File(staging) !== manifest.sha256) {
+  if (sha256Of(staging) !== manifest.sha256) {
     throw new HermesInvalidBackupError({ problems: ["sha256_mismatch"] });
   }
 }
@@ -993,29 +1045,15 @@ export function openHermesDatabase(
         reopen();
       }
       const backup = backupPaths(paths, backupId);
-      let source = backup.database;
-      let decrypted: string | undefined;
+      let source: BackupCopy = backup.database;
       if (NodeFS.existsSync(`${source}.enc`)) {
         const passphrase = openingPassphrase();
         if (passphrase === undefined) {
           throw new HermesInvalidBackupError({ problems: ["passphrase_missing"] });
         }
-        decrypted = `${source}.decrypting`;
-        NodeFS.rmSync(decrypted, { force: true });
-        try {
-          decryptHermesBackupFile(`${source}.enc`, decrypted, passphrase);
-          source = decrypted;
-        } catch (cause) {
-          NodeFS.rmSync(decrypted, { force: true });
-          throw cause;
-        }
+        source = decryptHermesBackup(NodeFS.readFileSync(`${source}.enc`), passphrase);
       }
-      let rows: ReturnType<typeof readProjectRows>;
-      try {
-        rows = readProjectRows(source, projectId);
-      } finally {
-        if (decrypted !== undefined) NodeFS.rmSync(decrypted, { force: true });
-      }
+      const rows = readProjectRows(source, projectId);
       const answers = reconcileLinks ? askLinks(rows.links, reconcileLinks) : [];
       return inTransaction(db, () => {
         const lineageId = replaceProject(db, projectId, rows);

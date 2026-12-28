@@ -57,7 +57,7 @@ Desmonte também antes de deixar o computador sozinho. A suspensão e a hiberna�
 
 ## Cópias
 
-O aplicativo faz backup cifrado dentro do próprio volume. Isso não protege contra a perda do disco. Uma vez por semana, com o aplicativo fechado e o volume desmontado, copie o arquivo do contêiner para outro disco. Guarde também uma cópia da pasta `V:\Hermes\userdata\hermes-backups`: os arquivos dela já estão cifrados pela frase.
+O aplicativo faz backup cifrado dentro do próprio volume. Isso não protege contra a perda do disco. Uma vez por semana, com o aplicativo fechado e o volume desmontado, copie o arquivo do contêiner para outro disco. Guarde também uma cópia da pasta `V:\Hermes\userdata\hermes-backups`: o conteúdo dos backups já está cifrado pela frase. Os arquivos `.manifest.json` são legíveis: mostram o identificador do projeto, a linhagem, a revisão, a data e as contagens, sem títulos nem textos.
 
 Uma cópia nunca restaurada não é uma garantia. Faça o ensaio abaixo.
 
@@ -72,7 +72,7 @@ Uma cópia nunca restaurada não é uma garantia. Faça o ensaio abaixo.
 | A frase mudou                                  | Digite a mesma frase dos backups anteriores. Não apague `passphrase.check`.           |
 | O volume sumiu com o aplicativo aberto         | Feche o aplicativo, abra o volume e comece de novo.                                   |
 
-**Recuperar um backup.** Feche o aplicativo e abra o volume. O comando precisa do código-fonte da mesma versão e do Node:
+**Recuperar um backup.** Feche o aplicativo e abra o volume. O comando precisa do código-fonte da mesma versão e do Node indicado em `engines` no `package.json` dela:
 
 ```powershell
 $frase = Read-Host "Frase dos backups" -AsSecureString
@@ -110,7 +110,7 @@ Enquanto a lista não estiver completa, o critério T6-A8 continua `NOT_RUN` par
 
 ## O que fica de fora da proteção
 
-**Segredos em textos.** O briefing oculta formatos conhecidos de credencial: tokens de serviços, `senha:` e `password=` com o valor ou a frase entre aspas, chaves privadas, a frase dos backups. Ele **não** reconhece uma senha contada em uma frase ("a senha do banco é…"), uma frase com espaços e sem aspas, uma chave solta sem nome antes, um valor com menos de 8 caracteres, um valor que começa como espaço reservado (`$`, `<`, `[` ou `{`), nem dados pessoais como CPF, e-mail e telefone. Leia o texto antes de aprovar.
+**Segredos em textos.** O briefing oculta formatos conhecidos de credencial: tokens de serviços, `senha:` e `password=` com o valor ou a frase entre aspas, chaves privadas, a frase dos backups. Ele **não** reconhece uma senha contada em uma frase ("a senha do banco é…"), uma frase com espaços e sem aspas, uma chave solta sem nome antes, um valor com menos de 8 caracteres, um valor que começa como espaço reservado (`$`, `<`, `[` ou `{`), uma frase entre aspas que se lê como instrução ("Digite a senha…"), nem dados pessoais como CPF, e-mail e telefone. Leia o texto antes de aprovar.
 
 **Outros canais.** A aprovação vale para o texto enviado pelo Hermes. Colar à mão, anexar um arquivo, o terminal e as ferramentas dos agentes não passam por ela.
 

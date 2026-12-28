@@ -44,8 +44,20 @@ const HEADER_BYTES = 100;
 const USER_VERSION_OFFSET = 60;
 const MAGIC = "SQLite format 3\0";
 
-/** Reads the version from the file header, because opening the file could already write to it. */
-export function readSqliteUserVersion(dbPath: string): number | null {
+function userVersionOf(header: Buffer): number {
+  if (header.length < HEADER_BYTES || header.toString("latin1", 0, MAGIC.length) !== MAGIC) {
+    throw new HermesCorruptDatabaseError();
+  }
+  return header.readUInt32BE(USER_VERSION_OFFSET);
+}
+
+/**
+ * Reads the version from the header of a file, because opening the file could already write to it,
+ * or of a database that is in memory.
+ */
+export function readSqliteUserVersion(database: string | Buffer): number | null {
+  if (typeof database !== "string") return userVersionOf(database);
+  const dbPath = database;
   if (!NodeFS.existsSync(dbPath)) return null;
   const header = Buffer.alloc(HEADER_BYTES);
   const file = NodeFS.openSync(dbPath, "r");
@@ -56,8 +68,7 @@ export function readSqliteUserVersion(dbPath: string): number | null {
   } finally {
     NodeFS.closeSync(file);
   }
-  if (header.toString("latin1", 0, MAGIC.length) !== MAGIC) throw new HermesCorruptDatabaseError();
-  return header.readUInt32BE(USER_VERSION_OFFSET);
+  return userVersionOf(header);
 }
 
 const WAL_HEADER_BYTES = 32;

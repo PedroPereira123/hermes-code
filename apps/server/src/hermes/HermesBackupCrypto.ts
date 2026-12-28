@@ -117,7 +117,11 @@ export function encryptHermesBackupFile(
   if (NodeFS.existsSync(destination)) {
     throw new HermesBackupCryptoError("The encrypted backup destination already exists.");
   }
-  const sealed = encryptHermesBackup(NodeFS.readFileSync(source), passphrase);
+  publishHermesBackup(encryptHermesBackup(NodeFS.readFileSync(source), passphrase), destination);
+}
+
+/** Writes an encrypted copy beside its destination first, and never replaces what is there. */
+export function publishHermesBackup(sealed: Buffer, destination: string): void {
   const staged = `${destination}.${process.pid}.${NodeCrypto.randomBytes(6).toString("hex")}.parcial`;
   try {
     NodeFS.writeFileSync(staged, sealed, { flag: "wx" });

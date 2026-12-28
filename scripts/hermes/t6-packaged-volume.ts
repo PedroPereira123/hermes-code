@@ -361,8 +361,19 @@ async function proveRecovery() {
     same(
       NodeFS.readdirSync(escrow).filter((name) => !/\.(?:enc|manifest\.json|check)$/.test(name)),
       [],
-      "backup files in the clear",
+      "backup files other than the sealed ones and their manifests",
     );
+    // A manifest is readable: it names and counts, and it repeats nothing that a person wrote.
+    const manifests = NodeFS.readdirSync(escrow).filter((name) => name.endsWith(".manifest.json"));
+    truthy(manifests.length > 0, "The copy has no manifest.");
+    for (const name of manifests) {
+      const text = NodeFS.readFileSync(NodePath.join(escrow, name), "utf8");
+      same(
+        expected.filter((title) => text.includes(title)),
+        [],
+        "titles in a manifest",
+      );
+    }
     await closeVolume();
     const copy = NodePath.join(work, "copy.hc");
     NodeFS.copyFileSync(container, copy);
