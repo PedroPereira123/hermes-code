@@ -279,7 +279,8 @@ jobs:
   mutations:
     name: Mutations (${{ matrix.catalog }})
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # The T6 catalog takes 25 to 40 minutes, depending on the machine.
+    timeout-minutes: 60
     strategy:
       # Every catalog always runs, so a survivor in one never hides the result of another.
       fail-fast: false
