@@ -72,6 +72,7 @@ const local = process.env.LOCALAPPDATA ?? NodePath.join(home, "AppData", "Local"
 const temporary = NodeOS.tmpdir();
 const hermesHome = NodePath.join(home, ".hermes-code");
 const FIXTURE = NodePath.join(import.meta.dirname, "../fixtures/desktop-launch/statev2.sqlite");
+const OTHER_THREAD = "launch-check-other";
 const THREAD_TITLE = "Release launch check";
 const OFFICIAL_PORT = 3773;
 const OFFICIAL_CLASS = "HKCU\\Software\\Classes\\t3code";
@@ -826,6 +827,7 @@ async function proveRestart() {
     const state = NodePath.join(hermesHome, "userdata", "statev2.sqlite");
     for (const suffix of ["-wal", "-shm"]) NodeFS.rmSync(state + suffix, { force: true });
     NodeFS.copyFileSync(FIXTURE, state);
+    handOverNatively(state);
     app = await startApp(installed().executable, {
       ...hostileEnvironment,
       HERMES_BACKUP_PASSPHRASE: PASSPHRASE,
@@ -835,6 +837,84 @@ async function proveRestart() {
     await openPanel(app);
     await app.page.getByTestId(`hermes-node-${deliveries!.first.node}`).waitFor();
     await capture(app, "06-after-restart");
+  });
+}
+
+/** Marks the other thread as T3 leaves one that it moved to another machine by itself. */
+function handOverNatively(state: string) {
+  const db = new NodeSqlite.DatabaseSync(state);
+  try {
+    const { changes } = db
+      .prepare(
+        "update orchestration_v2_projection_threads set payload_json = json_set(payload_json, '$.handoff', json(?)) where thread_id = ?",
+      )
+      .run(
+        JSON.stringify({
+          state: "departed",
+          handoffId: "handoff-nativo",
+          environmentId: "outra-maquina",
+          label: "Outra máquina",
+          threadId: "conversa-seguinte",
+        }),
+        OTHER_THREAD,
+      );
+    same(changes, 1, "threads handed over");
+  } finally {
+    db.close();
+  }
+}
+
+/** BY-07: Hermes cannot stop a handoff of T3, so it has to show that nobody governed it. */
+async function proveUngovernedHandoff() {
+  await check("native-handoff-is-ungoverned", "T6-A5", async () => {
+    const running = app!;
+    const address = `${running.httpBaseUrl.replace(/\/$/, "")}/.well-known/t3/environment`;
+    const { environmentId: environment } = (await (await fetch(address)).json()) as Json;
+    const write = async (tag: string, extra: Json) => {
+      const { revision: expectedRevision, lineageId } = await roadmap(running);
+      const base = { projectId: PROJECT, expectedRevision, lineageId };
+      return running.rpc.call(tag, { ...base, idempotencyKey: `handoff-${tag}`, ...extra });
+    };
+    const { node } = deliveries!.first;
+    const { progress } = await roadmap(running);
+    await write(HERMES_WS_METHODS.linksCreate, {
+      data: {
+        node,
+        environment,
+        targetKind: "thread",
+        externalId: OTHER_THREAD,
+        role: "primary",
+      },
+    });
+    const { manifests } = await running.rpc.call(HERMES_WS_METHODS.contextManifests, {
+      projectId: PROJECT,
+    });
+    const reconcile = async () => {
+      await openPanel(running);
+      await running.page.locator("#hermes-tab-continuity").click();
+      const tab = running.page.getByRole("tabpanel");
+      await tab.locator("section").first().locator("button").first().click();
+      const warning = running.page.getByTestId("hermes-ungoverned-handoffs");
+      await warning.waitFor({ timeout: 30_000 });
+      return warning.locator("li").allTextContents();
+    };
+    const expected = [`${OTHER_THREAD} → conversa-seguinte`];
+    same(await reconcile(), expected, "ungoverned handoffs in the panel");
+    await capture(running, "06-ungoverned-handoff");
+    // A record made afterwards does not make up for the briefing that nobody reviewed.
+    await write(HERMES_WS_METHODS.handoffsCreate, {
+      data: {
+        node,
+        environment,
+        fromThreadId: OTHER_THREAD,
+        toThreadId: "conversa-seguinte",
+        manifestId: manifests[0].record.id,
+        summary: "Registro feito depois",
+      },
+    });
+    same(await reconcile(), expected, "ungoverned handoffs after a late record");
+    same((await roadmap(running)).progress, progress, "progress of the project");
+    same(await statusOf(running, deliveries!.second), WAITING, "second delivery");
   });
 }
 
@@ -1110,6 +1190,12 @@ async function proveBrowserBarrier() {
           "An answer reached the page.",
         );
         return `the desktop shows its own question: ${opening()?.params.hasBrowserHandler}`;
+      } catch (error) {
+        const pages = (await targetsOf(running)).map(({ type, url }) => `${type} ${url}`);
+        const events = page.events.map(({ method }) => method).filter((m) => m.startsWith("Page."));
+        throw new Error(
+          `${String(error)}\nviewer: ${viewer.seen()}\npage: ${events.join(", ")}\ntargets: ${pages.join(", ")}`,
+        );
       } finally {
         viewer.close();
       }
@@ -1282,6 +1368,7 @@ try {
       await proveRestart();
     }
     if (app && deliveries) {
+      await proveUngovernedHandoff();
       await proveBackups();
       await proveBrowserBarrier();
       await proveLinks();

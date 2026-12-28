@@ -240,11 +240,15 @@ export async function connectViewer(
   url.searchParams.set("wsTicket", await socketTicket(httpBaseUrl, bearerToken, "media"));
   const socket = new WebSocket(url);
   let control: Json | undefined;
+  const seen: Array<string> = [];
   socket.addEventListener("message", ({ data }) => {
     if (typeof data !== "string") return;
     const message = JSON.parse(data) as Json;
-    if (message.type === "control") control = message;
+    if (message.type !== "control") return;
+    control = message;
+    seen.push(`${message.controller}/${message.dialog?.message ?? "no question"}`);
   });
+  socket.addEventListener("close", ({ code, reason }) => seen.push(`closed ${code} ${reason}`));
   const opened = await new Promise<boolean>((resolve) => {
     socket.addEventListener("open", () => resolve(true));
     socket.addEventListener("error", () => resolve(false));
@@ -255,6 +259,8 @@ export async function connectViewer(
   }
   return {
     control: () => control,
+    /** What the server told this viewer, for the report of a failed proof. */
+    seen: () => seen.slice(-12).join(", "),
     send: (message: Json) => socket.send(JSON.stringify(message)),
     close: () => socket.close(),
   };
