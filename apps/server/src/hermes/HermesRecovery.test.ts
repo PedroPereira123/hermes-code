@@ -114,6 +114,7 @@ describe("a migration", () => {
       db.close();
       openDatabase(crashed).close();
       const [saved = ""] = copies(crashed, "migration");
+      expect(saved).toContain("migration-v5-");
       expect(read(NodePath.join(crashed, saved)).hermes_projects).toMatchObject([{ revision: 8 }]);
     }),
   );
@@ -176,6 +177,7 @@ describe("going back to a saved copy", () => {
       openDatabase(stateDir).close();
       const migrated = read(databasePath(stateDir));
       const [saved = ""] = copies(stateDir, "migration");
+      expect(saved).toContain("before-migration-");
 
       expect(restoreSavedCopy(stateDir, saved, LATER)).toEqual({ schemaVersion: 5 });
       expect(readSqliteUserVersion(databasePath(stateDir))).toBe(5);
@@ -221,7 +223,10 @@ describe("going back to a saved copy", () => {
       const { service } = yield* openHermes(stateDir);
       const client = makeClient(service, "p1");
       yield* client.refresh();
-      const request = { ...input, expectedRevision: client.position.expectedRevision };
+      const request: Record<string, unknown> = {
+        ...input,
+        expectedRevision: client.position.expectedRevision,
+      };
       const { lineageId: _lineage, ...nameless } = request;
       for (const stale of [request, nameless]) {
         const outcome = yield* client.read("nodesCreate", stale);
@@ -237,7 +242,7 @@ describe("going back to a saved copy", () => {
     ["the live database", "hermes.sqlite"],
     ["another file", "hermes-owner.sqlite"],
     ["a copy that does not exist", "hermes.sqlite.before-restore-2020-01-01T00-00-00.000Z"],
-  ])("refuses %s and changes nothing", ([, name]) =>
+  ])("refuses %s and changes nothing", ([, name = ""]) =>
     Effect.gen(function* () {
       const stateDir = yield* temporaryDirectory;
       openDatabase(stateDir).close();
@@ -254,6 +259,7 @@ describe("going back to a saved copy", () => {
       const { stateDir } = yield* older(5);
       const database = openDatabase(stateDir);
       const [saved = ""] = copies(stateDir, "migration");
+      expect(saved).toContain("before-migration-");
       const path = NodePath.join(stateDir, saved);
       expect(failureOf(() => restoreSavedCopy(stateDir, saved, LATER))).toMatchObject({
         _tag: "HermesWriterBusyError",

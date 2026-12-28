@@ -698,6 +698,20 @@ jobs:
             --previous-app apps/server/src/hermes-previous \
             --output t6-summary/portability-summary.json
 
+      # The same files again, now as a person recovers them with the app closed.
+      - name: Restore with the operator's command
+        env:
+          HERMES_BACKUP_PASSPHRASE: açúcar é útil às 9 da manhã
+        run: |
+          set -euo pipefail
+          home=t6-recovered
+          mkdir -p "$home"
+          cp -R portability/current "$home/userdata"
+          touch "$home/.hermes-code-home"
+          node scripts/hermes/t6-recover.ts list --home "$home" | grep -q '"bkp-portatil"'
+          node scripts/hermes/t6-recover.ts restore --home "$home" --backup bkp-portatil
+          test -s "$home/userdata/hermes.sqlite"
+
       - name: Upload summary
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -709,7 +723,7 @@ jobs:
   windows-package:
     name: Installed Hermes Code (Windows 2025)
     runs-on: windows-2025
-    timeout-minutes: 75
+    timeout-minutes: 100
     env:
       T3CODE_DESKTOP_SIGNED: "false"
     steps:
@@ -802,6 +816,31 @@ jobs:
           suite packaged-by11-barrier apps/server src/hermes/HermesBy11Barrier.integration.test.ts
           suite packaged-ui-by11 apps/server src/hermes/HermesUiBy11.integration.test.ts
           node -e "$SUMMARIZE_VITEST" packaged-server t6-summary/server/packaged-server-summary.json "${runs[@]}"
+
+      # T6-D3 on a disposable machine, with synthetic data. The driver of VeraCrypt never reaches
+      # the machine of a person from here.
+      - name: Rehearse the encrypted volume with the installed app
+        if: ${{ !cancelled() && env.INSTALLER_SHA256 != '' }}
+        timeout-minutes: 20
+        env:
+          VERACRYPT: https://github.com/veracrypt/VeraCrypt/releases/download/VeraCrypt_1.26.31/VeraCrypt_Setup_x64_1.26.31.msi
+          VERACRYPT_SHA256: 6b0dbcc1d6910ec9f045689dd29172b4ae825b5fdcdae1a2d5f1e5b692782265
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 "$VERACRYPT" \
+            --output "$RUNNER_TEMP/veracrypt.msi"
+          node scripts/hermes/t6-packaged-volume.ts \
+            --executable "$RUNNER_TEMP/hermes-server/Hermes Code.exe" \
+            --veracrypt "$RUNNER_TEMP/veracrypt.msi" --sha256 "$VERACRYPT_SHA256" \
+            --output t6-summary/volume/packaged-volume-summary.json
+
+      - name: Upload the encrypted volume summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t6-summary-packaged-volume
+          path: t6-summary/volume
+          if-no-files-found: warn
 
       - name: Upload the summary and the screenshots
         if: always()
@@ -1015,6 +1054,7 @@ jobs:
             "portability-on-windows-2025": "portability-restore",
             "packaged-app": "windows-package",
             "packaged-server": "windows-package",
+            "packaged-volume": "windows-package",
             "t1-ubuntu-shard-1": "t1-ubuntu-regression",
             "t1-ubuntu-shard-2": "t1-ubuntu-regression",
             "t1-ubuntu-shard-3": "t1-ubuntu-regression",
@@ -1026,7 +1066,7 @@ jobs:
             "t3-mutations": 49,
             "t4-mutations-on-v6": 14,
             "t5-mutations": 55,
-            "t6-mutations": 38,
+            "t6-mutations": 44,
           };
           const inactive = [];
           const statuses = ["PASS", "FAIL", "NOT_RUN", "BLOCKED"];

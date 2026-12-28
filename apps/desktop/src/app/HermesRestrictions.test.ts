@@ -95,7 +95,7 @@ describe("HermesRestrictions", () => {
     return Effect.gen(function* () {
       const exposure = yield* DesktopServerExposure.DesktopServerExposure;
       const local = {
-        mode: "local-only",
+        mode: "local-only" as const,
         endpointUrl: null,
         advertisedHost: null,
         tailscaleServeEnabled: false,
@@ -107,9 +107,11 @@ describe("HermesRestrictions", () => {
       assert.equal(config.bindHost, "127.0.0.1");
       assert.isFalse(config.tailscaleServeEnabled);
       assert.equal(config.port, 4888);
-      const refusedMode = yield* Effect.flip(exposure.setMode("network-accessible"));
-      const refusedServe = yield* Effect.flip(exposure.setTailscaleServeEnabled({ enabled: true }));
-      for (const { message } of [refusedMode, refusedServe]) {
+      const answer = { onSuccess: () => "opened", onFailure: (error: Error) => error.message };
+      for (const message of [
+        yield* Effect.match(exposure.setMode("network-accessible"), answer),
+        yield* Effect.match(exposure.setTailscaleServeEnabled({ enabled: true }), answer),
+      ]) {
         assert.include(message, "only on this computer");
       }
       const unchanged = { state: local, requiresRelaunch: false };

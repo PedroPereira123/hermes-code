@@ -2,6 +2,15 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import {
+  readVolumeRecord,
+  systemVolumes,
+  volumeProblem,
+  writeVolumeRecord,
+  type VolumeReader,
+  type VolumeRecord,
+} from "./HermesVolume.ts";
+
 /**
  * The one folder of a Hermes Code installation. Everything the packaged app keeps lives below it:
  * the server state, the Electron profile and, on Windows, temporary files. Hermes Code is a fork
@@ -32,6 +41,18 @@ const REASONS = {
   "relative-folder": ["HERMES_CODE_HOME must be an absolute folder.", OTHER_FOLDER],
   "redirected-folder": ["A Hermes Code data folder leads to another place.", OTHER_FOLDER],
   "unavailable-folder": ["The Hermes Code data folder cannot be used.", OTHER_FOLDER],
+  "volume-closed": [
+    "The encrypted volume of Hermes Code is not open.",
+    "Open it in VeraCrypt with its usual drive letter, then start again.",
+  ],
+  "unprotected-folder": [
+    "The data folder of the protected mode is not on an open VeraCrypt volume.",
+    "Open the volume and choose a folder on it in HERMES_CODE_HOME.",
+  ],
+  "other-volume": [
+    "This is not the encrypted volume that holds the Hermes Code data.",
+    "Open the usual volume with its usual drive letter, then start again.",
+  ],
   "persisted-passphrase": [
     "Windows keeps the backup passphrase in its settings, in the clear.",
     "Remove HERMES_BACKUP_PASSPHRASE from the environment variables of Windows and choose a new passphrase.",
@@ -56,6 +77,7 @@ interface HermesProfileInput {
   readonly platform: NodeJS.Platform;
   /** The development runner chooses its own home and port through T3CODE_ settings. */
   readonly development: boolean;
+  readonly volumes?: VolumeReader;
 }
 
 export interface HermesProfile {
@@ -147,14 +169,62 @@ function claimHome(home: string) {
   }
 }
 
+function knownVolume(homeDirectory: string): VolumeRecord | undefined {
+  try {
+    return readVolumeRecord(homeDirectory);
+  } catch (error) {
+    throw new HermesProfileRefusedError("other-volume", error);
+  }
+}
+
+/** Throws unless `home` is on an open encrypted volume, and on the recorded one if there is one. */
+function requireVolume(home: string, record: VolumeRecord | undefined, volumes: VolumeReader) {
+  if (!NodeFS.existsSync(NodePath.parse(home).root))
+    throw new HermesProfileRefusedError("volume-closed");
+  const real = canonical(home);
+  const problem = volumeProblem(real, record, volumes);
+  if (problem !== undefined) throw new HermesProfileRefusedError(problem);
+  if (record !== undefined && !NodeFS.existsSync(NodePath.join(real, HERMES_HOME_MARKER)))
+    throw new HermesProfileRefusedError("other-volume");
+}
+
+/**
+ * Why the server may not start now, when this installation uses an encrypted volume. The volume
+ * can close, or another disk can take its letter, while the app stays open.
+ */
+export function closedVolume(
+  homeDirectory: string,
+  volumes: VolumeReader = systemVolumes,
+): HermesProfileRefusedError | undefined {
+  try {
+    const record = knownVolume(homeDirectory);
+    if (record !== undefined) requireVolume(record.home, record, volumes);
+    return undefined;
+  } catch (error) {
+    if (error instanceof HermesProfileRefusedError) return error;
+    throw error;
+  }
+}
+
 /**
  * Chooses and checks the Hermes home before anything else reads or writes. Outside development it
  * also drops what an official app exports to its terminals, which would otherwise choose the
  * home, the port or the telemetry of a Hermes started there.
+ *
+ * HERMES_CODE_PROTECTED=1 starts the protected mode, which accepts only a home on an open
+ * encrypted volume. From then on every start requires that volume, with or without the setting.
  */
 export function prepareHermesProfile(input: HermesProfileInput): HermesProfile {
-  const { env, platform, development } = input;
-  const home = configuredHome(input);
+  const { env, platform, development, volumes = systemVolumes } = input;
+  const record = development ? undefined : knownVolume(input.homeDirectory);
+  const isProtected = !development && (record !== undefined || env.HERMES_CODE_PROTECTED === "1");
+  const home =
+    record !== undefined && trimmed(env.HERMES_CODE_HOME) === undefined
+      ? record.home
+      : configuredHome(input);
+  if (record !== undefined && comparable(home, platform) !== comparable(record.home, platform))
+    throw new HermesProfileRefusedError("other-volume");
+  if (isProtected) requireVolume(home, record, volumes);
   const real = canonical(home);
   const inherited = development ? undefined : trimmed(env.T3CODE_HOME);
   const official = officialFolders(input);
@@ -177,6 +247,13 @@ export function prepareHermesProfile(input: HermesProfileInput): HermesProfile {
 
   if (!development) {
     claimHome(home);
+    if (isProtected && record === undefined) {
+      try {
+        writeVolumeRecord(input.homeDirectory, { home, serial: volumes.serialOf(canonical(home)) });
+      } catch (error) {
+        throw new HermesProfileRefusedError("unavailable-folder", error);
+      }
+    }
     for (const name of MANAGED_DIRECTORIES) {
       const expected = NodePath.join(real, name);
       if (comparable(canonical(expected), platform) !== comparable(expected, platform))

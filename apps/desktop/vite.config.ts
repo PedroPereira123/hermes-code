@@ -172,7 +172,7 @@ export default defineConfig({
       clean: false,
       deps: {
         neverBundle: (id) =>
-          id === "electron" || id === "./main.cjs" || id === "./compileCache.cjs",
+          id === "electron" || id === "koffi" || id === "./main.cjs" || id === "./compileCache.cjs",
       },
     },
     {

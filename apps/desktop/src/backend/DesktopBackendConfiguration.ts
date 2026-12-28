@@ -28,6 +28,7 @@ import * as DesktopBackendManager from "./DesktopBackendManager.ts";
 import * as DesktopCliShim from "../app/DesktopCliShim.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { backupPassphraseEnvironment } from "../app/HermesPassphrase.ts";
+import { closedVolume } from "../app/HermesProfile.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopServerExposure from "./DesktopServerExposure.ts";
 import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
@@ -542,6 +543,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
     const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
     const backendExposure = yield* serverExposure.backendConfig;
     const hostEnv = yield* HostProcess.Environment;
+    const refusal = environment.isPackaged ? closedVolume(environment.homeDirectory) : undefined;
 
     const bootstrap = {
       mode: "desktop" as const,
@@ -591,7 +593,11 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       bootstrapDelivery: "fd3",
       httpBaseUrl: backendExposure.httpBaseUrl,
       captureOutput: true,
-      preflightFailure: Option.none(),
+      // Never fatal: the server starts by itself once the person opens the volume again.
+      preflightFailure:
+        refusal === undefined
+          ? Option.none()
+          : Option.some({ reason: refusal.message, fatal: false }),
     } satisfies DesktopBackendManager.DesktopBackendStartConfig;
   },
 );

@@ -13,22 +13,32 @@ import * as NodeUtil from "node:util";
 
 import { HERMES_WS_METHODS } from "@t3tools/contracts/hermesRpc";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
-import { chromium, type Browser, type Page } from "playwright-core";
 
 import {
+  ReadAudit,
+  clean,
+  closeApp,
   connectDevTools,
   connectRpc,
   connectViewer,
+  makeProofs,
+  makeWriter,
   pairClient,
   powershell,
   powershellJson,
   powershellList,
-  ReadAudit,
+  processesBelow,
+  same,
   sha256,
   sleep,
   snapshot,
+  spawnApp,
+  startApp,
+  stopProcesses,
+  truthy,
   until,
   windowTexts,
+  type App,
   type DevTools,
   type Json,
 } from "./t6-packaged-support.ts";
@@ -73,47 +83,18 @@ const BACKUP_PROJECT = "p-backup";
 const PASSPHRASE = `frase sintetica ${NodeCrypto.randomBytes(9).toString("hex")}`;
 const WAITING = "Aguardando aprovação";
 
-interface Check {
-  readonly id: string;
-  readonly criterion: string;
-  readonly ok: boolean;
-  readonly detail: string;
-}
-const checks: Array<Check> = [];
-const clean = (text: string) =>
-  text
-    .replaceAll(/[A-Za-z]:\\+Users\\+[^\\\s"']+/gi, "<home>")
-    .replaceAll(/[A-Za-z]:\\+a\\+[^\\\s"']+\\+[^\\\s"']+/gi, "<workspace>")
-    .replaceAll(/(wsTicket=|Bearer )[^\s"'&]+/g, "$1<removed>");
-
-/** Records one proof. A failure never hides the proofs that come after it. */
-async function check(
-  id: string,
-  criterion: string,
-  prove: () => string | void | Promise<string | void>,
-): Promise<boolean> {
-  let ok = true;
-  let detail = "";
-  try {
-    detail = (await prove()) ?? "";
-  } catch (error) {
-    ok = false;
-    detail = error instanceof Error ? error.message : String(error);
-  }
-  detail = clean(detail).slice(0, 1_500);
-  checks.push({ id, criterion, ok, detail });
-  console.log(`${ok ? "PASS" : "FAIL"} ${criterion} ${id}${detail ? `: ${detail}` : ""}`);
-  return ok;
-}
-const same = (actual: unknown, expected: unknown, what: string) => {
-  if (!NodeUtil.isDeepStrictEqual(actual, expected))
-    throw new Error(
-      `${what}: expected ${JSON.stringify(expected)}, found ${JSON.stringify(actual)?.slice(0, 900)}`,
-    );
-};
-const truthy = (value: unknown, what: string) => {
-  if (!value) throw new Error(what);
-};
+const { check, finish } = makeProofs("packaged-app", [
+  "T6-A2",
+  "T6-A3",
+  "T6-A4",
+  "T6-A5",
+  "T6-A6",
+  "T6-A7",
+  "T6-A8",
+  "T6-A10",
+  "T6-A13",
+  "T6-A15",
+]);
 
 const officialFolders = [
   NodePath.join(home, ".t3"),
@@ -189,23 +170,8 @@ const installed = (): Installation => {
   return installation;
 };
 
-const installedProcesses = (): ReadonlyArray<{ id: number; name: string }> =>
-  installation === undefined
-    ? []
-    : powershellList(
-        `@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($env:FOLDER, 'OrdinalIgnoreCase') } | ForEach-Object { @{ id = $_.ProcessId; name = $_.Name } })`,
-        { FOLDER: `${installation.directory}\\` },
-      );
-
-interface App {
-  readonly child: NodeChildProcess.ChildProcess;
-  readonly browser: Browser;
-  readonly page: Page;
-  readonly devToolsPort: number;
-  readonly httpBaseUrl: string;
-  readonly token: string;
-  readonly rpc: Awaited<ReturnType<typeof connectRpc>>;
-}
+const installedProcesses = () =>
+  installation === undefined ? [] : processesBelow(installation.directory);
 
 /** What a terminal of the official app hands to a program that is started in it. */
 const hostileEnvironment = {
@@ -215,60 +181,6 @@ const hostileEnvironment = {
   T3CODE_DISABLE_AUTO_UPDATE: "false",
   T3CODE_DESKTOP_UPDATE_REPOSITORY: "pingdotgg/t3code",
 };
-
-function spawnApp(environment: Record<string, string>, args: ReadonlyArray<string> = []) {
-  const child = NodeChildProcess.spawn(installed().executable, [...args], {
-    stdio: ["ignore", "ignore", "pipe"],
-    env: { ...process.env, ...environment },
-  });
-  let text = "";
-  child.stderr?.on("data", (chunk: Buffer) => {
-    text += chunk.toString();
-  });
-  return { child, stderr: () => text };
-}
-
-async function startApp(environment: Record<string, string> = {}): Promise<App> {
-  const { child, stderr } = spawnApp(environment, ["--remote-debugging-port=0"]);
-  const endpoint = await until("the app's DevTools", () => {
-    if (child.exitCode !== null) throw new Error(`The app exited with ${child.exitCode}.`);
-    return /DevTools listening on (ws:\/\/\S+)/.exec(stderr())?.[1];
-  });
-  const browser = await chromium.connectOverCDP(endpoint, { timeout: 60_000 });
-  const page = await until("the main window", () =>
-    browser
-      .contexts()
-      .flatMap((context) => context.pages())
-      .find((candidate) => candidate.url().startsWith("hermes-code://")),
-  );
-  const httpBaseUrl = await until("the local server", () =>
-    page.evaluate(
-      () => (window as Json).desktopBridge?.getLocalEnvironmentBootstraps()[0]?.httpBaseUrl,
-    ),
-  );
-  const token = await until("the window's credential", () =>
-    page.evaluate(() => (window as Json).desktopBridge.getLocalEnvironmentBearerToken()),
-  );
-  const rpc = await until("the authenticated socket", () => connectRpc(httpBaseUrl, token));
-  const devToolsPort = Number(new URL(endpoint).port);
-  return { child, browser, page, devToolsPort, httpBaseUrl, token, rpc };
-}
-
-/** Closes the main window as a person does, and requires every process to leave. */
-async function closeApp(app: App) {
-  app.rpc.close();
-  // Without /F this asks the window to close.
-  NodeChildProcess.spawnSync("taskkill.exe", ["/PID", String(app.child.pid)], {
-    windowsHide: true,
-  });
-  try {
-    await until("every Hermes process to leave", () => installedProcesses().length === 0, 45_000);
-  } finally {
-    await app.browser.close().catch(() => undefined);
-    for (const { id } of installedProcesses())
-      NodeChildProcess.spawnSync("taskkill.exe", ["/F", "/PID", String(id)], { windowsHide: true });
-  }
-}
 
 const capture = async (app: App, name: string) => {
   await app.page
@@ -281,22 +193,6 @@ const openRoute = (app: App, route: string) =>
     window.location.hash = `#${next}`;
   }, route);
 
-function makeWriter(rpc: App["rpc"], projectId = PROJECT) {
-  let key = 0;
-  let position: Json = {};
-  return async (tag: string, extra: Json): Promise<Json> => {
-    key += 1;
-    const value = await rpc.call(tag, {
-      projectId,
-      idempotencyKey: `${projectId}-${key}`,
-      ...position,
-      ...extra,
-    });
-    position = { expectedRevision: value.revision, lineageId: value.lineageId };
-    return value.record ?? value;
-  };
-}
-
 interface Delivery {
   readonly node: string;
   readonly approval: string;
@@ -306,7 +202,7 @@ interface Delivery {
 async function seedProject(
   app: App,
 ): Promise<{ readonly first: Delivery; readonly second: Delivery }> {
-  const write = makeWriter(app.rpc);
+  const write = makeWriter(app.rpc, PROJECT);
   await write(HERMES_WS_METHODS.projectsCreate, { data: { name: "Projeto do pacote" } });
   const groups: Array<{ group: string; step: string }> = [];
   for (const title of ["Entrega 1", "Entrega 2"]) {
@@ -509,7 +405,7 @@ async function proveRefusals() {
     ["unknown-folder-refused", officialProgram, "unknown-folder"],
   ] as const) {
     await check(id, "T6-A3", async () => {
-      const { child, stderr } = spawnApp({ HERMES_CODE_HOME: folder });
+      const { child, stderr } = spawnApp(installed().executable, { HERMES_CODE_HOME: folder });
       try {
         await until("the refusal", () => stderr().includes(`HERMES_PROFILE_REFUSED ${reason}`));
         // The warning is a window that a person reads, and nothing may have started behind it.
@@ -523,9 +419,7 @@ async function proveRefusals() {
         );
         truthy(!NodeFS.existsSync(hermesHome), "The refused start created the Hermes folder.");
       } finally {
-        for (const { id: pid } of installedProcesses())
-          NodeChildProcess.spawnSync("taskkill.exe", ["/F", "/PID", String(pid)]);
-        await until("the refused app to leave", () => installedProcesses().length === 0);
+        await stopProcesses(installed().directory);
       }
     });
   }
@@ -533,7 +427,7 @@ async function proveRefusals() {
 
 async function proveFirstStart() {
   await check("first-start", "T6-A3", async () => {
-    app = await startApp(hostileEnvironment);
+    app = await startApp(installed().executable, hostileEnvironment);
     await sleep(3_000);
     await capture(app, "01-first-start");
     truthy(
@@ -833,16 +727,14 @@ async function provePersistedPassphraseRefused() {
     const name = "HERMES_BACKUP_PASSPHRASE";
     NodeChildProcess.execFileSync("reg.exe", ["add", key, "/v", name, "/d", PASSPHRASE, "/f"]);
     try {
-      const { stderr } = spawnApp({ [name]: PASSPHRASE });
+      const { stderr } = spawnApp(installed().executable, { [name]: PASSPHRASE });
       await until("the refusal", () =>
         stderr().includes("HERMES_PROFILE_REFUSED persisted-passphrase"),
       );
       truthy(!stderr().includes(PASSPHRASE), "The refusal repeats the passphrase.");
     } finally {
       NodeChildProcess.execFileSync("reg.exe", ["delete", key, "/v", name, "/f"]);
-      for (const { id } of installedProcesses())
-        NodeChildProcess.spawnSync("taskkill.exe", ["/F", "/PID", String(id)]);
-      await until("the refused app to leave", () => installedProcesses().length === 0);
+      await stopProcesses(installed().directory);
     }
   });
 }
@@ -857,7 +749,10 @@ async function proveRestart() {
     const state = NodePath.join(hermesHome, "userdata", "statev2.sqlite");
     for (const suffix of ["-wal", "-shm"]) NodeFS.rmSync(state + suffix, { force: true });
     NodeFS.copyFileSync(FIXTURE, state);
-    app = await startApp({ ...hostileEnvironment, HERMES_BACKUP_PASSPHRASE: PASSPHRASE });
+    app = await startApp(installed().executable, {
+      ...hostileEnvironment,
+      HERMES_BACKUP_PASSPHRASE: PASSPHRASE,
+    });
     same(await statusOf(app, deliveries!.first), "Aprovada", "first delivery after the restart");
     same(await statusOf(app, deliveries!.second), WAITING, "second delivery after the restart");
     await openPanel(app);
@@ -1288,40 +1183,8 @@ try {
     throw error;
   });
 } finally {
-  for (const { id } of installedProcesses())
-    NodeChildProcess.spawnSync("taskkill.exe", ["/F", "/PID", String(id)], { windowsHide: true });
+  if (installation) await stopProcesses(installation.directory);
   occupant?.kill();
 }
 
-const failed = checks.filter(({ ok }) => !ok);
-const REQUIRED = [
-  "T6-A2",
-  "T6-A3",
-  "T6-A4",
-  "T6-A5",
-  "T6-A6",
-  "T6-A7",
-  "T6-A8",
-  "T6-A10",
-  "T6-A13",
-  "T6-A15",
-];
-const missing = REQUIRED.filter(
-  (criterion) => !checks.some((entry) => entry.criterion === criterion),
-);
-const summary = {
-  name: "packaged-app",
-  status: failed.length === 0 && missing.length === 0 ? "PASS" : "FAIL",
-  total: checks.length,
-  passed: checks.length - failed.length,
-  failed: failed.length,
-  skipped: 0,
-  missing,
-  checks,
-};
-NodeFS.writeFileSync(
-  NodePath.join(output, "packaged-app-summary.json"),
-  `${JSON.stringify(summary, null, 2)}\n`,
-);
-console.log(`${summary.status}: ${summary.passed} of ${summary.total} proofs.`);
-process.exit(summary.status === "PASS" ? 0 : 1);
+process.exit(finish(NodePath.join(output, "packaged-app-summary.json")) ? 0 : 1);

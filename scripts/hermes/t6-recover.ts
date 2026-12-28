@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date, t3code/no-global-process-runtime -- Standalone operator command with no Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date -- Standalone operator command with no Effect runtime.
 // Recovery while Hermes Code is closed. The passphrase comes only from HERMES_BACKUP_PASSPHRASE, so
 // it never appears in a command line or in the history of the shell.
 //

@@ -20,6 +20,11 @@ const wrong = (
   request?: Parameters<typeof isControlPlanePreviewTarget>[2],
 ) => urls.filter((url) => isControlPlanePreviewTarget(url, target, request) !== expected);
 
+/** The fake page answers at once, so what the guard does next needs only microtasks. */
+const settled = async () => {
+  for (let turn = 0; turn < 200; turn += 1) await Promise.resolve();
+};
+
 describe("BY-11 control plane targets", () => {
   it("knows every name of this host on the port of the server", () => {
     const hosts = [
@@ -326,7 +331,7 @@ describe("BY-11 installation", () => {
     browser.beforeSend = send;
     expect(browser.calls.at(-1)).toBe("goto about:blank");
     expect(browser.state.url).toBe("about:blank");
-    await new Promise((resolve) => setImmediate(resolve));
+    await settled();
     browser.calls.length = 0;
     // A page that was sent away stays an ordinary page, so its later errors are its own.
     browser.state.url = "chrome-error://chromewebdata/";
@@ -346,8 +351,10 @@ describe("BY-11 installation", () => {
     const browser = recordingBrowser("http://localhost:3773/");
     browser.failures.push(...Array.from({ length: 50 }, () => new Error("closed")));
     await browser.install(SERVER);
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(browser.calls.filter((call) => call.startsWith("goto")).length).toBeLessThan(10);
+    await settled();
+    const asked = browser.calls.filter((call) => call.startsWith("goto")).length;
+    expect(asked).toBeGreaterThan(1);
+    expect(asked).toBeLessThan(10);
   });
 
   it("asks nothing of the browser without a control plane", async () => {

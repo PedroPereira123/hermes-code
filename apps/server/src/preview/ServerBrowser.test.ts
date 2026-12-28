@@ -2670,6 +2670,12 @@ it.effect("an HTTP Basic challenge asks for credentials and sends them to Chromi
   ).pipe(Effect.provide(layer)),
 );
 
+/** An operation that was carried out fails the comparison below instead of ending the test. */
+const refusal = {
+  onSuccess: () => ({ _tag: "CarriedOut", message: "" }),
+  onFailure: (error: { readonly _tag: string; readonly message: string }) => error,
+};
+
 it.effect("packaged Hermes refuses recordings and keeps the tab usable", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -2678,7 +2684,7 @@ it.effect("packaged Hermes refuses recordings and keeps the tab usable", () =>
       for (const operation of ["recordingStart", "recordingStop"] as const) {
         const refused = yield* broker
           .invoke<void>({ scope, tabId, operation, input: {} })
-          .pipe(Effect.flip);
+          .pipe(Effect.match(refusal));
         expect(refused).toMatchObject({ _tag: "PreviewAutomationExecutionError" });
         expect(refused.message).toContain("Hermes Code");
       }
@@ -2719,7 +2725,7 @@ it.effect("packaged Hermes answers no page dialog, for an agent or for the perso
       for (const accept of [true, false]) {
         const refused = yield* broker
           .invoke<void>({ scope, tabId, operation: "dialog", input: { accept } })
-          .pipe(Effect.flip);
+          .pipe(Effect.match(refusal));
         expect(refused).toMatchObject({ _tag: "PreviewAutomationExecutionError" });
         expect(refused.message).toContain("Hermes Code");
       }

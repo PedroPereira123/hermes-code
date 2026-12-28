@@ -8,8 +8,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import {
   HERMES_HOME_MARKER,
   HermesProfileRefusedError,
+  closedVolume,
   prepareHermesProfile,
 } from "./HermesProfile.ts";
+import { systemVolumes } from "./HermesVolume.ts";
 
 let root: string;
 let home: string;
@@ -23,9 +25,19 @@ beforeEach(() => {
   appData = NodePath.join(home, "AppData", "Roaming");
   NodeFS.mkdirSync(appData, { recursive: true });
 });
+beforeEach(() => {
+  disk = { device: "\\Device\\HarddiskVolume3", serial: "0000c0de" };
+});
 afterEach(() => NodeFS.rmSync(root, { recursive: true, force: true }));
 
 const platform = HostProcess.Platform.defaultValue();
+
+/** Stands in for Windows: which disks are open, and what each one is. */
+let disk: { device: string | undefined; serial: string };
+const volumes = {
+  deviceOf: () => disk.device,
+  serialOf: () => disk.serial,
+};
 
 const prepare = (env: NodeJS.ProcessEnv = {}, development = false) => {
   const merged: NodeJS.ProcessEnv = { APPDATA: appData, XDG_CONFIG_HOME: appData, ...env };
@@ -34,6 +46,7 @@ const prepare = (env: NodeJS.ProcessEnv = {}, development = false) => {
     homeDirectory: home,
     platform,
     development,
+    volumes,
   });
   return { profile, env: merged };
 };
@@ -125,7 +138,7 @@ describe("prepareHermesProfile", () => {
       expect((error as Error).message).not.toContain(root);
       return;
     }
-    throw new Error("The folder was accepted.");
+    expect.unreachable("The folder was accepted.");
   };
 
   it("refuses the official folders, what is inside them and what contains them", () => {
@@ -207,5 +220,115 @@ describe("prepareHermesProfile", () => {
     expect(profile.home).toBe(worktree);
     expect(env.T3CODE_PORT).toBe("13773");
     expect(env.VITE_DEV_SERVER_URL).toBe("http://localhost:5733");
+  });
+});
+
+describe("protected mode", () => {
+  const record = () => NodePath.join(home, ".hermes-code-volume.json");
+  const vault = () => NodePath.join(root, "vault", "Hermes");
+  const protectedEnv = () => ({ HERMES_CODE_HOME: vault(), HERMES_CODE_PROTECTED: "1" });
+  const open = (serial = "0000c0de") => {
+    disk = { device: "\\Device\\VeraCryptVolumeV", serial };
+  };
+  const refusal = (env: NodeJS.ProcessEnv = {}) => {
+    const before = snapshot(root);
+    try {
+      prepare(env);
+    } catch (error) {
+      expect(error).toBeInstanceOf(HermesProfileRefusedError);
+      expect(snapshot(root)).toEqual(before);
+      return (error as HermesProfileRefusedError).reason;
+    }
+    return "accepted";
+  };
+
+  it("refuses a common disk, whatever is written on it", () => {
+    for (const device of [
+      undefined,
+      "\\Device\\HarddiskVolume3",
+      "\\??\\C:\\VeraCryptVolumeV",
+      "\\Device\\VeraCryptVolumeV\\..",
+      "\\??\\C:\\Device\\VeraCryptVolumeV",
+    ]) {
+      disk = { device, serial: "0000c0de" };
+      expect(refusal(protectedEnv())).toBe("unprotected-folder");
+    }
+    // The default home is on the system disk, so asking for protection alone is refused as well.
+    expect(refusal({ HERMES_CODE_PROTECTED: "1" })).toBe("unprotected-folder");
+  });
+
+  it("keeps everything on the volume and remembers it without the settings", () => {
+    open();
+    expect(prepare(protectedEnv()).profile.home).toBe(vault());
+    const { profile, env } = prepare();
+    expect(profile.home).toBe(vault());
+    expect(env.T3CODE_HOME).toBe(vault());
+    if (platform === "win32") expect(env.TEMP).toBe(NodePath.join(vault(), "tmp"));
+    expect(NodeFS.existsSync(NodePath.join(home, ".hermes-code"))).toBe(false);
+  });
+
+  it("never falls back to a common folder once the volume was used", () => {
+    open();
+    prepare(protectedEnv());
+    disk = { device: "\\Device\\HarddiskVolume7", serial: "0000c0de" };
+    expect(refusal()).toBe("unprotected-folder");
+    open("0badc0de");
+    expect(refusal()).toBe("other-volume");
+    open();
+    expect(refusal({ HERMES_CODE_HOME: NodePath.join(home, ".hermes-code") })).toBe("other-volume");
+    NodeFS.rmSync(NodePath.join(vault(), HERMES_HOME_MARKER));
+    expect(refusal()).toBe("other-volume");
+    NodeFS.rmSync(NodePath.join(root, "vault"), { recursive: true });
+    expect(refusal()).toBe("other-volume");
+    NodeFS.writeFileSync(record(), "{");
+    expect(refusal()).toBe("other-volume");
+  });
+
+  it("says that the volume is closed when its drive is gone", () => {
+    // Windows alone has drives that can be missing.
+    if (platform !== "win32") return;
+    const drive = "ZYXWVUTSRQ".split("").find((letter) => !NodeFS.existsSync(`${letter}:\\`))!;
+    const absent = `${drive}:\\Hermes`;
+    disk = { device: undefined, serial: "" };
+    expect(refusal({ HERMES_CODE_HOME: absent, HERMES_CODE_PROTECTED: "1" })).toBe("volume-closed");
+    NodeFS.writeFileSync(record(), JSON.stringify({ home: absent, serial: "0000c0de" }));
+    expect(refusal()).toBe("volume-closed");
+  });
+
+  it("follows a link to the disk that holds the data", () => {
+    const seen: Array<string> = [];
+    const target = NodePath.join(root, "common");
+    NodeFS.mkdirSync(target);
+    NodeFS.symlinkSync(target, NodePath.join(root, "vault"), "junction");
+    prepareHermesProfile({
+      env: { APPDATA: appData, XDG_CONFIG_HOME: appData, ...protectedEnv() },
+      homeDirectory: home,
+      platform,
+      development: false,
+      volumes: {
+        deviceOf: () => "\\Device\\VeraCryptVolumeV",
+        serialOf: (path) => {
+          seen.push(path);
+          return "0000c0de";
+        },
+      },
+    });
+    expect(seen).toEqual([NodePath.join(target, "Hermes")]);
+  });
+
+  it("checks the volume again before each start of the server", () => {
+    expect(closedVolume(home, volumes)).toBeUndefined();
+    open();
+    prepare(protectedEnv());
+    expect(closedVolume(home, volumes)).toBeUndefined();
+    disk = { device: "\\Device\\HarddiskVolume7", serial: "0000c0de" };
+    expect(closedVolume(home, volumes)?.reason).toBe("unprotected-folder");
+  });
+
+  it.runIf(platform === "win32")("asks Windows for the device behind a drive", () => {
+    const { root: system } = NodePath.parse(NodeOS.homedir());
+    expect(systemVolumes.deviceOf(system.slice(0, 2))).toMatch(/^\\Device\\/);
+    expect(systemVolumes.deviceOf("1:")).toBeUndefined();
+    expect(systemVolumes.serialOf(system)).toMatch(/^[\da-f]{8}$/);
   });
 });

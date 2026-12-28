@@ -21,6 +21,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopManagedPolicy from "../app/DesktopManagedPolicy.ts";
 import { holdBackupPassphrase } from "../app/HermesPassphrase.ts";
+import { writeVolumeRecord } from "../app/HermesVolume.ts";
 import * as DesktopBackendConfiguration from "./DesktopBackendConfiguration.ts";
 import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
@@ -327,6 +328,27 @@ describe("DesktopBackendConfiguration", () => {
       }),
     ),
   );
+
+  it.effect("resolvePrimary waits while the encrypted volume of the data is not open", () =>
+    withHarness(
+      Effect.gen(function* () {
+        const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        assert.isTrue(Option.isNone((yield* configuration.resolvePrimary).preflightFailure));
+        // The folder exists on a common disk, which is what a closed volume leaves behind at worst.
+        writeVolumeRecord(environment.homeDirectory, {
+          home: environment.homeDirectory,
+          serial: "0000c0de",
+        });
+        const { preflightFailure } = yield* configuration.resolvePrimary;
+        const failure = Option.getOrUndefined(preflightFailure);
+        assert.include(failure?.reason ?? "", "not on an open VeraCrypt volume");
+        // It starts again by itself after the person opens the volume.
+        assert.isFalse(failure?.fatal);
+      }),
+    ),
+  );
+
   it.effect("resolveWsl pins a default-tracking run to the concrete default distro", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

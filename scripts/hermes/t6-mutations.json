@@ -57,8 +57,13 @@
         ".",
         "build-desktop-artifact.test.ts",
         "-t",
-        "Hermes Code"
+        "Hermes Code|update feeds"
       ]
+    },
+    "desktop-backend": {
+      "cwd": "apps/desktop",
+      "copy": ["apps/desktop/src/backend"],
+      "tests": ["--project", "unit", "src/backend/DesktopBackendConfiguration.test.ts"]
     }
   },
   "mutations": [
@@ -327,6 +332,48 @@
       "suite": "packaging",
       "find": "      : null;\n\n  if (platform === \"mac\") {\n    const path",
       "replace": "      : undefined;\n\n  if (platform === \"mac\") {\n    const path"
+    },
+    {
+      "id": "t6-volume-accept-any-disk",
+      "target": "apps/desktop/src/app/HermesVolume.ts",
+      "suite": "profile",
+      "find": "if (device === undefined || !VERACRYPT_DEVICE.test(device))",
+      "replace": "if (device === undefined)"
+    },
+    {
+      "id": "t6-volume-trust-the-name-anywhere",
+      "target": "apps/desktop/src/app/HermesVolume.ts",
+      "suite": "profile",
+      "find": "/^\\\\Device\\\\VeraCryptVolume[A-Z]$/i",
+      "replace": "/VeraCryptVolume/i"
+    },
+    {
+      "id": "t6-volume-ignore-serial",
+      "target": "apps/desktop/src/app/HermesVolume.ts",
+      "suite": "profile",
+      "find": "!NodeFS.existsSync(real) || serialOf(real) !== record.serial",
+      "replace": "!NodeFS.existsSync(real)"
+    },
+    {
+      "id": "t6-volume-forget",
+      "target": "apps/desktop/src/app/HermesProfile.ts",
+      "suite": "profile",
+      "find": "if (isProtected && record === undefined) {",
+      "replace": "if (isProtected && record !== undefined) {"
+    },
+    {
+      "id": "t6-volume-only-while-asked",
+      "target": "apps/desktop/src/app/HermesProfile.ts",
+      "suite": "profile",
+      "find": "(record !== undefined || env.HERMES_CODE_PROTECTED === \"1\")",
+      "replace": "env.HERMES_CODE_PROTECTED === \"1\""
+    },
+    {
+      "id": "t6-volume-start-server-anyway",
+      "target": "apps/desktop/src/backend/DesktopBackendConfiguration.ts",
+      "suite": "desktop-backend",
+      "find": "environment.isPackaged ? closedVolume(environment.homeDirectory) : undefined",
+      "replace": "undefined"
     }
   ]
 }

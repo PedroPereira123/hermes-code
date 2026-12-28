@@ -1,9 +1,11 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-fetch, effecttsgo/global-timers -- Standalone Windows driver with no Effect runtime; it runs on a disposable CI machine.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-fetch, effecttsgo/global-timers, effecttsgo/global-console -- Standalone Windows driver with no Effect runtime; it runs on a disposable CI machine.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
+import * as NodeUtil from "node:util";
 
 import {
   AuthAccessTokenType,
@@ -14,6 +16,7 @@ import {
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_VERSION,
 } from "@t3tools/contracts/environment";
+import { chromium, type Browser, type Page } from "playwright-core";
 
 export type Json = Record<string, any>;
 
@@ -201,6 +204,30 @@ export async function pairClient(httpBaseUrl: string, ownerToken: string): Promi
   return ((await exchanged.json()) as { access_token: string }).access_token;
 }
 
+/** What the server answers to an upgrade that it refuses, which a WebSocket never tells. */
+const upgradeAnswer = (url: URL): Promise<string> =>
+  new Promise((resolve) => {
+    const request = NodeHttp.get(url.href.replace(/^ws/, "http"), {
+      headers: {
+        connection: "Upgrade",
+        upgrade: "websocket",
+        "sec-websocket-version": "13",
+        "sec-websocket-key": NodeCrypto.randomBytes(16).toString("base64"),
+      },
+    });
+    request.on("response", (response) => {
+      let body = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk: string) => (body += chunk));
+      response.on("end", () => resolve(`${response.statusCode} ${body.slice(0, 300)}`));
+    });
+    request.on("upgrade", (_response, socket) => {
+      socket.destroy();
+      resolve("accepted at the second time");
+    });
+    request.on("error", (error) => resolve(error.message));
+  });
+
 /** Watches and operates one browser tab through the server, as the panel of a person does. */
 export async function connectViewer(
   httpBaseUrl: string,
@@ -217,10 +244,14 @@ export async function connectViewer(
     const message = JSON.parse(data) as Json;
     if (message.type === "control") control = message;
   });
-  await new Promise<void>((resolve, reject) => {
-    socket.addEventListener("open", () => resolve());
-    socket.addEventListener("error", () => reject(new Error("The server refused the viewer.")));
+  const opened = await new Promise<boolean>((resolve) => {
+    socket.addEventListener("open", () => resolve(true));
+    socket.addEventListener("error", () => resolve(false));
   });
+  if (!opened) {
+    url.searchParams.set("wsTicket", await socketTicket(httpBaseUrl, bearerToken, "media"));
+    throw new Error(`The server refused the viewer: ${await upgradeAnswer(url)}`);
+  }
   return {
     control: () => control,
     send: (message: Json) => socket.send(JSON.stringify(message)),
@@ -305,3 +336,177 @@ export async function connectDevTools(webSocketDebuggerUrl: string) {
 }
 
 export type DevTools = Awaited<ReturnType<typeof connectDevTools>>;
+
+interface Check {
+  readonly id: string;
+  readonly criterion: string;
+  readonly ok: boolean;
+  readonly detail: string;
+}
+
+export const clean = (text: string) =>
+  text
+    .replaceAll(/[A-Za-z]:\\+Users\\+[^\\\s"']+/gi, "<home>")
+    .replaceAll(/[A-Za-z]:\\+a\\+[^\\\s"']+\\+[^\\\s"']+/gi, "<workspace>")
+    .replaceAll(/(wsTicket=|Bearer )[^\s"'&]+/g, "$1<removed>");
+
+/** Collects the proofs of one driver and writes its summary. */
+export function makeProofs(name: string, required: ReadonlyArray<string>) {
+  const checks: Array<Check> = [];
+  return {
+    /** Records one proof. A failure never hides the proofs that come after it. */
+    check: async (
+      id: string,
+      criterion: string,
+      prove: () => string | void | Promise<string | void>,
+    ): Promise<boolean> => {
+      let ok = true;
+      let detail = "";
+      try {
+        detail = (await prove()) ?? "";
+      } catch (error) {
+        ok = false;
+        detail = error instanceof Error ? error.message : String(error);
+      }
+      detail = clean(detail).slice(0, 1_500);
+      checks.push({ id, criterion, ok, detail });
+      console.log(`${ok ? "PASS" : "FAIL"} ${criterion} ${id}${detail ? `: ${detail}` : ""}`);
+      return ok;
+    },
+    finish: (path: string): boolean => {
+      const failed = checks.filter(({ ok }) => !ok).length;
+      const missing = required.filter(
+        (criterion) => !checks.some((entry) => entry.criterion === criterion),
+      );
+      const status = failed === 0 && missing.length === 0 ? "PASS" : "FAIL";
+      const passed = checks.length - failed;
+      const summary = {
+        name,
+        status,
+        total: checks.length,
+        passed,
+        failed,
+        skipped: 0,
+        missing,
+        checks,
+      };
+      NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
+      NodeFS.writeFileSync(path, `${JSON.stringify(summary, null, 2)}\n`);
+      console.log(`${status}: ${passed} of ${checks.length} proofs.`);
+      return status === "PASS";
+    },
+  };
+}
+export const same = (actual: unknown, expected: unknown, what: string) => {
+  if (!NodeUtil.isDeepStrictEqual(actual, expected))
+    throw new Error(
+      `${what}: expected ${JSON.stringify(expected)}, found ${JSON.stringify(actual)?.slice(0, 900)}`,
+    );
+};
+export const truthy = (value: unknown, what: string) => {
+  if (!value) throw new Error(what);
+};
+
+/** Every process whose program is below the folder of the installed app. */
+export const processesBelow = (directory: string): ReadonlyArray<{ id: number; name: string }> =>
+  powershellList(
+    `@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($env:FOLDER, 'OrdinalIgnoreCase') } | ForEach-Object { @{ id = $_.ProcessId; name = $_.Name } })`,
+    { FOLDER: `${directory}\\` },
+  );
+export async function stopProcesses(directory: string) {
+  for (const { id } of processesBelow(directory))
+    NodeChildProcess.spawnSync("taskkill.exe", ["/F", "/PID", String(id)], { windowsHide: true });
+  await until("every Hermes process to leave", () => processesBelow(directory).length === 0);
+}
+
+export interface App {
+  readonly child: NodeChildProcess.ChildProcess;
+  readonly browser: Browser;
+  readonly page: Page;
+  readonly devToolsPort: number;
+  readonly httpBaseUrl: string;
+  readonly token: string;
+  readonly rpc: Awaited<ReturnType<typeof connectRpc>>;
+}
+
+export function spawnApp(
+  executable: string,
+  environment: Record<string, string>,
+  args: ReadonlyArray<string> = [],
+) {
+  const child = NodeChildProcess.spawn(executable, [...args], {
+    stdio: ["ignore", "ignore", "pipe"],
+    env: { ...process.env, ...environment },
+  });
+  let text = "";
+  child.stderr?.on("data", (chunk: Buffer) => {
+    text += chunk.toString();
+  });
+  return { child, stderr: () => text };
+}
+
+export async function startApp(
+  executable: string,
+  environment: Record<string, string> = {},
+): Promise<App> {
+  const { child, stderr } = spawnApp(executable, environment, ["--remote-debugging-port=0"]);
+  const endpoint = await until("the app's DevTools", () => {
+    if (child.exitCode !== null) throw new Error(`The app exited with ${child.exitCode}.`);
+    return /DevTools listening on (ws:\/\/\S+)/.exec(stderr())?.[1];
+  });
+  const browser = await chromium.connectOverCDP(endpoint, { timeout: 60_000 });
+  const page = await until("the main window", () =>
+    browser
+      .contexts()
+      .flatMap((context) => context.pages())
+      .find((candidate) => candidate.url().startsWith("hermes-code://")),
+  );
+  const httpBaseUrl = await until("the local server", () =>
+    page.evaluate(
+      () => (window as Json).desktopBridge?.getLocalEnvironmentBootstraps()[0]?.httpBaseUrl,
+    ),
+  );
+  const token = await until("the window's credential", () =>
+    page.evaluate(() => (window as Json).desktopBridge.getLocalEnvironmentBearerToken()),
+  );
+  const rpc = await until("the authenticated socket", () => connectRpc(httpBaseUrl, token));
+  const devToolsPort = Number(new URL(endpoint).port);
+  return { child, browser, page, devToolsPort, httpBaseUrl, token, rpc };
+}
+
+/** Closes the main window as a person does, and requires every process to leave. */
+export async function closeApp(app: App) {
+  const directory = NodePath.dirname(app.child.spawnfile);
+  app.rpc.close();
+  // Without /F this asks the window to close.
+  NodeChildProcess.spawnSync("taskkill.exe", ["/PID", String(app.child.pid)], {
+    windowsHide: true,
+  });
+  try {
+    await until(
+      "every Hermes process to leave",
+      () => processesBelow(directory).length === 0,
+      45_000,
+    );
+  } finally {
+    await app.browser.close().catch(() => undefined);
+    await stopProcesses(directory);
+  }
+}
+
+/** Writes to one project, each time from the revision that the last answer left. */
+export function makeWriter(rpc: App["rpc"], projectId: string) {
+  let key = 0;
+  let position: Json = {};
+  return async (tag: string, extra: Json): Promise<Json> => {
+    key += 1;
+    const value = await rpc.call(tag, {
+      projectId,
+      idempotencyKey: `${projectId}-${key}`,
+      ...position,
+      ...extra,
+    });
+    position = { expectedRevision: value.revision, lineageId: value.lineageId };
+    return value.record ?? value;
+  };
+}
