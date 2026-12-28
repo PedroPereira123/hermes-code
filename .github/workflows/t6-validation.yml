@@ -279,14 +279,21 @@ jobs:
   mutations:
     name: Mutations (${{ matrix.catalog }})
     runs-on: ubuntu-latest
-    # The T6 catalog takes 25 to 40 minutes, depending on the machine.
+    # The mutations of the detector are in two catalogs, because together they took over 40 minutes.
     timeout-minutes: 60
     strategy:
       # Every catalog always runs, so a survivor in one never hides the result of another.
       fail-fast: false
       matrix:
         # The catalog of T4 raises the schema that T5 raised, so its anchors follow the new number.
-        catalog: [t2-mutations, t3-mutations, t4-mutations-on-v6, t5-mutations, t6-mutations]
+        catalog:
+          - t2-mutations
+          - t3-mutations
+          - t4-mutations-on-v6
+          - t5-mutations
+          - t6-mutations
+          - t6-mutations-detector-1
+          - t6-mutations-detector-2
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -1065,6 +1072,8 @@ jobs:
             "t4-mutations-on-v6": "mutations",
             "t5-mutations": "mutations",
             "t6-mutations": "mutations",
+            "t6-mutations-detector-1": "mutations",
+            "t6-mutations-detector-2": "mutations",
             "hermes-web": "hermes-web",
             "hermes-server-ubuntu-latest": "hermes-server",
             "hermes-server-windows-2025": "hermes-server",
@@ -1086,7 +1095,9 @@ jobs:
             "t3-mutations": 49,
             "t4-mutations-on-v6": 14,
             "t5-mutations": 55,
-            "t6-mutations": 312,
+            "t6-mutations": 62,
+            "t6-mutations-detector-1": 125,
+            "t6-mutations-detector-2": 125,
           };
           const inactive = [];
           const statuses = ["PASS", "FAIL", "NOT_RUN", "BLOCKED"];
