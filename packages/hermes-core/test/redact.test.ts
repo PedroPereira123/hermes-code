@@ -198,6 +198,26 @@ describe("secret patterns added in T6", () => {
       String.raw`SENHA='abacaxi47d'\''agua' make`,
       `SENHA='${MARK}' make`,
     ],
+    [
+      "a phrase that ends in a quote, before a space and a comma",
+      String.raw`{"senha":"vento \"brando\"" , "nome":"Ana Lima"}`,
+      `{"senha":"${MARK}" , "nome":"Ana Lima"}`,
+    ],
+    [
+      "a volume password that quotes another command",
+      `veracrypt /p "vento veracrypt /p 'brando' azul claro" /q`,
+      `veracrypt /p "${MARK}" /q`,
+    ],
+    [
+      "a connection password that looks like two",
+      'Server=x;Pwd="aa ;Pwd=bcd3 efgh azul claro";Timeout=3',
+      `Server=x;Pwd="${MARK}";Timeout=3`,
+    ],
+    [
+      "a user password that quotes another command",
+      `curl -u "ana:vento curl -u bia:brando azul claro" https://x.test`,
+      `curl -u "ana:${MARK}" https://x.test`,
+    ],
     ["Telegram", `a ${join("123456789", ":AA", MIXED.slice(0, 33))} b`, `a 123456789${MARK} b`],
   ];
   it.each(CAUGHT)("removes: %s", (_name, text, expected) => {
@@ -271,6 +291,8 @@ describe("secret patterns added in T6", () => {
   const ORDINARY = [
     'veracrypt /volume x.hc /password "$senha"',
     'curl -u "ana:$SENHA" https://x.test',
+    'curl -u "ana: $SENHA" https://x.test',
+    'veracrypt /volume x.hc /password " $senha"',
     "let a; password=readPassword(b);",
     "A senha: deve ter 16 letras; o token: ver doc 47",
     "Definir passphrase: mínimo de 16 caracteres",
@@ -336,6 +358,15 @@ describe("secret patterns added in T6", () => {
     ";pwd=",
     `;password=${"a ".repeat(60)}`,
     ';pwd="a ',
+    // A quote that a shell or a program escapes, so that no value ends before the last one.
+    ";Pwd='a'\\'' ",
+    ";Pwd='\\'' abcDEF ",
+    "veracrypt /p 'a'\\'' ",
+    "senha='a'\\''",
+    "senha='$a'\\'' b ",
+    'SENHA="a\\" ',
+    'senha: "a"" ',
+    "senha: 'a\\\\\\' ",
     'curl -u "a:b ',
     "veracrypt /p 'a ",
     "veracrypt /p \\\\\\\\\\\\\\",

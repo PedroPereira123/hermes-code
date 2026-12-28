@@ -522,8 +522,8 @@
       "id": "t6-redact-stop-at-an-inner-quote",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "if (after === undefined && !isEscaped) return at;",
-      "replace": "return at;"
+      "find": "if (after === undefined && !isEscaped) {",
+      "replace": "if (at > 0) {"
     },
     {
       "id": "t6-volume-skip-what-it-cannot-list",
@@ -536,8 +536,8 @@
       "id": "t6-saved-copy-named-while-written",
       "target": "apps/server/src/hermes/HermesSqlite.ts",
       "suite": "data-at-rest",
-      "find": "const staged = `${to}.parcial`;",
-      "replace": "const staged = to;"
+      "find": "    NodeFS.copyFileSync(from, staged);\n    NodeFS.renameSync(staged, to);\n",
+      "replace": "    NodeFS.copyFileSync(from, to);\n"
     },
     {
       "id": "t6-return-without-the-log",
@@ -587,6 +587,34 @@
       "suite": "detector",
       "find": "const opening = quote === undefined ? OPENING.exec(text) : null;",
       "replace": "const opening = null;"
+    },
+    {
+      "id": "t6-redact-go-back-to-an-inner-secret",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "from = Math.max(from, end);",
+      "replace": "from = end;"
+    },
+    {
+      "id": "t6-redact-read-the-line-again",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "for (const at of passed) ends.set(at, found >= at ? found : -1);",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-placeholder-after-a-space",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "/[ \\t]*(?:$|[$<[{])/y",
+      "replace": "/(?:$|[$<[{])/y"
+    },
+    {
+      "id": "t6-list-stops-at-an-unreadable-copy",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "data-at-rest",
+      "find": "must not hide the others.\n    return false;",
+      "replace": "must not hide the others.\n    throw new Error();"
     }
   ]
 }

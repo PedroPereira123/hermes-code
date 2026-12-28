@@ -1183,10 +1183,15 @@ const lacksItsLog = (stateDir: string, name: string): boolean => {
 };
 /** Only the passphrase can tell whether an encrypted copy has another log, so a return checks it. */
 const isComplete = (stateDir: string, name: string): boolean => {
-  if (lacksItsLog(stateDir, name)) return false;
   const [, checksum, sealed] = SAVED_COPY.exec(name) ?? [];
-  if (checksum === undefined || sealed !== undefined) return true;
-  return pairChecksum(NodePath.join(stateDir, name)) === checksum;
+  try {
+    if (lacksItsLog(stateDir, name)) return false;
+    if (checksum === undefined || sealed !== undefined) return true;
+    return pairChecksum(NodePath.join(stateDir, name)) === checksum;
+  } catch {
+    // One copy that cannot be read must not hide the others.
+    return false;
+  }
 };
 /** The copies that are complete. */
 export const listSavedCopies = (stateDir: string): ReadonlyArray<string> =>

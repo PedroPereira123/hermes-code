@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/process-env-in-effect -- These tests prove what reaches the disk and the environment of real processes.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
@@ -114,9 +115,9 @@ function titlesOf(path: string): ReadonlyArray<string> {
 function watchingDisk<T>(
   before: (step: string, args: ReadonlyArray<unknown>) => void,
   work: () => T,
+  names = ["writeFileSync", "copyFileSync", "renameSync", "linkSync", "rmSync"],
 ): T {
   const nodeFs: Record<string, any> = NodeModule.createRequire(import.meta.url)("node:fs");
-  const names = ["writeFileSync", "copyFileSync", "renameSync", "linkSync", "rmSync"];
   const originals = names.map((name) => [name, nodeFs[name]] as const);
   let inside = false;
   for (const [name, original] of originals) {
@@ -359,6 +360,32 @@ describe("protected mode", () => {
         restoreSavedCopy(stateDir, name, LATER);
         expect(revisionOf()).toBe(4747);
       }),
+  );
+
+  it.effect("offers the other copies when one of them cannot be read", () =>
+    Effect.gen(function* () {
+      delete process.env.HERMES_CODE_PACKAGED;
+      delete process.env.HERMES_BACKUP_PASSPHRASE;
+      const { stateDir, backupId } = yield* closedWithBackup();
+      restoreBackupOffline(stateDir, backupId, LATER);
+      const [good] = listSavedCopies(stateDir);
+      const pair = ["banco sintetico", "registro sintetico"];
+      const checksum = NodeCrypto.createHash("sha256").update(pair.join("")).digest("hex");
+      const other = `hermes.sqlite.before-restore-with-log-${checksum.slice(0, 16)}-2026-01-04`;
+      NodeFS.writeFileSync(NodePath.join(stateDir, other), pair[0]!);
+      NodeFS.writeFileSync(NodePath.join(stateDir, `${other}-wal`), pair[1]!);
+      expect(listSavedCopies(stateDir)).toEqual([good, other].toSorted());
+      const offered = () =>
+        watchingDisk(
+          (_step, [path]) => {
+            if (String(path).endsWith(`${other}-wal`)) throw new Error("EACCES sintetico");
+          },
+          () => listSavedCopies(stateDir),
+          ["readFileSync"],
+        );
+      expect(offered).not.toThrow();
+      expect(offered()).toEqual([good]);
+    }),
   );
 
   it.effect("gives a copy in the clear its name only once it is whole", () =>

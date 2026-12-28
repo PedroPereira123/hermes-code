@@ -97,56 +97,83 @@ function characterAt(
 }
 
 /**
- * Where a quoted value ends. A quote inside it is written as `\"`, `""`, `'\''`, or `` `" ``, and
- * any of these can also be the end, when no other quote follows.
+ * Tells where quoted values end. A quote inside a value is written as `\"`, `""`, `'\''`, or
+ * `` `" ``, and any of these can also be the end, when no other quote follows.
  */
-function endInLayers(text: string, start: number, quote: string, layers: number, holder: string) {
-  const read = (at: number) => characterAt(text, at, layers, holder);
-  let last: number | undefined;
-  let slashes = 0;
-  let graves = 0;
-  for (let at = start; ;) {
-    const { char, next } = read(at);
-    if (char === "") {
-      const isCut = holder === quote && at < text.length && !"\r\n".includes(text.charAt(at));
-      return isCut ? at : last;
+function quoteReader(text: string) {
+  // Reading goes on in the same way after the same quote, wherever it began. So what one reading
+  // finds answers the ones that reach any of its quotes, and none of them reads a part again.
+  const known = new Map<string, Map<number, number>>();
+
+  const endInLayers = (start: number, quote: string, layers: number, holder: string): number => {
+    const way = `${layers}${quote}${holder}`;
+    const ends = known.get(way) ?? new Map<number, number>();
+    known.set(way, ends);
+    const read = (at: number) => characterAt(text, at, layers, holder);
+    const passed = [start];
+    let end = ends.get(start);
+    let last = -1;
+    let slashes = 0;
+    let graves = 0;
+    for (let at = start; end === undefined;) {
+      const { char, next } = read(at);
+      if (char === "") {
+        const isCut = holder === quote && at < text.length && !"\r\n".includes(text.charAt(at));
+        end = isCut ? at : -1;
+        break;
+      }
+      if (char !== quote) {
+        slashes = char === "\\" ? slashes + 1 : 0;
+        graves = char === "`" ? graves + 1 : 0;
+        at = next;
+        continue;
+      }
+      const isEscaped = slashes % 2 === 1 || (quote === '"' && graves % 2 === 1);
+      const second = read(next);
+      const third = read(second.next);
+      let after: number | undefined;
+      if (second.char === quote) {
+        // After an escaped quote, the second one ends the value when a separator comes next.
+        let follower = third;
+        while (follower.char === " " || follower.char === "\t") follower = read(follower.next);
+        after = isEscaped && ",;:)}]".includes(follower.char) ? next : second.next;
+      } else if (second.char === "\\" && third.char === quote) {
+        const fourth = read(third.next);
+        if (fourth.char === quote) after = fourth.next;
+      }
+      if (after === undefined && !isEscaped) {
+        end = at;
+        break;
+      }
+      last = at;
+      at = after ?? next;
+      slashes = 0;
+      graves = 0;
+      passed.push(at);
+      end = ends.get(at);
     }
-    if (char !== quote) {
-      slashes = char === "\\" ? slashes + 1 : 0;
-      graves = char === "`" ? graves + 1 : 0;
-      at = next;
-      continue;
-    }
-    const isEscaped = slashes % 2 === 1 || (quote === '"' && graves % 2 === 1);
-    const second = read(next);
-    const third = read(second.next);
-    let after: number | undefined;
-    if (second.char === quote) {
-      // After an escaped quote, the second one ends the value when a separator comes next.
-      after = isEscaped && ",;:)}]".includes(third.char) ? next : second.next;
-    } else if (second.char === "\\" && third.char === quote) {
-      const fourth = read(third.next);
-      if (fourth.char === quote) after = fourth.next;
-    }
-    if (after === undefined && !isEscaped) return at;
-    last = at;
-    at = after ?? next;
-    slashes = 0;
-    graves = 0;
-  }
+    const found = end === undefined || end < 0 ? last : end;
+    for (const at of passed) ends.set(at, found >= at ? found : -1);
+    return found;
+  };
+
+  /**
+   * The first quote tells by its own escapes how deep it is, as in JSON inside a text. JSON does
+   * not escape the other quotes, so nothing tells how deep these are, and the longest reading
+   * counts.
+   */
+  return (start: number, quote: string, slashes: number): number | undefined => {
+    const layers = Math.floor(Math.log2(slashes + 1));
+    const end =
+      layers > 0 || quote === '"'
+        ? endInLayers(start, quote, layers, quote)
+        : Math.max(...[0, 1, 2, 3].map((depth) => endInLayers(start, quote, depth, '"')));
+    return end < 0 ? undefined : end;
+  };
 }
 
-/**
- * Finds the end by how much the first quote is escaped, as in JSON inside a text. JSON does not
- * escape the other quotes, so nothing tells how deep these are, and the longest reading counts.
- */
-function endOfQuoted(text: string, start: number, quote: string, slashes: number) {
-  const layers = Math.floor(Math.log2(slashes + 1));
-  if (layers > 0 || quote === '"') return endInLayers(text, start, quote, layers, quote);
-  const ends = [0, 1, 2, 3].map((depth) => endInLayers(text, start, quote, depth, '"') ?? -1);
-  const end = Math.max(...ends);
-  return end < 0 ? undefined : end;
-}
+/** A value that is read from somewhere else, or that a person still has to write. */
+const PLACEHOLDER = /[ \t]*(?:$|[$<[{])/y;
 
 /**
  * Values given to a name that announces a secret, as in `password: value` or `API_KEY=value`. A
@@ -161,6 +188,7 @@ const assignments: SecretFinder = function* (text) {
   const nextDigit = forward(text, /\d/g);
   const nextSymbol = forward(text, /[-+/!@#%^&*~]/g);
   const nextRandom = forward(text, /[A-Z0-9%+/-]/g);
+  const endOfQuoted = quoteReader(text);
 
   const secretAt = (match: RegExpExecArray, start: number): Omit<SecretSpan, "start"> | null => {
     const [, key = "", operator = "", space, sign, slashes = "", quote] = match;
@@ -170,9 +198,7 @@ const assignments: SecretFinder = function* (text) {
     const word = nextEnd(start);
     const announces = SECRET_KEY.test(key) || ENVIRONMENT_KEYWORD.test(key);
     const closing =
-      quote === undefined || !announces
-        ? undefined
-        : endOfQuoted(text, start, quote, slashes.length);
+      quote === undefined || !announces ? undefined : endOfQuoted(start, quote, slashes.length);
     // A quoted value without spaces is data up to its quote. One with spaces is a phrase.
     const isWhole = closing !== undefined && nextSpace(start) >= closing;
     const end = isWhole ? Math.max(word, closing) : word;
@@ -234,6 +260,7 @@ const argument = (
 ): SecretFinder =>
   function* (text) {
     if (!needed.some((part) => text.includes(part))) return;
+    const endOfQuoted = quoteReader(text);
     for (const match of text.matchAll(before)) {
       let start = match.index + match[0].length;
       let [, slashes = "", quote] = match;
@@ -243,8 +270,8 @@ const argument = (
         [, slashes = "", quote] = opening;
         start = OPENING.lastIndex;
       }
-      if ("$<[{".includes(text.charAt(start))) continue;
-      let end = quote === undefined ? undefined : endOfQuoted(text, start, quote, slashes.length);
+      if (startsAt(text, PLACEHOLDER, start)) continue;
+      let end = quote === undefined ? undefined : endOfQuoted(start, quote, slashes.length);
       if (end === undefined && startsAt(text, bare, start)) end = bare.lastIndex;
       if (end !== undefined && end > start) yield { name, start, end };
     }
@@ -275,13 +302,16 @@ const INSTRUCTION =
 const quotedPhrases: SecretFinder = function* (text) {
   const announced =
     /(PASSPHRASE|PASSWORD|PASSWD|SENHA|[Pp]ass(?:word|wd|[Pp]hrase)|[Ss]enha)\\{0,7}["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}(\\{0,7})(["'`])/g;
+  const nextSpace = forward(text, /\s/g);
+  const endOfQuoted = quoteReader(text);
   for (let match = announced.exec(text); match !== null; match = announced.exec(text)) {
     const [, name = "", slashes = "", quote = ""] = match;
     const start = announced.lastIndex;
-    const end = endOfQuoted(text, start, quote, slashes.length);
+    const end = endOfQuoted(start, quote, slashes.length);
     if (end === undefined || end - start < SHORTEST_VALUE) continue;
+    if (nextSpace(start) >= end) continue;
     const value = text.slice(start, end);
-    if (!/\S/.test(value) || !/\s/.test(value) || /^\s*[$<[{]/.test(value)) continue;
+    if (!/\S/.test(value) || /^\s*[$<[{]/.test(value)) continue;
     // With a quote in it, the value may have ended before the word that makes it an instruction.
     const isLabel = !value.includes(quote) && INSTRUCTION.test(value);
     if (isLabel && name !== name.toUpperCase()) continue;
@@ -400,9 +430,12 @@ export function redact(text: string, counter?: RedactionCounter): string {
     let clean = "";
     let from = 0;
     for (const { start, end } of find(result)) {
-      clean += result.slice(from, start) + MARK;
-      from = end;
-      if (counter) counter.count += 1;
+      // What announces a secret can also be a part of the one before it.
+      if (start >= from) {
+        clean += result.slice(from, start) + MARK;
+        if (counter) counter.count += 1;
+      }
+      from = Math.max(from, end);
     }
     if (from > 0) result = clean + result.slice(from);
   }
