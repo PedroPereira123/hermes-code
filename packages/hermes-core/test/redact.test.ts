@@ -347,6 +347,21 @@ describe("secret patterns added in T6", () => {
       'ConvertTo-SecureString -AsPlainText:$true -Force:$true -String "@"'.replace("@", MARK),
     ],
     [
+      "a password and the word after the sign that ends its command, which stays",
+      "curl -u ana:ventobrando|echo -u ajuda:documentacao",
+      "curl -u ana:@|@ -u ajuda:documentacao".replaceAll("@", MARK),
+    ],
+    [
+      "both parts of a password with a sign that ends a command",
+      "curl -u ana:vento&brando\\;azul; https://x.test",
+      "curl -u ana:@&@; https://x.test".replaceAll("@", MARK),
+    ],
+    [
+      "both passwords of a command after a quoted separator",
+      'curl -d "; exemplo" -u "bob:vento brando azul" --proxy-user "ana:outra senha" https://x.test',
+      'curl -d "; exemplo" -u "bob:@" --proxy-user "ana:@" https://x.test'.replaceAll("@", MARK),
+    ],
+    [
       "a phrase of an item, and what comes after it when its end is in doubt",
       JSON.stringify({ linha: 'Set-Item -Value ("vento brando azul\\" + $x) -Path Env:SENHA' }),
       JSON.stringify({ linha: 'Set-Item -Value ("@' }).replace("@", MARK),
@@ -685,12 +700,27 @@ describe("secret patterns added in T6", () => {
     ['Set-Item\tEnv:SENHA\t-Force\t-Value\t"', "vento brando azul", '"\t-Verbose'],
     ["ConvertTo-SecureString -ErrorAction Stop\t-String\t'", "vento brando azul", "'"],
     ["curl\t-sS\t-u\t'ana:", "vento brando azul", "'\thttps://x.test"],
-    ["curl -u ana:", "laranja47", "\t-sS https://x.test"],
     ['app\t--password\t"', "vento brando azul", '"'],
     ['veracrypt\t/v x.hc\t/p\t"', "vento brando azul", '"\t/q'],
     ['setx ^\n  SENHA ^\n  "', "vento brando azul", '"'],
     ['setx\tSENHA\t"', "vento brando azul", '"'],
     ['senha = ( "', "vento brando azul", '" )'],
+    ['Set-Item <# nota #> -Path Env:SENHA -Value "', "vento brando azul", '"'],
+    ['"', "vento brando azul", '" | Set-Item <# nota #> -Path Env:SENHA'],
+    ['curl -d "; a" -H ", b" -d ") c" -d ": d" -u ana:$x -u "bob:', "vento brando azul", '"'],
+    ['"', "vento brando azul", '" | <# converter # agora #> ConvertTo-SecureString -AsPlainText'],
+    ['"', "vento brando azul", '" <# a\n b #> | ConvertTo-SecureString -AsPlainText'],
+    ['"', "vento brando azul", '" | & ConvertTo-SecureString -AsPlainText'],
+    ['"', "vento brando azul", "\" | & 'ConvertTo-SecureString' -AsPlainText"],
+    ['"', "vento brando azul", '" | . Set-Item <# a #> Env:SENHA'],
+    ['& "ConvertTo-SecureString" "', "vento brando azul", '" -AsPlainText'],
+    ['ConvertTo-SecureString <# a #> -String <# "b" #> "', "vento brando azul", '" -AsPlainText'],
+    ["Set-Item Env:SENHA -Value ", `${"a".repeat(300)}fim`, " -Force"],
+    ["curl -u ana:", `${"a".repeat(300)}fim`, " https://x.test"],
+    ["mysql --password ", `4${"a".repeat(300)}fim`, " -u ana"],
+    ["setx SENHA ", `${"a".repeat(300)}fim`, ""],
+    ["x=1;Pwd=", `${"ab ".repeat(100)}fim`, ";y=2"],
+    ["x=1;Password=", `${"ab ".repeat(100)}fim`, ";y=2"],
     ['ConvertTo-SecureString -AsPlainText "', "vento brando\nazul claro\\", '" # uso local'],
     ['Set-Item Env:SENHA "', "vento brando\nazul claro\\", '" 2>$null'],
     ['Set-Item -Value "', "vento brando azul", '" 2>$null -Path Env:SENHA # uso local'],
@@ -795,11 +825,30 @@ describe("secret patterns added in T6", () => {
     }
   });
 
+  // A backslash and a `t` can also be a part of the value, so what comes after them goes with it.
+  it.each([
+    ["Set-Item -Path Env:SENHA -Value ", "laranja\\t-violaforte", " -Force"],
+    ["Set-Item -Value ", "\\tlaranja\\t-violaforte", " -Path Env:SENHA"],
+    ["curl -u ana:", "laranja\\t-violaforte", " https://x.test"],
+    ["setx SENHA ", "\\tlaranja", ""],
+    ["mysql --password ", "\\t4laranja\\t/a", " -u ana"],
+  ])("removes what comes after %j with a backslash and a letter in it", (before, secret, after) => {
+    NodeAssert.equal(redact(before + secret + after), before + MARK + after);
+  });
+
+  it("finds the name of the item after a value and an escaped tab", () => {
+    NodeAssert.equal(
+      redact(JSON.stringify({ linha: "Set-Item -Value laranja47\t-Path\tEnv:SENHA" })),
+      JSON.stringify({ linha: `Set-Item -Value ${MARK}` }),
+    );
+  });
+
   const ORDINARY = [
     'veracrypt /volume x.hc /password "$senha"',
     'curl -u "ana:$SENHA" https://x.test',
     '"texto comum aqui" | Set-Item -Path C:/tmp -Value "Use Env:SENHA no terminal"',
     '"texto comum aqui" | Set-Item -Path C:/tmp; dir Env:SENHA',
+    "Set-Item -Path C:/tmp -Value “Env:SENHA”",
     'curl -u "ana: $SENHA" https://x.test',
     'veracrypt /volume x.hc /password " $senha"',
     JSON.stringify({ linha: 'curl -u "ana:\t$SENHA" https://x.test' }),
@@ -980,6 +1029,10 @@ describe("secret patterns added in T6", () => {
     "senha: |\n  a\n",
     "glpat-",
     "https://discord.com/api/webhooks/1/",
+    "Set-Item\\tx\\t",
+    "Set-Item\\t-Foo\\tabc\\t",
+    "setx\\tSENHA\\tabc\\t",
+    "Set-Item <#",
   ])("reads 120000 characters of %j in less than 500 ms", (unit) => readsInTime(unit));
 
   it("reads two blocks of PowerShell once, however many commands the first one has", () => {
