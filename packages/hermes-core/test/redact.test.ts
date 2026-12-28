@@ -119,6 +119,8 @@ describe("secret patterns added in T6", () => {
     "Definir passphrase: mínimo de 16 caracteres",
     'senha: "Informe a senha do volume"',
     'senha: "Digite a Senha do volume"',
+    'senha: "Digite a SENHA do volume"',
+    'senha: "DIGITE A SENHA DO VOLUME"',
     'password: "Type your password here"',
     '"senha": "Repita a frase dos backups"',
     "const passphrase = readPassphrase();",

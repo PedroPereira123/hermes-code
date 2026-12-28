@@ -367,6 +367,24 @@ describe("protected mode", () => {
     }
   });
 
+  it("accepts a link only to a folder that was checked as well", () => {
+    open();
+    prepare(protectedEnv());
+    const link = NodePath.join(vault(), "userdata", "logs");
+    // Another folder of the volume, where a disk below it would go unseen.
+    const beside = NodePath.join(NodePath.dirname(vault()), "beside");
+    for (const folder of [NodePath.dirname(link), beside]) NodeFS.mkdirSync(folder);
+    NodeFS.symlinkSync(beside, link, "junction");
+    expect(refusal()).toBe("redirected-folder");
+    NodeFS.rmSync(link, { recursive: true });
+    const inside = NodePath.join(vault(), "tmp", "logs", "provider");
+    NodeFS.mkdirSync(inside, { recursive: true });
+    NodeFS.symlinkSync(NodePath.dirname(inside), link, "junction");
+    expect(prepare().profile.home).toBe(vault());
+    disk = { ...disk, mounted: inside };
+    expect(refusal()).toBe("unprotected-folder");
+  });
+
   it("checks the volume again before each start of the server", () => {
     expect(closedVolume(home, volumes)).toBeUndefined();
     open();

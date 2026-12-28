@@ -289,19 +289,23 @@ describe("protected mode", () => {
   );
 
   it.effect.each([
-    ["encrypted", "1", ".sqlite.enc", ["Antes"], []],
-    ["in the clear", undefined, ".sqlite", ["Antes", NEWEST], ["sha256_mismatch"]],
+    ["encrypted", ".sqlite.enc", ["Antes"], []],
+    ["in the clear", ".sqlite", ["Antes"], []],
+    ["for an older Node", ".sqlite", ["Antes", NEWEST], ["sha256_mismatch"]],
   ] as const)(
     "restores only what it checked, when the backup %s changes meanwhile",
-    ([, packaged, extension, titles, problems]) =>
+    ([kind, extension, titles, problems]) =>
       Effect.gen(function* () {
-        if (packaged === undefined) {
+        if (kind !== "encrypted") {
           delete process.env.HERMES_CODE_PACKAGED;
           delete process.env.HERMES_BACKUP_PASSPHRASE;
         }
         const { stateDir, backupId } = yield* closedWithBackup();
         const database = openDatabase(stateDir);
+        const { prototype } = NodeSqlite.DatabaseSync;
+        const deserialize = Object.getOwnPropertyDescriptor(prototype, "deserialize")!;
         try {
+          if (kind === "for an older Node") Reflect.deleteProperty(prototype, "deserialize");
           // Another whole backup of the same project, which only the checksum tells apart.
           database.createBackup("p1", "outro", LATER);
           const file = (id: string) => NodePath.join(backupsPath(stateDir), id + extension);
@@ -321,9 +325,10 @@ describe("protected mode", () => {
           expect(swapped).toBe(true);
           database.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
         } finally {
+          Object.defineProperty(prototype, "deserialize", deserialize);
           database.close();
         }
-        expect(titlesOf(databasePath(stateDir))).toEqual(titles);
+        expect(titlesOf(databasePath(stateDir)).toSorted()).toEqual(titles);
       }),
   );
 

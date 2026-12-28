@@ -192,19 +192,28 @@ const foldersIn = (folder: string) => {
 
 /**
  * Whether anything is written on another disk, which can be mounted in any folder. A link is judged
- * by where it leads and never opened, because it can lead to the data of the official app.
+ * by where it leads and never opened, because it can lead to the data of the official app. So one
+ * among the data may only lead to a folder that is walked here anyway.
  */
 function writesElsewhere(real: string, volumes: VolumeReader): boolean {
+  const isWalked = (path: string) =>
+    MANAGED_DIRECTORIES.some((name) =>
+      contains(NodePath.join(real, name), canonical(path), process.platform),
+    );
   const pending = [{ folder: real, levels: Number.POSITIVE_INFINITY }];
   for (const { folder, levels } of pending) {
     if (leavesVolume(folder, volumes)) return true;
     if (levels === 0) continue;
     for (const entry of foldersIn(folder)) {
+      const path = NodePath.join(folder, entry.name);
+      if (entry.isSymbolicLink()) {
+        if (leavesVolume(path, volumes)) return true;
+        if (levels === Number.POSITIVE_INFINITY && !isWalked(path))
+          throw new HermesProfileRefusedError("redirected-folder");
+        continue;
+      }
       const isCheckouts = folder === real && !MANAGED_DIRECTORIES.includes(entry.name);
-      pending.push({
-        folder: NodePath.join(folder, entry.name),
-        levels: entry.isSymbolicLink() ? 0 : isCheckouts ? CHECKOUT_LEVELS : levels - 1,
-      });
+      pending.push({ folder: path, levels: isCheckouts ? CHECKOUT_LEVELS : levels - 1 });
     }
   }
   return false;

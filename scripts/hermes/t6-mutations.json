@@ -130,8 +130,8 @@
       "id": "t6-profile-accept-redirect",
       "target": "apps/desktop/src/app/HermesProfile.ts",
       "suite": "profile",
-      "find": "        throw new HermesProfileRefusedError(\"redirected-folder\");",
-      "replace": "        void 0;"
+      "find": "if (comparable(canonical(expected), platform) !== comparable(expected, platform))",
+      "replace": "if (false)"
     },
     {
       "id": "t6-profile-keep-official-settings",
@@ -298,7 +298,7 @@
       "id": "t6-return-any-file",
       "target": "apps/server/src/hermes/HermesSqlite.ts",
       "suite": "recovery",
-      "find": "!SAVED_COPY.test(name) ||",
+      "find": "!isSavedCopy(name) || ",
       "replace": ""
     },
     {
@@ -396,8 +396,8 @@
       "id": "t6-redact-label-as-passphrase",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(?<![A-Za-zÀ-ÿ])(?:[Ss]enha|[Ff]rase|[Pp]ass(?:word|phrase))(?![A-Za-zÀ-ÿ])",
-      "replace": "(?:nothing)"
+      "find": "  anyCase(\"(?:senha|frase|pass(?:word|phrase))\"),",
+      "replace": "  \"(?:nothing)\","
     },
     {
       "id": "t6-redact-keep-connection-ticket",
@@ -438,15 +438,15 @@
       "id": "t6-redact-label-inside-a-word",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(?<![A-Za-zÀ-ÿ])(?:[Ss]enha|[Ff]rase|[Pp]ass(?:word|phrase))(?![A-Za-zÀ-ÿ])",
-      "replace": "(?:[Ss]enha|[Ff]rase|[Pp]ass(?:word|phrase))"
+      "find": "  \"(?![A-Za-zÀ-ÿ])\",\n",
+      "replace": ""
     },
     {
       "id": "t6-volume-check-first-levels-only",
       "target": "apps/desktop/src/app/HermesProfile.ts",
       "suite": "profile",
-      "find": ": levels - 1,",
-      "replace": ": Math.min(levels - 1, 1),"
+      "find": ": levels - 1 }",
+      "replace": ": Math.min(levels - 1, 1) }"
     },
     {
       "id": "t6-backup-image-on-disk",
@@ -459,8 +459,8 @@
       "id": "t6-volume-open-links",
       "target": "apps/desktop/src/app/HermesProfile.ts",
       "suite": "profile",
-      "find": "entry.isSymbolicLink() ? 0 : isCheckouts",
-      "replace": "isCheckouts"
+      "find": "if (entry.isSymbolicLink()) {",
+      "replace": "if (false) {"
     },
     {
       "id": "t6-saved-copy-main-file-first",
@@ -489,6 +489,27 @@
       "suite": "detector",
       "find": "left > 0 && line.test(text)",
       "replace": "line.test(text)"
+    },
+    {
+      "id": "t6-volume-link-to-an-unchecked-folder",
+      "target": "apps/desktop/src/app/HermesProfile.ts",
+      "suite": "profile",
+      "find": "if (levels === Number.POSITIVE_INFINITY && !isWalked(path))",
+      "replace": "if (levels === 0)"
+    },
+    {
+      "id": "t6-recover-offer-an-interrupted-copy",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "recover",
+      "find": "migration-v\\d+)-[\\dTZ.-]+?",
+      "replace": "migration-v\\d+)-[\\w.-]+?"
+    },
+    {
+      "id": "t6-restore-read-the-file-again",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "data-at-rest",
+      "find": "if (typeof inspected === \"string\" && opensImages())",
+      "replace": "if (false)"
     }
   ]
 }

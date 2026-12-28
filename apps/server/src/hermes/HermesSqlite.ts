@@ -203,7 +203,10 @@ const decodeManifest = Schema.decodeUnknownOption(
 );
 
 export const newLineageId = (): string => `lin-${NodeCrypto.randomBytes(16).toString("hex")}`;
-/** A backup in the clear is a file. An encrypted one is only ever opened in memory. */
+/**
+ * An encrypted backup is only ever opened in memory. One in the clear is a file for an older Node,
+ * which cannot open an image.
+ */
 type BackupCopy = string | Buffer;
 
 const sha256Of = (copy: BackupCopy) =>
@@ -216,6 +219,8 @@ type InMemory = NodeSqlite.DatabaseSync & {
   readonly serialize?: () => Uint8Array;
   readonly deserialize?: (image: Uint8Array) => void;
 };
+
+const opensImages = () => "deserialize" in NodeSqlite.DatabaseSync.prototype;
 
 function openCopy(copy: BackupCopy): InMemory {
   if (typeof copy === "string") return new NodeSqlite.DatabaseSync(copy, { readOnly: true });
@@ -455,8 +460,9 @@ function inspectBackup(
     problems.push("other_project");
   }
   const encrypted = `${target.database}.enc`;
+  const isEncrypted = NodeFS.existsSync(encrypted);
   let inspected: BackupCopy = target.database;
-  if (NodeFS.existsSync(encrypted)) {
+  if (isEncrypted) {
     const passphrase = openingPassphrase();
     if (passphrase === undefined) problems.push("passphrase_missing");
     else {
@@ -468,13 +474,15 @@ function inspectBackup(
     }
   }
   if (typeof inspected === "string" && !NodeFS.existsSync(inspected)) {
-    if (!NodeFS.existsSync(encrypted)) problems.push("missing_file");
+    if (!isEncrypted) problems.push("missing_file");
   } else if (problems.length === 0) {
+    // What passes the checks here is then what a restore applies, whatever happens to the file.
+    if (typeof inspected === "string" && opensImages()) inspected = NodeFS.readFileSync(inspected);
     if (sha256Of(inspected) !== manifest.value.sha256) problems.push("sha256_mismatch");
     // The checksum covers the main file alone, so SQLite must not open it next to a foreign WAL.
     if (
-      typeof inspected === "string" &&
-      SIDE_FILES.some((suffix) => NodeFS.existsSync(`${inspected}${suffix}`))
+      !isEncrypted &&
+      SIDE_FILES.some((suffix) => NodeFS.existsSync(`${target.database}${suffix}`))
     ) {
       problems.push("unexpected_side_files");
     } else problems.push(...contentProblems(inspected, manifest.value));
@@ -1066,7 +1074,7 @@ export function openHermesDatabase(
         reopen();
       }
       const rows = readProjectRows(copy, projectId);
-      // Only a copy in the clear is read from the disk again, and something may have replaced it.
+      // An older Node read the file again, and something may have replaced it meanwhile.
       if (typeof copy === "string" && sha256Of(copy) !== manifest.sha256) {
         throw new HermesInvalidBackupError({ problems: ["sha256_mismatch"] });
       }
@@ -1141,7 +1149,10 @@ export function restoreBackupOffline(
   }
 }
 
-const SAVED_COPY = /^hermes\.sqlite\.before-(?:restore|migration-v\d+)-[\w.-]+?(\.enc)?$/;
+// Neither the log of a copy nor what a crash left of one: both have letters after the date.
+const SAVED_COPY = /^hermes\.sqlite\.before-(?:restore|migration-v\d+)-[\dTZ.-]+?(\.enc)?$/;
+/** Whether a file is a whole copy, which `restoreSavedCopy` can put back. */
+export const isSavedCopy = (name: string): boolean => SAVED_COPY.test(name);
 
 /**
  * Puts back a copy that a restore or a migration kept, while the server is stopped. It is not
@@ -1156,12 +1167,7 @@ export function restoreSavedCopy(
   const sealed = SAVED_COPY.exec(name)?.[1] !== undefined;
   const source = NodePath.join(stateDir, sealed ? name.slice(0, -".enc".length) : name);
   const file = (suffix: string) => source + suffix + (sealed ? ".enc" : "");
-  if (
-    !SAVED_COPY.test(name) ||
-    /-(?:wal|shm)(?:\.enc)?$/.test(name) ||
-    !NodeFS.existsSync(file(""))
-  )
-    throw new HermesBackupNotFoundError();
+  if (!isSavedCopy(name) || !NodeFS.existsSync(file(""))) throw new HermesBackupNotFoundError();
   const lock = acquireHermesWriterLock(stateDir);
   const staging = `${paths.database}.restoring`;
   try {

@@ -19,6 +19,7 @@ import * as NodeUtil from "node:util";
 import { requireVolume } from "../../apps/desktop/src/app/HermesProfile.ts";
 import { systemVolumes } from "../../apps/desktop/src/app/HermesVolume.ts";
 import {
+  isSavedCopy,
   restoreBackupOffline,
   restoreSavedCopy,
 } from "../../apps/server/src/hermes/HermesSqlite.ts";
@@ -74,10 +75,7 @@ function main(): void {
           backups: names(backups)
             .filter((name) => name.endsWith(".manifest.json"))
             .map((name) => name.slice(0, -".manifest.json".length)),
-          copies: names(stateDir).filter(
-            (name) =>
-              name.startsWith("hermes.sqlite.before-") && !/-(?:wal|shm)(?:\.enc)?$/.test(name),
-          ),
+          copies: names(stateDir).filter(isSavedCopy),
         },
         null,
         2,

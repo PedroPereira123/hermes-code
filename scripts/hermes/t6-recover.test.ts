@@ -69,6 +69,12 @@ describe("t6-recover", () => {
     });
     expect(recover([...RESTORE, "--home", home])).toMatchObject({ status: 0 });
     expect(live()).toContain("Antes");
+    // What a crash leaves while it saves a copy is not a way back.
+    for (const suffix of ["-wal.enc", "-wal.enc.12.0a1b2c.parcial", ".enc.12.0a1b2c.parcial"])
+      NodeFS.writeFileSync(
+        NodePath.join(stateDir, `hermes.sqlite.before-restore-2026-01-01T00-00-00.000Z${suffix}`),
+        "",
+      );
     const { copies } = JSON.parse(recover(["list", "--home", home]).stdout);
     expect(copies).toHaveLength(1);
     const returned = recover(["return", "--unprotected", "--home", home, "--copy", copies[0]]);

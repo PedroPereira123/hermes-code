@@ -160,6 +160,18 @@ const puttyKey: SecretFinder = function* (text) {
   }
 };
 
+const anyCase = (words: string) =>
+  words.replace(/[a-z]/g, (letter) => `[${letter.toUpperCase()}${letter}]`);
+/** Text that asks a person for a password, such as the label of a field. */
+const INSTRUCTION = [
+  anyCase(
+    "(?:informe|digite|insira|escolha|crie|confirme|repita|type|enter|choose|create|confirm|repeat)",
+  ),
+  String.raw`[ \t][^\r\n"\x60]{0,256}?(?<![A-Za-zÀ-ÿ])`,
+  anyCase("(?:senha|frase|pass(?:word|phrase))"),
+  "(?![A-Za-zÀ-ÿ])",
+].join("");
+
 // T6, BY-10. Each repetition is bounded or stops at a character that starts the next match, so these
 // also read the text once. A value that starts with `$`, `<`, `[`, or `{` is a placeholder.
 const T6_FINDERS: ReadonlyArray<SecretFinder> = [
@@ -167,7 +179,10 @@ const T6_FINDERS: ReadonlyArray<SecretFinder> = [
   // the environment. Under any other name, an instruction that asks for a password is a label.
   byPattern(
     "quoted_passphrase",
-    /((?:PASSPHRASE|PASSWORD|SENHA|(?:[Pp]ass(?:word|wd|[Pp]hrase)|[Ss]enha)(?!\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?["'`](?:[Ii]nforme|[Dd]igite|[Ii]nsira|[Ee]scolha|[Cc]rie|[Cc]onfirme|[Rr]epita|[Tt]ype|[Ee]nter|[Cc]hoose|[Cc]reate|[Cc]onfirm|[Rr]epeat)[ \t][^\r\n"`]{0,256}?(?<![A-Za-zÀ-ÿ])(?:[Ss]enha|[Ff]rase|[Pp]ass(?:word|phrase))(?![A-Za-zÀ-ÿ])))\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?(["'`]))(?![$<[{])(?=(?:(?!\2)[^\\\s]){1,256}[ \t])(?:(?!\2)[^\\\r\n]){8,256}(?=\\?\2)/g,
+    new RegExp(
+      String.raw`((?:PASSPHRASE|PASSWORD|SENHA|(?:[Pp]ass(?:word|wd|[Pp]hrase)|[Ss]enha)(?!\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?["'\x60]${INSTRUCTION}))\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?(["'\x60]))(?![$<[{])(?=(?:(?!\2)[^\\\s]){1,256}[ \t])(?:(?!\2)[^\\\r\n]){8,256}(?=\\?\2)`,
+      "g",
+    ),
     ["PASSPHRASE", "PASSWORD", "SENHA", "ass", "enha"],
   ),
   byPattern(
