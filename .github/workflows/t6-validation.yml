@@ -380,6 +380,7 @@ jobs:
           suite hermes-web-unit apps/web --project unit src/hermes/hermesRpc.test.ts
           suite hermes-web-browser apps/web --project browser \
             src/hermes/HermesManagementPage.browser.test.tsx \
+            src/components/desktop/DesktopWebLinkCoordinator.browser.test.tsx \
             src/components/sidebar/mainAppLocation.browser.test.tsx
           node -e "$SUMMARIZE_VITEST" hermes-web t6-summary/hermes-web-summary.json "${runs[@]}"
 
@@ -491,6 +492,79 @@ jobs:
         with:
           name: t6-summary-hermes-server-${{ matrix.os }}
           path: t6-summary/
+          if-no-files-found: warn
+
+  desktop:
+    name: Desktop identity and isolation (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+ (Ubuntu)
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Setup Vite+ (Windows)
+        if: runner.os == 'Windows'
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Install (Windows)
+        if: runner.os == 'Windows'
+        run: vp install --frozen-lockfile
+
+      - name: Test the desktop app, its links, and its packaging
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          if [[ "$RUNNER_OS" == Windows ]]; then root="$(cygpath -m "$PWD")"; fi
+          mkdir -p t6-raw t6-summary
+          runs=()
+          suite() {
+            local name="$1" dir="$2" status=0
+            shift 2
+            (cd "$dir" && vp test run "$@" --reporter=verbose --reporter=json \
+              --outputFile.json="$root/t6-raw/$name.json") || status=$?
+            runs+=("$name=$status=t6-raw/$name.json")
+          }
+          suite hermes-profile apps/desktop --project unit src/app/HermesProfile.test.ts \
+            src/app/HermesRestrictions.test.ts src/app/DesktopUserData.test.ts \
+            src/app/DesktopEnvironment.test.ts src/app/DesktopClerk.test.ts \
+            src/electron/ElectronProtocol.test.ts src/i18n/messages.test.ts
+          suite link-schemes packages/shared src/providerAuthReturnUrl.test.ts \
+            src/codexAuthHandoff.test.ts src/promptLinks.test.ts src/remote.test.ts
+          suite server-browser apps/server src/preview/ServerBrowser.test.ts
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            suite desktop-all apps/desktop --project unit
+            suite server-origin apps/server src/auth/EnvironmentAuth.test.ts src/ws.test.ts
+            suite packaging scripts --config ../vite.config.ts --dir . build-desktop-artifact.test.ts
+          fi
+          node -e "$SUMMARIZE_VITEST" desktop t6-summary/desktop-summary.json "${runs[@]}"
+
+      - name: Upload summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t6-summary-desktop-${{ matrix.os }}
+          path: t6-summary/desktop-summary.json
           if-no-files-found: warn
 
   t1-ubuntu-regression:
@@ -638,6 +712,7 @@ jobs:
       - mutations
       - hermes-web
       - hermes-server
+      - desktop
       - t1-ubuntu-regression
       - t1-windows-regression
     runs-on: ubuntu-latest
@@ -677,6 +752,8 @@ jobs:
             "hermes-web": "hermes-web",
             "hermes-server-ubuntu-latest": "hermes-server",
             "hermes-server-windows-2025": "hermes-server",
+            "desktop-ubuntu-latest": "desktop",
+            "desktop-windows-2025": "desktop",
             "t1-ubuntu-shard-1": "t1-ubuntu-regression",
             "t1-ubuntu-shard-2": "t1-ubuntu-regression",
             "t1-ubuntu-shard-3": "t1-ubuntu-regression",

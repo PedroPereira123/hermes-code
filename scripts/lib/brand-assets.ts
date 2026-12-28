@@ -1,4 +1,13 @@
 export const BRAND_ASSET_PATHS = {
+  hermesIconPng: "assets/hermes/hermes-1024.png",
+  hermesWindowsIconIco: "assets/hermes/hermes-windows.ico",
+  hermesWebFaviconIco: "assets/hermes/hermes-web-favicon.ico",
+  hermesWebFavicon16Png: "assets/hermes/hermes-web-favicon-16x16.png",
+  hermesWebFavicon32Png: "assets/hermes/hermes-web-favicon-32x32.png",
+  hermesWebAppleTouchIconPng: "assets/hermes/hermes-web-apple-touch-180.png",
+  hermesWebIcon192Png: "assets/hermes/hermes-web-icon-192x192.png",
+  hermesWebIcon512Png: "assets/hermes/hermes-web-icon-512x512.png",
+
   developmentIconComposerProject: "assets/dev/app-icon.icon",
   developmentIosIconPng: "assets/dev/blueprint-ios-1024.png",
   developmentUniversalIconPng: "assets/dev/blueprint-universal-1024.png",
@@ -37,7 +46,7 @@ export const BRAND_ASSET_PATHS = {
   developmentWebIcon512Png: "assets/dev/blueprint-web-icon-512x512.png",
 } as const;
 
-export type WebAssetBrand = "development" | "nightly" | "production";
+export type WebAssetBrand = "development" | "nightly" | "production" | "hermes";
 
 export const WEB_ASSET_CHANNELS = ["latest", "nightly"] as const;
 
@@ -62,6 +71,14 @@ const WEB_ICON_TARGET_FILENAMES = {
 } as const;
 
 const WEB_ICON_SOURCE_PATHS_BY_BRAND = {
+  hermes: {
+    faviconIco: BRAND_ASSET_PATHS.hermesWebFaviconIco,
+    favicon16Png: BRAND_ASSET_PATHS.hermesWebFavicon16Png,
+    favicon32Png: BRAND_ASSET_PATHS.hermesWebFavicon32Png,
+    appleTouchIconPng: BRAND_ASSET_PATHS.hermesWebAppleTouchIconPng,
+    icon192Png: BRAND_ASSET_PATHS.hermesWebIcon192Png,
+    icon512Png: BRAND_ASSET_PATHS.hermesWebIcon512Png,
+  },
   development: {
     faviconIco: BRAND_ASSET_PATHS.developmentWebFaviconIco,
     favicon16Png: BRAND_ASSET_PATHS.developmentWebFavicon16Png,

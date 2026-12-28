@@ -613,6 +613,15 @@ const CLIPBOARD_SCRIPT = rawAsset("preview/previewClipboard.raw.js");
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
+  // Set by the packaged Hermes Code. T3 Code never sets it and keeps every operation.
+  const packagedHermes = (yield* HostProcess.Environment).HERMES_CODE_PACKAGED === "1";
+  const refuseInPackagedHermes = (operation: string) => {
+    if (packagedHermes)
+      throw new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: `${operation} is turned off in Hermes Code.`,
+      });
+  };
   const host = { platform: yield* HostProcess.Platform, arch: yield* HostProcess.Architecture };
   const manager = yield* PreviewManager.PreviewManager;
   const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
@@ -785,7 +794,9 @@ const make = Effect.gen(function* () {
       });
   };
 
+  /** The one way to answer a page's dialog or sign-in, for agents and viewers alike. */
   const resolveDialog = async (tab: ServerTab, input: DialogResponse) => {
+    refuseInPackagedHermes("Answering browser dialogs");
     const dialog = tab.dialog;
     if (!dialog) throw new Error("No dialog is pending.");
     if (dialog.authChallengeId !== input.authChallengeId) {
@@ -3140,6 +3151,7 @@ const make = Effect.gen(function* () {
         );
       }
       case "recordingStop": {
+        refuseInPackagedHermes("Browser recording");
         if (
           !request.tabIdExplicit &&
           [...tabs.values()].filter(
@@ -3194,6 +3206,7 @@ const make = Effect.gen(function* () {
     }
     // Resolve dialogs outside the queue, with ownership checked, to unblock waiting clicks.
     if (request.operation === "dialog") {
+      refuseInPackagedHermes("Answering browser dialogs");
       if (tab.control.controller !== null)
         throw new BrowserControlInterrupted({
           message: "A human controls this tab.",
@@ -3412,6 +3425,7 @@ const make = Effect.gen(function* () {
       case "waitFor":
         return ServerBrowserPage.waitFor(tab.page, input as PreviewAutomationWaitForInput);
       case "recordingStart": {
+        refuseInPackagedHermes("Browser recording");
         const recording = await startRecording(tab);
         return { tabId: tab.tabId, recording: true, startedAt: recording.startedAt };
       }

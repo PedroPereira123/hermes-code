@@ -1666,7 +1666,7 @@ it.live.each([
           new WebSocket(
             `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`,
             {
-              origin: "t3code://app",
+              origin: "hermes-code://app",
             },
           ),
       ),

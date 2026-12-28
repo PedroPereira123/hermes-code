@@ -1,6 +1,6 @@
 import { resolveLocale } from "@t3tools/client-runtime/locales";
 import * as Effect from "effect/Effect";
-import { initializeGT, setLocale } from "gt-i18n";
+import { initializeGT, m as translate, setLocale } from "gt-i18n";
 
 import * as ElectronApp from "../electron/ElectronApp.ts";
 
@@ -10,7 +10,15 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
  * listener after each switch to a different UI language. Import both from here, not from
  * gt-i18n: this module sets GT up, so English renders before a language is applied.
  */
-export { m, onLocaleChange } from "gt-i18n";
+export { onLocaleChange } from "gt-i18n";
+
+/** The catalogs are the official app's, in every language; only the product name differs here. */
+export const m: typeof translate = (...args) => {
+  const text = translate(...args);
+  return (
+    typeof text === "string" ? text.replaceAll("T3 Code", "Hermes Code") : text
+  ) as ReturnType<typeof translate>;
+};
 
 const DEFAULT_LOCALE = "en";
 

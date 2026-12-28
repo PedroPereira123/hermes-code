@@ -489,6 +489,11 @@ const dependencies = Layer.mergeAll(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 const layer = ServerBrowser.layer.pipe(Layer.provideMerge(dependencies));
+/** The server as the packaged Hermes Code starts it. */
+const packagedHermesLayer = ServerBrowser.layer.pipe(
+  Layer.provideMerge(dependencies),
+  Layer.provide(Layer.succeed(HostProcess.Environment, { HERMES_CODE_PACKAGED: "1" })),
+);
 const ready = Effect.gen(function* () {
   const browser = yield* ServerBrowser.ServerBrowser;
   const broker = yield* Broker.PreviewAutomationBroker;
@@ -2663,6 +2668,105 @@ it.effect("an HTTP Basic challenge asks for credentials and sends them to Chromi
       );
     }),
   ).pipe(Effect.provide(layer)),
+);
+
+it.effect("packaged Hermes refuses recordings and keeps the tab usable", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const contextCount = contexts.length;
+      for (const operation of ["recordingStart", "recordingStop"] as const) {
+        const refused = yield* broker
+          .invoke<void>({ scope, tabId, operation, input: {} })
+          .pipe(Effect.flip);
+        expect(refused).toMatchObject({ _tag: "PreviewAutomationExecutionError" });
+        expect(refused.message).toContain("Hermes Code");
+      }
+      // Nothing was captured and no encoder page was opened.
+      expect(contexts).toHaveLength(contextCount);
+      expect(contexts[0]!.sessions[0]!.send).not.toHaveBeenCalledWith(
+        "Page.startScreencast",
+        expect.anything(),
+      );
+      yield* broker.invoke({
+        scope,
+        tabId,
+        operation: "navigate",
+        input: { url: "http://localhost:5173" },
+      });
+      expect(contexts[0]!.page.goto).toHaveBeenCalledTimes(1);
+    }),
+  ).pipe(Effect.provide(packagedHermesLayer)),
+);
+
+it.effect("packaged Hermes answers no page dialog, for an agent or for the person watching", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, browser, tabId } = yield* ready;
+      const page = contexts[0]!.page;
+      const dialog = {
+        type: () => "confirm",
+        message: () => "Delete row?",
+        defaultValue: () => "",
+        accept: vi.fn(async () => {}),
+        dismiss: vi.fn(async () => {}),
+      };
+      page.emit("dialog", dialog);
+      const readDialog = broker
+        .invoke<PreviewAutomationStatus>({ scope, tabId, operation: "status", input: {} })
+        .pipe(Effect.map((status) => status.dialog));
+
+      for (const accept of [true, false]) {
+        const refused = yield* broker
+          .invoke<void>({ scope, tabId, operation: "dialog", input: { accept } })
+          .pipe(Effect.flip);
+        expect(refused).toMatchObject({ _tag: "PreviewAutomationExecutionError" });
+        expect(refused.message).toContain("Hermes Code");
+      }
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* viewer.input({ type: "takeControl" });
+      yield* viewer.input({ type: "dialog", accept: true });
+      yield* viewer.input({ type: "dialog", accept: false });
+
+      expect(dialog.accept).not.toHaveBeenCalled();
+      expect(dialog.dismiss).not.toHaveBeenCalled();
+      // Still reported, so nobody mistakes the refusal for an answer.
+      expect(yield* readDialog).toMatchObject({ type: "confirm", message: "Delete row?" });
+
+      // Closing the tab is the way out.
+      yield* viewer.input({ type: "releaseControl" });
+      const manager = yield* Manager.PreviewManager;
+      yield* manager.close({ threadId: scope.thread.threadId, tabId });
+      yield* Effect.promise(() => vi.waitFor(() => expect(page.close).toHaveBeenCalled()));
+    }),
+  ).pipe(Effect.provide(packagedHermesLayer)),
+);
+
+it.effect("packaged Hermes sends no credentials to an HTTP sign-in", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, browser, tabId } = yield* ready;
+      const session = contexts[0]!.sessions[0]!;
+      session.emit("Fetch.authRequired", basicChallenge);
+      const pending = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        tabId,
+        operation: "status",
+        input: {},
+      });
+      expect(pending.dialog).toMatchObject({ type: "auth" });
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* viewer.input({ type: "takeControl" });
+      yield* viewer.input({
+        type: "dialog",
+        accept: true,
+        authChallengeId: pending.dialog?.authChallengeId,
+        username: "tester",
+        password: "synthetic",
+      });
+      expect(session.send).not.toHaveBeenCalledWith("Fetch.continueWithAuth", expect.anything());
+    }),
+  ).pipe(Effect.provide(packagedHermesLayer)),
 );
 
 it.effect("closing a tab with an unsaved-changes guard still closes it", () =>

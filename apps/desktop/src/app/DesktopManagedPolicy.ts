@@ -10,6 +10,7 @@ import {
   ManagedPolicyFileError,
   readManagedPolicy,
 } from "@t3tools/shared/managedPolicyFile";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -44,9 +45,11 @@ const layerSystemHttpClient = FetchHttpClient.layer.pipe(
 export const layer = Layer.effect(
   DesktopManagedPolicy,
   Effect.gen(function* () {
-    const { platform } = yield* DesktopEnvironment.DesktopEnvironment;
+    const { platform, baseDir } = yield* DesktopEnvironment.DesktopEnvironment;
     const read = yield* Effect.cached(
       readManagedPolicy(platform).pipe(
+        // It keeps a copy of a remote policy below the home folder, in the official app's.
+        Effect.provideService(HostProcess.HomeDirectory, baseDir),
         Effect.provideContext(
           yield* Effect.context<Effect.Services<ReturnType<typeof readManagedPolicy>>>(),
         ),

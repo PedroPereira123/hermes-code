@@ -1,0 +1,208 @@
+// oxlint-disable effecttsgo/node-builtin-import -- The profile guard runs before any Effect runtime; these tests use the real file system.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+
+import {
+  HERMES_HOME_MARKER,
+  HermesProfileRefusedError,
+  prepareHermesProfile,
+} from "./HermesProfile.ts";
+
+let root: string;
+let home: string;
+let appData: string;
+
+beforeEach(() => {
+  root = NodeFS.realpathSync.native(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hermes-profile-")),
+  );
+  home = NodePath.join(root, "person");
+  appData = NodePath.join(home, "AppData", "Roaming");
+  NodeFS.mkdirSync(appData, { recursive: true });
+});
+afterEach(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+
+const prepare = (env: NodeJS.ProcessEnv = {}, development = false) => {
+  const merged: NodeJS.ProcessEnv = { APPDATA: appData, ...env };
+  const profile = prepareHermesProfile({
+    env: merged,
+    homeDirectory: home,
+    platform: process.platform,
+    development,
+  });
+  return { profile, env: merged };
+};
+
+/** Every entry below `directory`, with its size and time, to prove nothing changed. */
+const snapshot = (directory: string): ReadonlyArray<string> =>
+  NodeFS.readdirSync(directory, { recursive: true, encoding: "utf8" })
+    .sort()
+    .map((name) => {
+      const info = NodeFS.lstatSync(NodePath.join(directory, name));
+      return `${name} ${info.size} ${info.mtimeMs}`;
+    });
+
+const seedOfficial = (directory: string) => {
+  NodeFS.mkdirSync(NodePath.join(directory, "userdata"), { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(directory, "userdata", "statev2.sqlite"), "official");
+};
+
+describe("prepareHermesProfile", () => {
+  it("uses one Hermes home for the state, the Electron profile and temporary files", () => {
+    const { profile, env } = prepare();
+    const expected = NodePath.join(home, ".hermes-code");
+    expect(profile).toEqual({
+      home: expected,
+      userData: NodePath.join(expected, "electron", "profile"),
+    });
+    expect(NodeFS.existsSync(NodePath.join(expected, HERMES_HOME_MARKER))).toBe(true);
+    expect(env.T3CODE_HOME).toBe(expected);
+    if (process.platform === "win32") {
+      expect(env.TEMP).toBe(NodePath.join(expected, "tmp"));
+      expect(env.TMP).toBe(env.TEMP);
+      expect(NodeFS.existsSync(env.TEMP!)).toBe(true);
+    }
+  });
+
+  it("ignores every setting inherited from the official app", () => {
+    const { env } = prepare({
+      T3CODE_HOME: NodePath.join(home, ".t3"),
+      T3CODE_PORT: "3773",
+      t3code_host: "0.0.0.0",
+      T3_BOOT_SERVICE_UNIT: "t3code.service",
+      T3CODE_TELEMETRY_ENABLED: "true",
+      T3CODE_DISABLE_AUTO_UPDATE: "false",
+      VITE_DEV_SERVER_URL: "http://localhost:5733",
+      PATH: "kept",
+    });
+    expect(env.T3CODE_HOME).toBe(NodePath.join(home, ".hermes-code"));
+    expect(env.T3CODE_TELEMETRY_ENABLED).toBe("false");
+    expect(env.T3CODE_DISABLE_AUTO_UPDATE).toBe("true");
+    // The server reads this to keep unfinished browser operations out of use.
+    expect(env.HERMES_CODE_PACKAGED).toBe("1");
+    expect(env.PATH).toBe("kept");
+    for (const name of [
+      "T3CODE_PORT",
+      "t3code_host",
+      "T3_BOOT_SERVICE_UNIT",
+      "VITE_DEV_SERVER_URL",
+    ])
+      expect(env).not.toHaveProperty(name);
+  });
+
+  it("leaves populated official locations untouched on the first start", () => {
+    seedOfficial(NodePath.join(home, ".t3"));
+    for (const name of ["t3code", "t3code-v2", "T3 Code (Alpha)"])
+      seedOfficial(NodePath.join(appData, name));
+    const before = [snapshot(NodePath.join(home, ".t3")), snapshot(appData)];
+    prepare();
+    expect([snapshot(NodePath.join(home, ".t3")), snapshot(appData)]).toEqual(before);
+  });
+
+  it("starts again from a home it created, and accepts an empty configured folder", () => {
+    const configured = NodePath.join(root, "volume");
+    NodeFS.mkdirSync(configured);
+    prepare({ HERMES_CODE_HOME: configured });
+    NodeFS.writeFileSync(NodePath.join(configured, "kept"), "1");
+    const { profile, env } = prepare({ HERMES_CODE_HOME: configured });
+    expect(profile.home).toBe(configured);
+    // A Hermes started from a Hermes terminal inherits its own home, not an official one.
+    expect(prepare({ ...env, HERMES_CODE_HOME: configured }).profile.home).toBe(configured);
+  });
+
+  const refused = (env: NodeJS.ProcessEnv, reason: string) => {
+    try {
+      prepare(env);
+    } catch (error) {
+      expect(error).toBeInstanceOf(HermesProfileRefusedError);
+      expect((error as HermesProfileRefusedError).reason).toBe(reason);
+      // The warning may be copied into a report, so it never names a private folder.
+      expect((error as Error).message).not.toContain(root);
+      return;
+    }
+    throw new Error("The folder was accepted.");
+  };
+
+  it("refuses the official folders, what is inside them and what contains them", () => {
+    seedOfficial(NodePath.join(home, ".t3"));
+    const before = snapshot(root);
+    for (const folder of [
+      NodePath.join(home, ".t3"),
+      NodePath.join(home, ".t3") + NodePath.sep,
+      NodePath.join(home, "x", "..", ".t3"),
+      NodePath.join(home, ".t3", "userdata", "hermes"),
+      home,
+      NodePath.join(appData, "t3code-v2"),
+      NodePath.join(appData, "T3 Code (Beta)"),
+    ])
+      refused({ HERMES_CODE_HOME: folder }, "official-folder");
+    if (process.platform === "win32")
+      refused({ HERMES_CODE_HOME: NodePath.join(home, ".T3") }, "official-folder");
+    expect(snapshot(root)).toEqual(before);
+  });
+
+  it("refuses a custom official home named by an inherited setting", () => {
+    const custom = NodePath.join(root, "custom");
+    seedOfficial(custom);
+    refused(
+      { T3CODE_HOME: custom, HERMES_CODE_HOME: NodePath.join(custom, "hermes") },
+      "official-folder",
+    );
+    refused({ T3CODE_HOME: custom, HERMES_CODE_HOME: custom }, "unknown-folder");
+  });
+
+  it("refuses a folder in use that Hermes did not create", () => {
+    const other = NodePath.join(root, "other");
+    seedOfficial(other);
+    const before = snapshot(root);
+    refused({ HERMES_CODE_HOME: other }, "unknown-folder");
+    expect(snapshot(root)).toEqual(before);
+  });
+
+  it("refuses a relative folder", () => {
+    refused({ HERMES_CODE_HOME: "hermes" }, "relative-folder");
+  });
+
+  it("refuses links that lead to the official folder", () => {
+    const official = NodePath.join(home, ".t3");
+    seedOfficial(official);
+    const link = NodePath.join(root, "link");
+    NodeFS.symlinkSync(official, link, "junction");
+    refused({ HERMES_CODE_HOME: link }, "official-folder");
+    refused({ HERMES_CODE_HOME: NodePath.join(link, "new") }, "official-folder");
+    // The default home itself can be the link.
+    NodeFS.symlinkSync(official, NodePath.join(home, ".hermes-code"), "junction");
+    refused({}, "official-folder");
+  });
+
+  it("refuses a managed folder redirected out of the Hermes home", () => {
+    const official = NodePath.join(home, ".t3");
+    seedOfficial(official);
+    const { profile } = prepare();
+    NodeFS.symlinkSync(
+      NodePath.join(official, "userdata"),
+      NodePath.join(profile.home, "userdata"),
+      "junction",
+    );
+    refused({}, "redirected-folder");
+  });
+
+  it("refuses when the home cannot be created", () => {
+    const file = NodePath.join(root, "file");
+    NodeFS.writeFileSync(file, "");
+    refused({ HERMES_CODE_HOME: NodePath.join(file, "home") }, "unavailable-folder");
+  });
+
+  it("keeps the development runner's settings", () => {
+    const worktree = NodePath.join(root, "worktree-home");
+    const { profile, env } = prepare(
+      { T3CODE_HOME: worktree, T3CODE_PORT: "13773", VITE_DEV_SERVER_URL: "http://localhost:5733" },
+      true,
+    );
+    expect(profile.home).toBe(worktree);
+    expect(env.T3CODE_PORT).toBe("13773");
+    expect(env.VITE_DEV_SERVER_URL).toBe("http://localhost:5733");
+  });
+});

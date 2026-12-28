@@ -140,7 +140,7 @@ const pullRequestView = {
 };
 
 const pairingUrl = "https://vps.example.com/pair#token=ABC123";
-const pairLink = `t3code://pair?pairingUrl=${encodeURIComponent(pairingUrl)}`;
+const pairLink = `hermes-code://pair?pairingUrl=${encodeURIComponent(pairingUrl)}`;
 
 function setup() {
   vi.clearAllMocks();
@@ -265,13 +265,20 @@ it("adds the backend from a pairing link after the user confirms its host", asyn
   expect(state.navigate).not.toHaveBeenCalled();
 });
 
+it("ignores a pairing link of the official app", async () => {
+  setup();
+  await using _coordinator = await mount(pairLink.replace("hermes-code:", "t3code:"), pairLink);
+  await vi.waitFor(() => expect(state.connectPairing).toHaveBeenCalled());
+  expect(state.confirm).toHaveBeenCalledTimes(1);
+});
+
 it("does not spend the pairing token when the user declines", async () => {
   setup();
   const otherPairingUrl = "https://other.example.com/pair#token=XYZ789";
   state.confirm.mockResolvedValueOnce(false);
   await using _coordinator = await mount(
     pairLink,
-    `t3code://pair?pairingUrl=${encodeURIComponent(otherPairingUrl)}`,
+    `hermes-code://pair?pairingUrl=${encodeURIComponent(otherPairingUrl)}`,
   );
   await vi.waitFor(() => expect(state.connectPairing).toHaveBeenCalled());
   expect(state.confirm).toHaveBeenCalledTimes(2);
