@@ -726,19 +726,37 @@ function loggedAbout(text: string): string {
 }
 
 /** The commands of the server's last browser connection that the app's tab left without an answer. */
-function unansweredByTab(): string {
+function printTabProtocol(moment: string) {
   const logs = NodePath.join(hermesHome, "userdata", "logs");
-  const text = NodeFS.readdirSync(logs, { recursive: true, encoding: "utf8" })
-    .filter((name) => NodePath.basename(name).startsWith("server-child"))
-    .map((name) => NodeFS.readFileSync(NodePath.join(logs, name), "utf8"))
-    .join("\n");
-  const last = text.slice(text.lastIndexOf('"method":"Browser.getVersion"') - 200);
+  const files = NodeFS.readdirSync(logs, { recursive: true, encoding: "utf8" })
+    .map((name) => NodePath.join(logs, name))
+    .filter((path) => NodeFS.statSync(path).isFile());
+  const read = (path: string) =>
+    NodeFS.readFileSync(path, "utf8").replaceAll('\\"', '"').replaceAll("\\n", "\n");
+  const child = files.filter((path) => NodePath.basename(path).startsWith("server-child"));
+  const text = child.map(read).join("\n");
+  const last = text.slice(Math.max(0, text.lastIndexOf('"method":"Browser.getVersion"') - 200));
   const lines = last.split("\n").filter((line) => /SEND|RECV/.test(line));
   const idOf = (line: string) => /"id":(\d+)/.exec(line)?.[1];
   const answered = new Set(lines.filter((line) => line.includes("RECV")).map(idOf));
   const pending = lines.filter((line) => line.includes("SEND") && !answered.has(idOf(line)));
-  const short = (list: ReadonlyArray<string>) => list.map((line) => line.slice(0, 400)).join("\n");
-  return `unanswered:\n${short(pending)}\nlast lines:\n${short(lines.slice(-40))}`;
+  const print = (title: string, list: ReadonlyArray<string>) => {
+    for (const line of list) console.log(`DIAG ${moment} ${title}: ${clean(line).slice(0, 500)}`);
+  };
+  print(
+    "file",
+    files.map((path) => `${NodePath.basename(path)} ${NodeFS.statSync(path).size}`),
+  );
+  print("unanswered", pending);
+  print("first", lines.slice(0, 40));
+  print("last", lines.slice(-40));
+  if (lines.length === 0) print("tail", text.split("\n").slice(-40));
+  print(
+    "channel",
+    files
+      .flatMap((path) => read(path).split("\n"))
+      .filter((line) => /desktop browser (command|channel)/.test(line)),
+  );
 }
 
 async function proveBackups() {
@@ -940,6 +958,17 @@ async function proveBrowserBarrier() {
       await capture(running, "07-browser-panel");
       return `target type ${target.type}`;
     });
+    // Temporary: whether the attacks below are what makes the tab stop answering.
+    const { sessions: early } = await running.rpc.call(WS_METHODS.previewList, { threadId });
+    await connectViewer(running.httpBaseUrl, running.token, { threadId, tabId: early[0].tabId })
+      .then((viewer) => {
+        console.log("DIAG early viewer: accepted");
+        viewer.close();
+      })
+      .catch((error: unknown) => {
+        console.log(`DIAG early viewer: ${String(error)}`);
+        printTabProtocol("early");
+      });
     if (!guest) return;
     const page = guest;
 
@@ -1023,7 +1052,9 @@ async function proveBrowserBarrier() {
         await page.evaluate(`void (window.location.href = ${JSON.stringify(address)})`);
         await sleep(2_000);
         const { frameTree } = await page.send("Page.getFrameTree");
-        return frameTree.frame.unreachableUrl === undefined ? "loaded" : "refused";
+        // A refused address either shows an error page or leaves the page that was there.
+        const { url, unreachableUrl } = frameTree.frame;
+        return url.startsWith(address) && unreachableUrl === undefined ? "loaded" : "refused";
       };
       const portOf = (origin: string) => new URL(origin).port;
       try {
@@ -1102,7 +1133,8 @@ async function proveBrowserBarrier() {
         threadId,
         tabId,
       }).catch((error: unknown) => {
-        throw new Error(`${String(error)}\n${loggedAbout("browser failed to start")}\n${unansweredByTab()}`);
+        printTabProtocol("late");
+        throw new Error(`${String(error)}\n${loggedAbout("browser failed to start")}`);
       });
       try {
         viewer.send({ type: "takeControl" });
