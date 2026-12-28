@@ -19,13 +19,12 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import { chromium, type BrowserContext } from "playwright-core";
 
-import { temporaryDirectory } from "./HermesTestSupport.ts";
+import { BUILT_SERVER, temporaryDirectory } from "./HermesTestSupport.ts";
 import {
   assertPreviewAutomationUrlAllowed,
   installPreviewOriginGuard,
 } from "./previewOriginGuard.ts";
 
-const BIN = NodePath.resolve(import.meta.dirname, "../../dist/bin.mjs");
 const SYSTEM_VARIABLES = [
   "PATH",
   "Path",
@@ -60,6 +59,7 @@ function isolatedEnvironment(host: NodeJS.ProcessEnv, base: string): Record<stri
   for (const directory of [profile, temporary]) NodeFS.mkdirSync(directory, { recursive: true });
   return {
     ...Object.fromEntries(system),
+    ...BUILT_SERVER.environment,
     T3CODE_HOME: base,
     T3CODE_TELEMETRY_ENABLED: "false",
     T3CODE_DISABLE_AUTO_UPDATE: "true",
@@ -97,7 +97,7 @@ const startServer = Effect.fn("startServer")(function* (base: string) {
   const environment = isolatedEnvironment(yield* HostProcess.Environment, base);
   const bootstrap = NodeCrypto.randomBytes(32).toString("hex");
   const version = yield* Effect.sync(() =>
-    NodeChildProcess.execFileSync(process.execPath, [BIN, "--version"], {
+    NodeChildProcess.execFileSync(BUILT_SERVER.executable, [BUILT_SERVER.entry, "--version"], {
       encoding: "utf8",
       env: environment,
       windowsHide: true,
@@ -108,8 +108,8 @@ const startServer = Effect.fn("startServer")(function* (base: string) {
   const server = yield* Effect.acquireRelease(
     Effect.sync(() => {
       const child = NodeChildProcess.spawn(
-        process.execPath,
-        [BIN, "start", "--bootstrap-fd", "3"],
+        BUILT_SERVER.executable,
+        [BUILT_SERVER.entry, "start", "--bootstrap-fd", "3"],
         {
           cwd: base,
           // A supervised server also stops over IPC, the one clean stop that Windows offers.
@@ -340,7 +340,7 @@ async function guardedPage(context: BrowserContext, port: number) {
 
 // The regression shards run this folder without a build. The Hermes job builds first, and its
 // summary fails when nothing here passes.
-describe.skipIf(!NodeFS.existsSync(BIN))("BY-11 barrier in a real browser", () => {
+describe.skipIf(!BUILT_SERVER.exists())("BY-11 barrier in a real browser", () => {
   it.effect("keeps a signed-in preview from approving a delivery on the control plane", () =>
     Effect.gen(function* () {
       const server = yield* startServer(yield* temporaryDirectory);

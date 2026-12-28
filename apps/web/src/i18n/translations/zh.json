@@ -6533,6 +6533,7 @@
   "ce9a4284583ec40b": "New project",
   "6a316e183377bb3c": ["Project progress: ", { "i": 1, "v": "v" }],
   "c1f1b1bed853800f": "Hermes project management",
+  "f9a992e0c676572c": "Hermes Code 是 T3 Code 的非官方分支，仅供个人使用。它与 T3 Tools 没有关联，也未获得其认可。",
   "87b25f48eefda8e8": [["label"], " 引用的文件"],
   "273e9c279bcc27f2": [["label"], " 的更早一次检查"],
   "61c4f0fa4219bc98": ["返回 ", ["label"], " 的最新检查"],

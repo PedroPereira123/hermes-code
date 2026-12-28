@@ -21,6 +21,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 
 import {
+  BUILT_SERVER,
   makeClient,
   openHermes,
   sha256,
@@ -28,7 +29,6 @@ import {
   tryLockInOtherProcess,
 } from "./HermesTestSupport.ts";
 
-const BIN = NodePath.resolve(import.meta.dirname, "../../dist/bin.mjs");
 const INGEST_MARKER = "HERMES_INGEST_IN_TX";
 const SYSTEM_VARIABLES = [
   "PATH",
@@ -83,6 +83,7 @@ function isolatedEnvironment(
   for (const directory of [profile, temporary]) NodeFS.mkdirSync(directory, { recursive: true });
   return {
     ...Object.fromEntries(system),
+    ...BUILT_SERVER.environment,
     T3CODE_HOME: base,
     T3CODE_TELEMETRY_ENABLED: "false",
     T3CODE_DISABLE_AUTO_UPDATE: "true",
@@ -120,7 +121,7 @@ const spawnServer = Effect.fn("spawnServer")(function* (
   const environment = isolatedEnvironment(yield* HostProcess.Environment, base, extra);
   const bootstrap = NodeCrypto.randomBytes(32).toString("hex");
   const version = yield* Effect.sync(() =>
-    NodeChildProcess.execFileSync(process.execPath, [BIN, "--version"], {
+    NodeChildProcess.execFileSync(BUILT_SERVER.executable, [BUILT_SERVER.entry, "--version"], {
       encoding: "utf8",
       env: environment,
       windowsHide: true,
@@ -131,8 +132,8 @@ const spawnServer = Effect.fn("spawnServer")(function* (
   return yield* Effect.acquireRelease(
     Effect.sync(() => {
       const child = NodeChildProcess.spawn(
-        process.execPath,
-        [BIN, "start", "--bootstrap-fd", "3"],
+        BUILT_SERVER.executable,
+        [BUILT_SERVER.entry, "start", "--bootstrap-fd", "3"],
         {
           cwd: base,
           // A supervised server also stops over IPC, the one clean stop that Windows offers.
@@ -406,7 +407,7 @@ const percentile = (sorted: ReadonlyArray<number>, share: number) =>
 
 // The regression shards run this folder without a build. The Hermes job builds first, and its
 // summary fails when nothing here passes.
-describe.skipIf(!NodeFS.existsSync(BIN))("built server", () => {
+describe.skipIf(!BUILT_SERVER.exists())("built server", () => {
   it.effect("NB-01 serves Hermes and T3 over one authenticated socket, and stops cleanly", () =>
     Effect.gen(function* () {
       const base = yield* temporaryDirectory;

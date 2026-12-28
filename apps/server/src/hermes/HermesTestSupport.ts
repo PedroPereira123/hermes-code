@@ -10,6 +10,7 @@ import * as NodeURL from "node:url";
 import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import type { HERMES_WS_METHODS } from "@t3tools/contracts/hermesRpc";
 import type { ClockPort } from "@t3tools/hermes-core/ports";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 
 import {
@@ -24,6 +25,29 @@ import { EMPTY_T4_CAPTURE, type ObserveT4 } from "./hermesT4Observer.ts";
 import { openHermesDatabase, type ReconcileLinks } from "./HermesSqlite.ts";
 
 export const NOW = "2026-01-02T03:04:05.000Z";
+
+const host = HostProcess.Environment.defaultValue();
+
+/**
+ * The built server that the integration tests start. The packaging job points these at an installed
+ * Hermes Code, whose executable runs the server inside `server.asar` as Node.
+ */
+export const BUILT_SERVER = {
+  entry:
+    host.HERMES_TEST_SERVER_ENTRY ?? NodePath.resolve(import.meta.dirname, "../../dist/bin.mjs"),
+  executable: host.HERMES_TEST_SERVER_EXECUTABLE ?? process.execPath,
+  environment: host.HERMES_TEST_SERVER_EXECUTABLE
+    ? { ELECTRON_RUN_AS_NODE: "1", HERMES_CODE_PACKAGED: "1" }
+    : {},
+  // Plain Node cannot look inside the archive; the packaging job fails if the server never starts.
+  exists: () =>
+    host.HERMES_TEST_SERVER_EXECUTABLE !== undefined || NodeFS.existsSync(BUILT_SERVER.entry),
+} as {
+  readonly entry: string;
+  readonly executable: string;
+  readonly environment: Readonly<Record<string, string>>;
+  readonly exists: () => boolean;
+};
 
 /** Lets a briefing test send to a local thread without standing up T3. */
 export const TEST_OBSERVE_T4: ObserveT4 = {

@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
@@ -24,12 +25,14 @@ beforeEach(() => {
 });
 afterEach(() => NodeFS.rmSync(root, { recursive: true, force: true }));
 
+const platform = HostProcess.Platform.defaultValue();
+
 const prepare = (env: NodeJS.ProcessEnv = {}, development = false) => {
-  const merged: NodeJS.ProcessEnv = { APPDATA: appData, ...env };
+  const merged: NodeJS.ProcessEnv = { APPDATA: appData, XDG_CONFIG_HOME: appData, ...env };
   const profile = prepareHermesProfile({
     env: merged,
     homeDirectory: home,
-    platform: process.platform,
+    platform,
     development,
   });
   return { profile, env: merged };
@@ -59,7 +62,7 @@ describe("prepareHermesProfile", () => {
     });
     expect(NodeFS.existsSync(NodePath.join(expected, HERMES_HOME_MARKER))).toBe(true);
     expect(env.T3CODE_HOME).toBe(expected);
-    if (process.platform === "win32") {
+    if (platform === "win32") {
       expect(env.TEMP).toBe(NodePath.join(expected, "tmp"));
       expect(env.TMP).toBe(env.TEMP);
       expect(NodeFS.existsSync(env.TEMP!)).toBe(true);
@@ -138,7 +141,7 @@ describe("prepareHermesProfile", () => {
       NodePath.join(appData, "T3 Code (Beta)"),
     ])
       refused({ HERMES_CODE_HOME: folder }, "official-folder");
-    if (process.platform === "win32")
+    if (platform === "win32")
       refused({ HERMES_CODE_HOME: NodePath.join(home, ".T3") }, "official-folder");
     expect(snapshot(root)).toEqual(before);
   });

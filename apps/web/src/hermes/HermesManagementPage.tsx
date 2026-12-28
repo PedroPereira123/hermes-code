@@ -572,6 +572,15 @@ export function HermesManagementPage({
         <div className="shrink-0 border-b border-border px-5 py-2.5 sm:px-6">
           <div className="mx-auto w-full max-w-6xl">
             <SecurityBanner />
+            <p
+              className="mt-1.5 text-muted-foreground text-xs"
+              data-testid="hermes-unofficial-notice"
+            >
+              <T>
+                Hermes Code is an unofficial fork of T3 Code for personal use. It is not affiliated
+                with or endorsed by T3 Tools.
+              </T>
+            </p>
           </div>
         </div>
         <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">

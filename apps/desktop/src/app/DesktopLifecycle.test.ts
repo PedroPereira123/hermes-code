@@ -272,7 +272,7 @@ describe("DesktopLifecycle", () => {
         Effect.provideService(HostProcess.Arguments, [
           "/opt/T3 Code/t3code",
           "--no-sandbox",
-          "T3CODE://pair?token=spent",
+          "HERMES-CODE://pair?token=spent",
           "hermes-code://new?prompt=hello",
         ]),
       );

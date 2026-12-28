@@ -6740,6 +6740,7 @@
   "ce9a4284583ec40b": "New project",
   "6a316e183377bb3c": ["Project progress: ", { "i": 1, "v": "v" }],
   "c1f1b1bed853800f": "Hermes project management",
+  "f9a992e0c676572c": "Hermes Code는 개인용으로 만든 T3 Code의 비공식 포크입니다. T3 Tools와 제휴 관계가 없으며 T3 Tools의 승인을 받지 않았습니다.",
   "87b25f48eefda8e8": [["label"], "의 참조 파일"],
   "273e9c279bcc27f2": [["label"], "의 이전 검사"],
   "61c4f0fa4219bc98": [["label"], "의 최신 검사로 돌아가기"],

@@ -1,6 +1,6 @@
 import { resolveLocale } from "@t3tools/client-runtime/locales";
 import * as Effect from "effect/Effect";
-import { initializeGT, m as translate, setLocale } from "gt-i18n";
+import { initializeGT, m as translate, setLocale, type M } from "gt-i18n";
 
 import * as ElectronApp from "../electron/ElectronApp.ts";
 
@@ -13,12 +13,8 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
 export { onLocaleChange } from "gt-i18n";
 
 /** The catalogs are the official app's, in every language; only the product name differs here. */
-export const m: typeof translate = (...args) => {
-  const text = translate(...args);
-  return (
-    typeof text === "string" ? text.replaceAll("T3 Code", "Hermes Code") : text
-  ) as ReturnType<typeof translate>;
-};
+export const m = ((message, values) =>
+  translate(message, values)?.replaceAll("T3 Code", "Hermes Code")) as M;
 
 const DEFAULT_LOCALE = "en";
 

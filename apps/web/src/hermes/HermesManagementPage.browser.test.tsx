@@ -789,6 +789,13 @@ describe("Hermes page states", () => {
     await expect.element(screen.getByTestId("hermes-empty-panel")).toBeVisible();
   });
 
+  it("says that this is not the official product, in the reader's language", async () => {
+    await using screen = await renderWith(fakeHermes().client, "pt-BR");
+    const notice = screen.getByTestId("hermes-unofficial-notice");
+    await expect.element(notice).toBeVisible();
+    await expect.element(notice).toMatchTextContent("derivação não oficial do T3 Code");
+  });
+
   it("creates the first project from the empty state and opens its roadmap", async () => {
     const hermes = fakeHermes();
     await using screen = await renderWith(hermes.client);

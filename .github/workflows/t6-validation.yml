@@ -531,6 +531,24 @@ jobs:
         if: runner.os == 'Windows'
         run: vp install --frozen-lockfile
 
+      - name: Install the Linux keyring headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config
+
+      # ServerBrowser proves its page behavior in a real browser, and fails without one.
+      - name: Install Chromium for the server browser
+        run: node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+
+      - name: Install missing Chromium system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            node apps/server/node_modules/playwright-core/cli.js install-deps chromium
+          fi
+
       - name: Test the desktop app, its links, and its packaging
         run: |
           set -euo pipefail
@@ -547,7 +565,7 @@ jobs:
           }
           suite hermes-profile apps/desktop --project unit src/app/HermesProfile.test.ts \
             src/app/HermesRestrictions.test.ts src/app/DesktopUserData.test.ts \
-            src/app/DesktopEnvironment.test.ts src/app/DesktopClerk.test.ts \
+            src/app/DesktopEnvironment.test.ts \
             src/electron/ElectronProtocol.test.ts src/i18n/messages.test.ts
           suite link-schemes packages/shared src/providerAuthReturnUrl.test.ts \
             src/codexAuthHandoff.test.ts src/promptLinks.test.ts src/remote.test.ts

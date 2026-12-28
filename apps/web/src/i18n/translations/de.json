@@ -7641,6 +7641,7 @@
   "ce9a4284583ec40b": "New project",
   "6a316e183377bb3c": ["Project progress: ", { "i": 1, "v": "v" }],
   "c1f1b1bed853800f": "Hermes project management",
+  "f9a992e0c676572c": "Hermes Code ist ein inoffizieller Fork von T3 Code für den persönlichen Gebrauch. Er steht in keiner Verbindung zu T3 Tools und wird nicht von T3 Tools unterstützt.",
   "87b25f48eefda8e8": ["Referenzierte Dateien von ", ["label"]],
   "273e9c279bcc27f2": ["Frühere Prüfung von ", ["label"]],
   "61c4f0fa4219bc98": ["Zurück zur letzten Prüfung von ", ["label"]],

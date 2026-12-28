@@ -18,9 +18,14 @@ import { HERMES_WS_METHODS } from "@t3tools/contracts/hermesRpc";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 
-import { SECRETS, dumpRows, fingerprint, temporaryDirectory } from "./HermesTestSupport.ts";
+import {
+  BUILT_SERVER,
+  SECRETS,
+  dumpRows,
+  fingerprint,
+  temporaryDirectory,
+} from "./HermesTestSupport.ts";
 
-const BIN = NodePath.resolve(import.meta.dirname, "../../dist/bin.mjs");
 const SYSTEM_VARIABLES = [
   "PATH",
   "Path",
@@ -91,6 +96,7 @@ function isolatedEnvironment(host: NodeJS.ProcessEnv, base: string): Record<stri
   for (const directory of [profile, temporary]) NodeFS.mkdirSync(directory, { recursive: true });
   return {
     ...Object.fromEntries(system),
+    ...BUILT_SERVER.environment,
     T3CODE_HOME: base,
     T3CODE_TELEMETRY_ENABLED: "false",
     T3CODE_DISABLE_AUTO_UPDATE: "true",
@@ -125,7 +131,7 @@ const spawnServer = Effect.fn("spawnServer")(function* (base: string) {
   const environment = isolatedEnvironment(yield* HostProcess.Environment, base);
   const bootstrap = NodeCrypto.randomBytes(32).toString("hex");
   const version = yield* Effect.sync(() =>
-    NodeChildProcess.execFileSync(process.execPath, [BIN, "--version"], {
+    NodeChildProcess.execFileSync(BUILT_SERVER.executable, [BUILT_SERVER.entry, "--version"], {
       encoding: "utf8",
       env: environment,
       windowsHide: true,
@@ -136,8 +142,8 @@ const spawnServer = Effect.fn("spawnServer")(function* (base: string) {
   return yield* Effect.acquireRelease(
     Effect.sync(() => {
       const child = NodeChildProcess.spawn(
-        process.execPath,
-        [BIN, "start", "--bootstrap-fd", "3"],
+        BUILT_SERVER.executable,
+        [BUILT_SERVER.entry, "start", "--bootstrap-fd", "3"],
         {
           cwd: base,
           // A supervised server also stops over IPC, the one clean stop that Windows offers.
@@ -724,7 +730,7 @@ function checkT3Database(base: string) {
 
 // The regression shards run this folder without a build. The Hermes job builds first, and its
 // summary fails when nothing here passes.
-describe.skipIf(!NodeFS.existsSync(BIN))("built server, two runs", () => {
+describe.skipIf(!BUILT_SERVER.exists())("built server, two runs", () => {
   it.effect("A8 and A9 complete a project, restart, read it back, and restore it live", () =>
     Effect.gen(function* () {
       const base = yield* temporaryDirectory;

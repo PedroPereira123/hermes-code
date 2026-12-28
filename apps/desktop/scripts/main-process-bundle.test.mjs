@@ -139,6 +139,13 @@ it("loads the emitted packaged boot entry and backend cache preload", async () =
       });
     }
     const outputDirectory = NodePath.join(directory, "dist-electron");
+    // Outside Electron, plain Node finds this stand-in for the module that Electron provides.
+    const electron = NodePath.join(directory, "node_modules/electron");
+    await NodeFSP.mkdir(electron, { recursive: true });
+    await NodeFSP.writeFile(
+      NodePath.join(electron, "index.js"),
+      `exports.app = { isPackaged: true, setPath: (name, path) => console.error(name, path) };`,
+    );
     const fixture = `console.log(require('node:module').getCompileCacheDir() ? 'cached' : 'uncached');`;
     await NodeFSP.writeFile(NodePath.join(outputDirectory, "main.cjs"), fixture);
     await NodeFSP.writeFile(
@@ -159,6 +166,7 @@ it("loads the emitted packaged boot entry and backend cache preload", async () =
           env: {
             ...process.env,
             APPIMAGE: "",
+            HERMES_CODE_HOME: NodePath.join(directory, "hermes"),
             NODE_COMPILE_CACHE: undefined,
             NODE_DISABLE_COMPILE_CACHE: disabled ? "1" : undefined,
             XDG_CACHE_HOME: directory,

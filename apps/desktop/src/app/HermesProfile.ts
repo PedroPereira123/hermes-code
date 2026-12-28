@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Runs synchronously before Electron, the compile cache, or any Effect runtime touches the disk.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/extends-native-error -- Runs synchronously before Electron, the compile cache, or any Effect runtime touches the disk.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -59,6 +59,8 @@ export interface HermesProfile {
 
 const trimmed = (value: string | undefined) => value?.trim() || undefined;
 
+const isEntry = (path: string) => NodeFS.lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+
 /** `path` with the links of its existing part followed. */
 function canonical(path: string): string {
   const resolved = NodePath.resolve(path);
@@ -69,8 +71,7 @@ function canonical(path: string): string {
     } catch (error) {
       // A dangling link has an entry but no target, so it cannot be trusted.
       const code = (error as NodeJS.ErrnoException).code;
-      const dangling = NodeFS.lstatSync(current, { throwIfNoEntry: false }) !== undefined;
-      if (code !== "ENOENT" || dangling || current === NodePath.dirname(current))
+      if (code !== "ENOENT" || isEntry(current) || current === NodePath.dirname(current))
         throw new HermesProfileRefusedError("unavailable-folder", error);
       missing.unshift(NodePath.basename(current));
     }

@@ -40,7 +40,10 @@ export function summarize(paths: ReadonlyArray<string>) {
 }
 
 // GT generates opaque IDs. Add IDs here only alongside the reviewed Hermes source changes.
-const reviewedKeys: ReadonlySet<string> = new Set<string>();
+const reviewedKeys: ReadonlySet<string> = new Set<string>([
+  // HermesManagementPage: unofficial product notice.
+  "f9a992e0c676572c",
+]);
 const isCatalog = (value: unknown): value is Record<string, unknown> =>
   value !== null &&
   typeof value === "object" &&
