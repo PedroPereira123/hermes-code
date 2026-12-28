@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { openHermesDatabase } from "../../apps/server/src/hermes/HermesSqlite.ts";
 
 const PASSPHRASE = "seis lagartos cruzam a ponte 47";
+const RESTORE = ["restore", "--unprotected", "--backup", "bkp-1"];
 let home: string;
 let stateDir: string;
 
@@ -66,11 +67,11 @@ describe("t6-recover", () => {
       backups: ["bkp-1"],
       copies: [],
     });
-    expect(recover(["restore", "--home", home, "--backup", "bkp-1"])).toMatchObject({ status: 0 });
+    expect(recover([...RESTORE, "--home", home])).toMatchObject({ status: 0 });
     expect(live()).toContain("Antes");
     const { copies } = JSON.parse(recover(["list", "--home", home]).stdout);
     expect(copies).toHaveLength(1);
-    const returned = recover(["return", "--home", home, "--copy", copies[0]]);
+    const returned = recover(["return", "--unprotected", "--home", home, "--copy", copies[0]]);
     expect(returned).toMatchObject({ status: 0, stderr: "" });
     expect(JSON.parse(returned.stdout)).toEqual({ returned: copies[0], schemaVersion: 6 });
     expect(live()).toContain("Depois");
@@ -81,7 +82,7 @@ describe("t6-recover", () => {
     ["a wrong passphrase", "sete lagartos cruzam a ponte 47", /unreadable|passphrase_changed/],
   ])("changes nothing with %s, and never repeats it", (_, passphrase, message) => {
     const before = contents();
-    const { status, text } = recover(["restore", "--home", home, "--backup", "bkp-1"], passphrase);
+    const { status, text } = recover([...RESTORE, "--home", home], passphrase);
     expect(status).toBe(1);
     expect(text).toMatch(message);
     if (passphrase) expect(text).not.toContain(passphrase);
@@ -92,9 +93,21 @@ describe("t6-recover", () => {
   it("refuses a folder that is not of Hermes Code", () => {
     NodeFS.rmSync(NodePath.join(home, ".hermes-code-home"));
     const before = contents();
-    const { status, text } = recover(["restore", "--home", home, "--backup", "bkp-1"]);
+    const { status, text } = recover([...RESTORE, "--home", home]);
     expect(status).toBe(1);
     expect(text).toMatch(/does not belong to Hermes Code/);
+    expect(contents()).toEqual(before);
+  });
+
+  it.each([
+    ["restore", ["--backup", "bkp-1"]],
+    ["return", ["--copy", "hermes.sqlite.before-restore-x.enc"]],
+  ])("does not %s on a common disk unless a person asks for it", (command, args) => {
+    const before = contents();
+    const { status, text } = recover([command, "--home", home, ...args]);
+    expect(status).toBe(1);
+    expect(text).toMatch(/not wholly on an open encrypted volume/);
+    expect(text).not.toContain(home);
     expect(contents()).toEqual(before);
   });
 

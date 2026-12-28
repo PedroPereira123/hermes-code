@@ -148,6 +148,18 @@ const assignments: SecretFinder = function* (text) {
   }
 };
 
+/** Only as many lines as the header announces, because any text can come next. */
+const puttyKey: SecretFinder = function* (text) {
+  const line = /[A-Za-z0-9+/=]{4,}(?:\r?\n|$)/y;
+  for (const match of text.matchAll(/\bPrivate-Lines: (\d{1,4})\r?\n/g)) {
+    const start = match.index + match[0].length;
+    let end = start;
+    line.lastIndex = start;
+    for (let left = Number(match[1]); left > 0 && line.test(text); left -= 1) end = line.lastIndex;
+    if (end > start) yield { name: "putty_private_key", start, end };
+  }
+};
+
 // T6, BY-10. Each repetition is bounded or stops at a character that starts the next match, so these
 // also read the text once. A value that starts with `$`, `<`, `[`, or `{` is a placeholder.
 const T6_FINDERS: ReadonlyArray<SecretFinder> = [
@@ -155,7 +167,7 @@ const T6_FINDERS: ReadonlyArray<SecretFinder> = [
   // the environment. Under any other name, an instruction that asks for a password is a label.
   byPattern(
     "quoted_passphrase",
-    /((?:PASSPHRASE|PASSWORD|SENHA|(?:[Pp]ass(?:word|wd|[Pp]hrase)|[Ss]enha)(?!\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?["'`](?:[Ii]nforme|[Dd]igite|[Ii]nsira|[Ee]scolha|[Cc]rie|[Cc]onfirme|[Rr]epita|[Tt]ype|[Ee]nter|[Cc]hoose|[Cc]reate|[Cc]onfirm|[Rr]epeat)[ \t][^\r\n"`]{0,256}?(?<![A-Za-zÀ-ÿ])(?:senha|frase|pass(?:word|phrase))(?![A-Za-zÀ-ÿ])))\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?(["'`]))(?![$<[{])(?=(?:(?!\2)[^\\\s]){1,256}[ \t])(?:(?!\2)[^\\\r\n]){8,256}(?=\\?\2)/g,
+    /((?:PASSPHRASE|PASSWORD|SENHA|(?:[Pp]ass(?:word|wd|[Pp]hrase)|[Ss]enha)(?!\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?["'`](?:[Ii]nforme|[Dd]igite|[Ii]nsira|[Ee]scolha|[Cc]rie|[Cc]onfirme|[Rr]epita|[Tt]ype|[Ee]nter|[Cc]hoose|[Cc]reate|[Cc]onfirm|[Rr]epeat)[ \t][^\r\n"`]{0,256}?(?<![A-Za-zÀ-ÿ])(?:[Ss]enha|[Ff]rase|[Pp]ass(?:word|phrase))(?![A-Za-zÀ-ÿ])))\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?(["'`]))(?![$<[{])(?=(?:(?!\2)[^\\\s]){1,256}[ \t])(?:(?!\2)[^\\\r\n]){8,256}(?=\\?\2)/g,
     ["PASSPHRASE", "PASSWORD", "SENHA", "ass", "enha"],
   ),
   byPattern(
@@ -187,11 +199,7 @@ const T6_FINDERS: ReadonlyArray<SecretFinder> = [
     /(\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)\/|(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/webhooks\/\d{1,20}\/))[\w/-]{20,}/g,
     ["hooks.slack.com/", "/api/webhooks/"],
   ),
-  byPattern(
-    "putty_private_key",
-    /(\bPrivate-Lines: \d{1,4}\r?\n)(?:[A-Za-z0-9+/=]{4,}(?:\r?\n|$))+/g,
-    ["Private-Lines: "],
-  ),
+  puttyKey,
   byPattern(
     "service_token",
     /glpat-[\w-]{20,}(?:\.[\w-]+)*|(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}|do[opr]_v1_[0-9a-f]{64}|gsk_[A-Za-z0-9]{30,}|(?<![A-Za-z0-9])xai-[A-Za-z0-9]{40,}|sbp_[0-9a-f]{40}|\bya29\.[\w-]{20,}|(?<![\w/])1\/\/0[\w-]{30,}|GOCSPX-[\w-]{20,}|ASIA[0-9A-Z]{16}(?![0-9A-Za-z])|\bSG\.[\w-]{16,}\.[\w-]{32,}|(?<=(?<!\d)\d{8,10}):AA[\w-]{32,33}(?![\w-])/g,

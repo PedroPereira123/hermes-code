@@ -81,10 +81,22 @@ function seed(db: NodeSqlite.DatabaseSync, nodes: number) {
   );
 }
 
-function create() {
+type App = { readonly openHermesDatabase: typeof openHermesDatabase };
+/** The persistence code of T4, which the workflow takes from its commit. */
+const previousApp = async (): Promise<App | undefined> =>
+  values["previous-app"] === undefined
+    ? undefined
+    : ((await import(
+        NodeURL.pathToFileURL(
+          NodePath.join(NodePath.resolve(values["previous-app"]), "HermesSqlite.ts"),
+        ).href
+      )) as App);
+
+async function create() {
   const current = NodePath.join(folder, "current");
   const older = NodePath.join(folder, "older");
-  for (const path of [current, older]) NodeFS.mkdirSync(path, { recursive: true });
+  const byPrevious = NodePath.join(folder, "by-previous");
+  for (const path of [current, older, byPrevious]) NodeFS.mkdirSync(path, { recursive: true });
 
   const database = openHermesDatabase(current, { nowIso: NOW });
   seed(database.db, 300);
@@ -101,9 +113,18 @@ function create() {
   const expectedOlder = comparable(rowsOf(db));
   db.close();
 
-  // Only the sealed backup travels, never the live database of the first machine.
-  for (const name of NodeFS.readdirSync(current)) {
-    if (name !== "hermes-backups") NodeFS.rmSync(NodePath.join(current, name), { force: true });
+  const t4 = (await previousApp())?.openHermesDatabase(byPrevious, { nowIso: NOW });
+  if (t4 !== undefined) {
+    seed(t4.db, 60);
+    t4.createBackup(PROJECT, "bkp-t4", NOW);
+    t4.close();
+  }
+
+  // Only the sealed backups travel, never the live database of the first machine.
+  for (const path of [current, byPrevious]) {
+    for (const name of NodeFS.readdirSync(path)) {
+      if (name !== "hermes-backups") NodeFS.rmSync(NodePath.join(path, name), { force: true });
+    }
   }
   NodeFS.rmSync(NodePath.join(older, "hermes-owner.sqlite"), { force: true });
   NodeFS.writeFileSync(
@@ -155,6 +176,23 @@ async function restore() {
     }
   });
   process.env.HERMES_BACKUP_PASSPHRASE = PASSPHRASE;
+  await check("backup-made-by-the-previous-app-restored", () => {
+    const state = NodePath.join(work, "by-previous");
+    NodeFS.cpSync(NodePath.join(folder, "by-previous"), state, { recursive: true });
+    NodeAssert.ok(NodeFS.existsSync(NodePath.join(state, "hermes-backups", "bkp-t4.sqlite.enc")));
+    NodeAssert.deepEqual(restoreBackupOffline(state, "bkp-t4", LATER).records.nodes, 60);
+    const database = openHermesDatabase(state, { nowIso: LATER });
+    try {
+      const { hermes_nodes: nodes } = rowsOf(database.db);
+      NodeAssert.equal(nodes?.length, 60);
+      NodeAssert.equal(
+        nodes.find(({ id }) => id === "n59")?.data_json,
+        JSON.stringify({ id: "n59", title: "Etapa 59 日本" }),
+      );
+    } finally {
+      database.close();
+    }
+  });
   await check("older-database-of-the-other-system-migrated", () => {
     const database = openHermesDatabase(older, { nowIso: LATER });
     const projects = database.db.prepare("SELECT revision FROM hermes_projects").all();
@@ -163,13 +201,8 @@ async function restore() {
     NodeAssert.match(savedCopy(), /\.enc$/);
   });
 
-  if (values["previous-app"]) {
-    const module = NodeURL.pathToFileURL(
-      NodePath.join(NodePath.resolve(values["previous-app"]), "HermesSqlite.ts"),
-    ).href;
-    const previous = (await import(module)) as {
-      openHermesDatabase: typeof openHermesDatabase;
-    };
+  const previous = await previousApp();
+  if (previous !== undefined) {
     await check("previous-app-refuses-the-newer-database-without-writing", () => {
       const before = sha256(olderDatabase);
       NodeAssert.throws(() => previous.openHermesDatabase(older, { nowIso: LATER }), {
@@ -201,7 +234,7 @@ async function restore() {
   const failed = checks.filter(({ ok }) => !ok).length;
   const summary = {
     name: "portability",
-    status: failed === 0 && checks.length === 7 ? "PASS" : "FAIL",
+    status: failed === 0 && checks.length === 8 ? "PASS" : "FAIL",
     from: system,
     to: process.platform,
     total: checks.length,
@@ -217,5 +250,5 @@ async function restore() {
   process.exitCode = summary.status === "PASS" ? 0 : 1;
 }
 
-if (command === "create") create();
+if (command === "create") await create();
 else await restore();

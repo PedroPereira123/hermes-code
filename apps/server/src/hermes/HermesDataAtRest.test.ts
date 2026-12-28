@@ -263,6 +263,70 @@ describe("protected mode", () => {
     }),
   );
 
+  it.effect("offers a copy to return to only once its log is saved too", () =>
+    Effect.gen(function* () {
+      const { stateDir, backupId } = yield* closedWithBackup();
+      NodeFS.writeFileSync(databasePath(stateDir), "banco sintetico danificado");
+      NodeFS.writeFileSync(`${databasePath(stateDir)}-wal`, "registro sintetico");
+      const before = fingerprint(stateDir);
+      let published = 0;
+      let halfway: ReadonlyArray<string> = [];
+      const attempt = () =>
+        watchingDisk(
+          (step) => {
+            if (step === "linkSync") published += 1;
+            if (published < 2 || (step !== "linkSync" && step !== "copyFileSync")) return;
+            halfway = savedCopies(stateDir).filter((name) => name.endsWith(".enc"));
+            throw new Error("disco-cheio-sintetico");
+          },
+          () => restoreBackupOffline(stateDir, backupId, LATER),
+        );
+      expect(attempt).toThrow(/disco-cheio-sintetico/);
+      expect(halfway).toEqual([expect.stringMatching(/-wal\.enc$/)]);
+      expect(savedCopies(stateDir)).toEqual([]);
+      expect(fingerprint(stateDir)).toEqual(before);
+    }),
+  );
+
+  it.effect.each([
+    ["encrypted", "1", ".sqlite.enc", ["Antes"], []],
+    ["in the clear", undefined, ".sqlite", ["Antes", NEWEST], ["sha256_mismatch"]],
+  ] as const)(
+    "restores only what it checked, when the backup %s changes meanwhile",
+    ([, packaged, extension, titles, problems]) =>
+      Effect.gen(function* () {
+        if (packaged === undefined) {
+          delete process.env.HERMES_CODE_PACKAGED;
+          delete process.env.HERMES_BACKUP_PASSPHRASE;
+        }
+        const { stateDir, backupId } = yield* closedWithBackup();
+        const database = openDatabase(stateDir);
+        try {
+          // Another whole backup of the same project, which only the checksum tells apart.
+          database.createBackup("p1", "outro", LATER);
+          const file = (id: string) => NodePath.join(backupsPath(stateDir), id + extension);
+          let swapped = false;
+          expect(
+            problemsOf(() =>
+              watchingDisk(
+                () => {
+                  if (swapped) return;
+                  swapped = true;
+                  NodeFS.writeFileSync(file(backupId), NodeFS.readFileSync(file("outro")));
+                },
+                () => database.restoreBackupInPlace("p1", backupId, LATER),
+              ),
+            ),
+          ).toEqual(problems);
+          expect(swapped).toBe(true);
+          database.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        } finally {
+          database.close();
+        }
+        expect(titlesOf(databasePath(stateDir))).toEqual(titles);
+      }),
+  );
+
   it.effect("puts the previous database back when the swap fails", () =>
     Effect.gen(function* () {
       const { stateDir, backupId } = yield* closedWithBackup();
@@ -391,7 +455,7 @@ describe("a crash", () => {
       expect(result.status).not.toBe(0);
       const left = NodeFS.readdirSync(backupsPath(stateDir));
       expect(left.filter((name) => name.startsWith("interrompido"))).toEqual([
-        expect.stringMatching(/\.parcial$/),
+        "interrompido.sqlite.vacuum",
       ]);
       expect(plaintextCopies(stateDir)).toEqual([]);
       openDatabase(stateDir).close();

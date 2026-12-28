@@ -607,6 +607,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-2025]
+    env:
+      # The homologated T4 app, whose database is one schema older.
+      PREVIOUS_APP: be798a869033c54d82ea5be300889685d2bb7332
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -628,8 +631,20 @@ jobs:
       - name: Install
         run: vp install --frozen-lockfile
 
-      - name: Seal a synthetic backup
-        run: node scripts/hermes/t6-portability.ts create --folder portability
+      - name: Read the persistence code of the previous app
+        run: |
+          set -euo pipefail
+          git fetch --depth 1 --filter=blob:none origin "$PREVIOUS_APP"
+          mkdir apps/server/src/hermes-previous
+          for file in $(git ls-tree --name-only FETCH_HEAD apps/server/src/hermes/ | grep '\.ts$'); do
+            git show "FETCH_HEAD:$file" > "apps/server/src/hermes-previous/$(basename "$file")"
+          done
+          test -f apps/server/src/hermes-previous/HermesSqlite.ts
+
+      - name: Seal synthetic backups with this app and with the previous one
+        run: >-
+          node scripts/hermes/t6-portability.ts create --folder portability
+          --previous-app apps/server/src/hermes-previous
 
       - name: Upload the synthetic files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -709,7 +724,12 @@ jobs:
           cp -R portability/current "$home/userdata"
           touch "$home/.hermes-code-home"
           node scripts/hermes/t6-recover.ts list --home "$home" | grep -q '"bkp-portatil"'
-          node scripts/hermes/t6-recover.ts restore --home "$home" --backup bkp-portatil
+          # This machine has no encrypted volume, and the command must not pass over that.
+          if node scripts/hermes/t6-recover.ts restore --home "$home" --backup bkp-portatil; then
+            exit 1
+          fi
+          test ! -e "$home/userdata/hermes.sqlite"
+          node scripts/hermes/t6-recover.ts restore --home "$home" --backup bkp-portatil --unprotected
           test -s "$home/userdata/hermes.sqlite"
 
       - name: Upload summary
@@ -1065,7 +1085,7 @@ jobs:
             "t3-mutations": 49,
             "t4-mutations-on-v6": 14,
             "t5-mutations": 55,
-            "t6-mutations": 54,
+            "t6-mutations": 59,
           };
           const inactive = [];
           const statuses = ["PASS", "FAIL", "NOT_RUN", "BLOCKED"];

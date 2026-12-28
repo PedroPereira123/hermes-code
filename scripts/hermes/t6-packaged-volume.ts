@@ -250,7 +250,9 @@ async function proveOnlyTheVolume() {
   const ok = await check("live-data-on-the-volume", "T6-A8", async () => {
     app = await openApp({ HERMES_CODE_PROTECTED: "1", HERMES_CODE_HOME: HOME });
     const write = makeWriter(app.rpc, PROJECT);
-    await write(HERMES_WS_METHODS.projectsCreate, { data: { name: MARK } });
+    await write(HERMES_WS_METHODS.projectsCreate, {
+      data: { name: MARK, description: `Descrição de ${MARK}` },
+    });
     ({ backupId } = await write(HERMES_WS_METHODS.backupCreate, {}));
     await write(HERMES_WS_METHODS.nodesCreate, {
       data: { title: `${MARK} depois do backup`, parent: PROJECT },
@@ -363,17 +365,17 @@ async function proveRecovery() {
       [],
       "backup files other than the sealed ones and their manifests",
     );
-    // A manifest is readable: it names and counts, and it repeats nothing that a person wrote.
+    // A manifest is readable: it names and counts, and it repeats nothing that a person wrote. The
+    // name and the description of the project were there before the first backup.
     const manifests = NodeFS.readdirSync(escrow).filter((name) => name.endsWith(".manifest.json"));
     truthy(manifests.length > 0, "The copy has no manifest.");
-    for (const name of manifests) {
-      const text = NodeFS.readFileSync(NodePath.join(escrow, name), "utf8");
-      same(
-        expected.filter((title) => text.includes(title)),
-        [],
-        "titles in a manifest",
-      );
-    }
+    same(
+      manifests.filter((name) =>
+        NodeFS.readFileSync(NodePath.join(escrow, name), "utf8").includes(MARK),
+      ),
+      [],
+      "manifests that repeat the text of a person",
+    );
     await closeVolume();
     const copy = NodePath.join(work, "copy.hc");
     NodeFS.copyFileSync(container, copy);

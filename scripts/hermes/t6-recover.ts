@@ -6,19 +6,40 @@
 //   node scripts/hermes/t6-recover.ts restore --home <folder> --backup <backup id>
 //   node scripts/hermes/t6-recover.ts return  --home <folder> --copy <file name>
 //
+// Both write a live database, which only the disk protects. So the folder has to be on an open
+// encrypted volume, unless `--unprotected` says that the data may stay in the clear.
+//
 // `restore` brings a backup back. `return` puts back what a migration or a restore replaced, without
 // migrating it, so an earlier version of the app can open it.
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
+import { requireVolume } from "../../apps/desktop/src/app/HermesProfile.ts";
+import { systemVolumes } from "../../apps/desktop/src/app/HermesVolume.ts";
 import {
   restoreBackupOffline,
   restoreSavedCopy,
 } from "../../apps/server/src/hermes/HermesSqlite.ts";
 
 const USAGE =
-  "Usage: t6-recover.ts <list | restore --backup <id> | return --copy <name>> --home <folder>";
+  "Usage: t6-recover.ts <list | restore --backup <id> | return --copy <name>> --home <folder> [--unprotected]";
+
+/** The check of the app, except for which volume it is: after a loss, the volume is a new one. */
+function requireEncryptedVolume(home: string): void {
+  // The app is bundled as CommonJS, and loads the library that asks Windows from its own folder.
+  const app = new URL("../../apps/desktop/package.json", import.meta.url);
+  Object.assign(globalThis, { require: NodeModule.createRequire(app) });
+  try {
+    requireVolume(home, undefined, systemVolumes);
+  } catch (cause) {
+    throw new Error(
+      "This folder is not wholly on an open encrypted volume. Nothing was changed. Use --unprotected only for data that may stay in the clear.",
+      { cause },
+    );
+  }
+}
 
 function main(): void {
   const { positionals, values } = NodeUtil.parseArgs({
@@ -27,6 +48,7 @@ function main(): void {
       home: { type: "string" },
       backup: { type: "string" },
       copy: { type: "string" },
+      unprotected: { type: "boolean", default: false },
     },
   });
   const [command] = positionals;
@@ -37,6 +59,9 @@ function main(): void {
     throw new Error("This folder does not belong to Hermes Code. Nothing was changed.");
   // Copies are made with the same protection as in the app.
   process.env.HERMES_CODE_PACKAGED = "1";
+  const protect = () => {
+    if (!values.unprotected) requireEncryptedVolume(home);
+  };
   const stateDir = NodePath.join(home, "userdata");
   const now = new Date().toISOString();
   if (command === "list") {
@@ -59,9 +84,11 @@ function main(): void {
       ),
     );
   } else if (command === "restore" && values.backup) {
+    protect();
     const { projectId, revision, records } = restoreBackupOffline(stateDir, values.backup, now);
     console.log(JSON.stringify({ restored: values.backup, projectId, revision, records }, null, 2));
   } else if (command === "return" && values.copy) {
+    protect();
     console.log(
       JSON.stringify({ returned: values.copy, ...restoreSavedCopy(stateDir, values.copy, now) }),
     );

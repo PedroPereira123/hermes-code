@@ -372,7 +372,8 @@ function createBackup(
     if (encrypted) {
       // On the disk, a crash would leave it in the clear in the folder that people copy elsewhere.
       inspected = vacuumInMemory(db);
-      publishHermesBackup(encryptHermesBackup(inspected, passphrase), `${target.database}.enc`);
+      NodeFS.writeFileSync(vacuum, encryptHermesBackup(inspected, passphrase), { flag: "wx" });
+      publishHermesBackup(vacuum, `${target.database}.enc`);
     } else {
       db.exec(`VACUUM INTO '${vacuum.replaceAll("'", "''")}'`);
       NodeFS.renameSync(vacuum, target.database);
@@ -394,7 +395,6 @@ function createBackup(
       createdAt: nowIso,
       sha256: sha256Of(inspected),
     };
-    // An earlier version put the copy here.
     if (encrypted) NodeFS.rmSync(vacuum, { force: true });
     NodeFS.writeFileSync(target.manifest, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
     return manifest;
@@ -438,12 +438,12 @@ function contentProblems(copy: BackupCopy, manifest: BackupManifest): Array<stri
   return problems;
 }
 
-/** Reads only the backup and never the live database. */
-function verifyBackup(
+/** Reads only the backup and never the live database. `copy` is what the checks looked at. */
+function inspectBackup(
   paths: HermesPaths,
   projectId: string | undefined,
   backupId: string,
-): BackupVerification {
+): BackupVerification & { readonly copy: BackupCopy } {
   const target = backupPaths(paths, backupId);
   const manifest = NodeFS.existsSync(target.manifest)
     ? decodeManifest(NodeFS.readFileSync(target.manifest, "utf8"))
@@ -479,13 +479,13 @@ function verifyBackup(
       problems.push("unexpected_side_files");
     } else problems.push(...contentProblems(inspected, manifest.value));
   }
-  return { manifest: manifest.value, valid: problems.length === 0, problems };
+  return { manifest: manifest.value, valid: problems.length === 0, problems, copy: inspected };
 }
 
 function requireValidBackup(paths: HermesPaths, projectId: string | undefined, backupId: string) {
-  const { manifest, valid, problems } = verifyBackup(paths, projectId, backupId);
+  const { manifest, valid, problems, copy } = inspectBackup(paths, projectId, backupId);
   if (!valid) throw new HermesInvalidBackupError({ problems });
-  return manifest;
+  return { manifest, copy };
 }
 
 function projectLinkState(states: ReadonlyArray<HermesLinkState>): HermesLinkState {
@@ -715,8 +715,9 @@ function rotateLineage(db: NodeSqlite.DatabaseSync, previousLineageId: string): 
   return lineageId;
 }
 
+/** The main file comes last, so a copy that stopped halfway never looks like a whole one. */
 function copyDatabase(from: string, to: string): void {
-  for (const suffix of ["", ...SIDE_FILES]) {
+  for (const suffix of [...SIDE_FILES, ""]) {
     if (NodeFS.existsSync(from + suffix)) NodeFS.copyFileSync(from + suffix, to + suffix);
     else NodeFS.rmSync(to + suffix, { force: true });
   }
@@ -728,7 +729,8 @@ type SavedCopyKind = "before-restore" | `before-migration-v${number}`;
 function savedCopyPath(paths: HermesPaths, kind: SavedCopyKind, nowIso: string): string {
   const base = `${paths.database}.${kind}-${nowIso.replaceAll(":", "-")}`;
   let path = base;
-  const taken = () => ["", ".enc"].some((suffix) => NodeFS.existsSync(path + suffix));
+  const taken = () =>
+    ["", ".enc", "-wal", "-wal.enc"].some((suffix) => NodeFS.existsSync(path + suffix));
   for (let copy = 1; taken(); copy += 1) path = `${base}-${copy}`;
   return path;
 }
@@ -747,21 +749,39 @@ function saveDatabase(
 ): SavedCopy {
   const saved = savedCopyPath(paths, kind, nowIso);
   if (passphrase === undefined) {
-    copyDatabase(paths.database, saved);
+    const discard = () => removeDatabase(saved);
+    try {
+      copyDatabase(paths.database, saved);
+    } catch (cause) {
+      discard();
+      throw cause;
+    }
     return {
-      putBack: () => copyDatabase(saved, paths.database),
-      discard: () => removeDatabase(saved),
+      putBack() {
+        removeDatabase(paths.database);
+        copyDatabase(saved, paths.database);
+      },
+      discard,
     };
   }
-  // An empty log says nothing, and SQLite rebuilds the shared index from the log.
-  const kept = ["", "-wal"].filter(
+  // An empty log says nothing, and SQLite rebuilds the shared index from the log. The main file
+  // comes last here too: without its log it would open well and lack the newest changes.
+  const kept = ["-wal", ""].filter(
     (suffix) =>
       NodeFS.existsSync(paths.database + suffix) &&
       (suffix === "" || NodeFS.statSync(paths.database + suffix).size > 0),
   );
-  for (const suffix of kept) {
-    encryptHermesBackupFile(paths.database + suffix, `${saved}${suffix}.enc`, passphrase);
-    syncFile(`${saved}${suffix}.enc`);
+  const discard = () => {
+    for (const suffix of kept) NodeFS.rmSync(`${saved}${suffix}.enc`, { force: true });
+  };
+  try {
+    for (const suffix of kept) {
+      encryptHermesBackupFile(paths.database + suffix, `${saved}${suffix}.enc`, passphrase);
+      syncFile(`${saved}${suffix}.enc`);
+    }
+  } catch (cause) {
+    discard();
+    throw cause;
   }
   return {
     putBack() {
@@ -770,9 +790,7 @@ function saveDatabase(
         decryptHermesBackupFile(`${saved}${suffix}.enc`, paths.database + suffix, passphrase);
       }
     },
-    discard() {
-      for (const suffix of kept) NodeFS.rmSync(`${saved}${suffix}.enc`, { force: true });
-    },
+    discard,
   };
 }
 
@@ -1033,9 +1051,12 @@ export function openHermesDatabase(
     },
     createBackup: (projectId, backupId, nowIso) =>
       createBackup(db, paths, projectId, backupId, nowIso),
-    verifyBackup: (projectId, backupId) => verifyBackup(paths, projectId, backupId),
+    verifyBackup(projectId, backupId) {
+      const { copy: _, ...verification } = inspectBackup(paths, projectId, backupId);
+      return verification;
+    },
     restoreBackupInPlace(projectId, backupId, nowIso, reconcileLinks, audit) {
-      const manifest = requireValidBackup(paths, projectId, backupId);
+      const { manifest, copy } = requireValidBackup(paths, projectId, backupId);
       const sealing = requireSealing(paths);
       const previous = projectSummary(db, projectId)?.lineageId ?? manifest.lineageId;
       closeLive();
@@ -1044,16 +1065,11 @@ export function openHermesDatabase(
       } finally {
         reopen();
       }
-      const backup = backupPaths(paths, backupId);
-      let source: BackupCopy = backup.database;
-      if (NodeFS.existsSync(`${source}.enc`)) {
-        const passphrase = openingPassphrase();
-        if (passphrase === undefined) {
-          throw new HermesInvalidBackupError({ problems: ["passphrase_missing"] });
-        }
-        source = decryptHermesBackup(NodeFS.readFileSync(`${source}.enc`), passphrase);
+      const rows = readProjectRows(copy, projectId);
+      // Only a copy in the clear is read from the disk again, and something may have replaced it.
+      if (typeof copy === "string" && sha256Of(copy) !== manifest.sha256) {
+        throw new HermesInvalidBackupError({ problems: ["sha256_mismatch"] });
       }
-      const rows = readProjectRows(source, projectId);
       const answers = reconcileLinks ? askLinks(rows.links, reconcileLinks) : [];
       return inTransaction(db, () => {
         const lineageId = replaceProject(db, projectId, rows);
@@ -1105,7 +1121,7 @@ export function restoreBackupOffline(
   try {
     const paths = pathsOf(stateDir);
     removeBackupLeftovers(paths);
-    const manifest = requireValidBackup(paths, undefined, backupId);
+    const { manifest } = requireValidBackup(paths, undefined, backupId);
     const passphrase = requireSealing(paths);
     const previous = settleLiveDatabase(paths, manifest.projectId) ?? manifest.lineageId;
     const { db, report } = swapInBackup(

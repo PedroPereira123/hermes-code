@@ -17,6 +17,11 @@
       "copy": ["apps/desktop/src/app"],
       "tests": ["--project", "unit", "src/app/HermesProfile.test.ts"]
     },
+    "recover": {
+      "cwd": "scripts",
+      "copy": ["scripts/hermes", "apps/desktop/src/app", "apps/server/src/hermes"],
+      "tests": ["--config", "../vite.config.ts", "--dir", ".", "hermes/t6-recover.test.ts"]
+    },
     "restrictions": {
       "cwd": "apps/desktop",
       "copy": ["apps/desktop/src/app"],
@@ -391,7 +396,7 @@
       "id": "t6-redact-label-as-passphrase",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(?<![A-Za-zÀ-ÿ])(?:senha|frase|pass(?:word|phrase))(?![A-Za-zÀ-ÿ])",
+      "find": "(?<![A-Za-zÀ-ÿ])(?:[Ss]enha|[Ff]rase|[Pp]ass(?:word|phrase))(?![A-Za-zÀ-ÿ])",
       "replace": "(?:nothing)"
     },
     {
@@ -426,29 +431,64 @@
       "id": "t6-volume-accept-mounted-disk",
       "target": "apps/desktop/src/app/HermesProfile.ts",
       "suite": "profile",
-      "find": "if (folders.some((folder) => leavesVolume(folder, volumes)))",
-      "replace": "if (folders.length === 0)"
+      "find": "if (leavesVolume(folder, volumes)) return true;",
+      "replace": ""
     },
     {
       "id": "t6-redact-label-inside-a-word",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(?<![A-Za-zÀ-ÿ])(?:senha|frase|pass(?:word|phrase))(?![A-Za-zÀ-ÿ])",
-      "replace": "(?:senha|frase|pass(?:word|phrase))"
+      "find": "(?<![A-Za-zÀ-ÿ])(?:[Ss]enha|[Ff]rase|[Pp]ass(?:word|phrase))(?![A-Za-zÀ-ÿ])",
+      "replace": "(?:[Ss]enha|[Ff]rase|[Pp]ass(?:word|phrase))"
     },
     {
-      "id": "t6-volume-check-first-level-only",
+      "id": "t6-volume-check-first-levels-only",
       "target": "apps/desktop/src/app/HermesProfile.ts",
       "suite": "profile",
-      "find": "return [real, ...first, ...first.flatMap(inside)];",
-      "replace": "return [real, ...first];"
+      "find": ": levels - 1,",
+      "replace": ": Math.min(levels - 1, 1),"
     },
     {
       "id": "t6-backup-image-on-disk",
       "target": "apps/server/src/hermes/HermesSqlite.ts",
       "suite": "data-at-rest",
       "find": "inspected = vacuumInMemory(db);",
-      "replace": "inspected = vacuumInMemory(db);\n      NodeFS.writeFileSync(vacuum, inspected);"
+      "replace": "inspected = vacuumInMemory(db);\n      NodeFS.writeFileSync(`${vacuum}-journal`, inspected);"
+    },
+    {
+      "id": "t6-volume-open-links",
+      "target": "apps/desktop/src/app/HermesProfile.ts",
+      "suite": "profile",
+      "find": "entry.isSymbolicLink() ? 0 : isCheckouts",
+      "replace": "isCheckouts"
+    },
+    {
+      "id": "t6-saved-copy-main-file-first",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "data-at-rest",
+      "find": "const kept = [\"-wal\", \"\"].filter(",
+      "replace": "const kept = [\"\", \"-wal\"].filter("
+    },
+    {
+      "id": "t6-restore-unchecked-copy",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "data-at-rest",
+      "find": "if (typeof copy === \"string\" && sha256Of(copy) !== manifest.sha256) {",
+      "replace": "if (typeof copy !== \"string\" && sha256Of(copy) !== manifest.sha256) {"
+    },
+    {
+      "id": "t6-recover-on-a-common-disk",
+      "target": "scripts/hermes/t6-recover.ts",
+      "suite": "recover",
+      "find": "if (!values.unprotected) requireEncryptedVolume(home);",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-putty-past-the-count",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "left > 0 && line.test(text)",
+      "replace": "line.test(text)"
     }
   ]
 }

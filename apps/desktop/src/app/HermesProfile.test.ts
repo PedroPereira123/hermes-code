@@ -1,9 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- The profile guard runs before any Effect runtime; these tests use the real file system.
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   HERMES_HOME_MARKER,
@@ -326,11 +327,43 @@ describe("protected mode", () => {
     expect(refusal(protectedEnv())).toBe("unprotected-folder");
     delete disk.mounted;
     prepare(protectedEnv());
-    for (const name of ["electron", "userdata", "tmp", "userdata/hermes-backups", "worktrees"]) {
+    for (const name of [
+      "electron",
+      "userdata",
+      "tmp",
+      "userdata/hermes-backups",
+      "userdata/logs/provider",
+      "electron/Partitions/a/b/c",
+      "worktrees/repo/branch",
+    ]) {
       NodeFS.mkdirSync(NodePath.join(vault, name), { recursive: true });
       disk = { ...disk, mounted: NodePath.join(vault, name) };
       expect(refusal()).toBe("unprotected-folder");
       expect(closedVolume(home, volumes)?.reason).toBe("unprotected-folder");
+    }
+  });
+
+  it("never lists the folder that a link leads to", () => {
+    const official = NodePath.join(home, ".t3");
+    seedOfficial(official);
+    open();
+    prepare(protectedEnv());
+    const folder = vault();
+    NodeFS.symlinkSync(
+      NodePath.join(official, "userdata"),
+      NodePath.join(folder, "userdata"),
+      "junction",
+    );
+    const listed = vi.spyOn(NodeModule.createRequire(import.meta.url)("node:fs"), "readdirSync");
+    NodeModule.syncBuiltinESMExports();
+    try {
+      expect(refusal()).toBe("redirected-folder");
+      const paths = listed.mock.calls.map(([path]) => String(path));
+      expect(paths).toContain(folder);
+      expect(paths.filter((path) => path.includes("userdata"))).toEqual([]);
+    } finally {
+      listed.mockRestore();
+      NodeModule.syncBuiltinESMExports();
     }
   });
 

@@ -9,6 +9,7 @@ const KDF = { N: 2 ** 17, r: 8, p: 1 } as const;
 const TAG = 16;
 const MAX_HEADER = 1024;
 const BAD = "Encrypted backup is invalid or corrupt.";
+const TAKEN = "The encrypted backup destination already exists.";
 
 export class HermesBackupCryptoError extends Error {
   constructor(message: string) {
@@ -114,27 +115,27 @@ export function encryptHermesBackupFile(
   destination: string,
   passphrase: string,
 ): void {
-  if (NodeFS.existsSync(destination)) {
-    throw new HermesBackupCryptoError("The encrypted backup destination already exists.");
-  }
-  publishHermesBackup(encryptHermesBackup(NodeFS.readFileSync(source), passphrase), destination);
-}
-
-/** Writes an encrypted copy beside its destination first, and never replaces what is there. */
-export function publishHermesBackup(sealed: Buffer, destination: string): void {
+  if (NodeFS.existsSync(destination)) throw new HermesBackupCryptoError(TAKEN);
   const staged = `${destination}.${process.pid}.${NodeCrypto.randomBytes(6).toString("hex")}.parcial`;
   try {
-    NodeFS.writeFileSync(staged, sealed, { flag: "wx" });
-    try {
-      NodeFS.linkSync(staged, destination);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "EEXIST")
-        throw new HermesBackupCryptoError("The encrypted backup destination already exists.");
-      NodeFS.writeFileSync(destination, sealed, { flag: "wx" });
-    }
+    NodeFS.writeFileSync(staged, encryptHermesBackup(NodeFS.readFileSync(source), passphrase), {
+      flag: "wx",
+    });
+    publishHermesBackup(staged, destination);
   } finally {
     NodeFS.rmSync(staged, { force: true });
+  }
+}
+
+/** Gives a complete copy its final name too, and never replaces what is there. */
+export function publishHermesBackup(staged: string, destination: string): void {
+  try {
+    NodeFS.linkSync(staged, destination);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST")
+      throw new HermesBackupCryptoError(TAKEN);
+    // Some disks have no links.
+    NodeFS.copyFileSync(staged, destination, NodeFS.constants.COPYFILE_EXCL);
   }
 }
 

@@ -63,14 +63,15 @@ Uma cópia nunca restaurada não é uma garantia. Faça o ensaio abaixo.
 
 ## Quando algo dá errado
 
-| O que aparece                                  | O que fazer                                                                           |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------- |
-| O volume não está aberto                       | Abra-o no VeraCrypt com a letra de sempre. O aplicativo não usa outra pasta no lugar. |
-| Este não é o volume dos dados                  | Outro disco está com a letra. Desmonte-o e abra o volume certo.                       |
-| A pasta não está em um volume VeraCrypt aberto | A letra aponta para um disco comum. Não copie os dados para lá.                       |
-| O Windows guarda a frase                       | Remova `HERMES_BACKUP_PASSPHRASE` das variáveis do Windows e **troque a frase**.      |
-| A frase mudou                                  | Digite a mesma frase dos backups anteriores. Não apague `passphrase.check`.           |
-| O volume sumiu com o aplicativo aberto         | Feche o aplicativo, abra o volume e comece de novo.                                   |
+| O que aparece                                  | O que fazer                                                                                   |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| O volume não está aberto                       | Abra-o no VeraCrypt com a letra de sempre. O aplicativo não usa outra pasta no lugar.         |
+| Este não é o volume dos dados                  | Outro disco está com a letra. Desmonte-o e abra o volume certo.                               |
+| A pasta não está em um volume VeraCrypt aberto | A letra aponta para um disco comum. Não copie os dados para lá.                               |
+| O Windows guarda a frase                       | Remova `HERMES_BACKUP_PASSPHRASE` das variáveis do Windows e **troque a frase**.              |
+| Aprovar responde que não está disponível       | Uma conversa vinculada ao projeto usa acesso total. Reduza o acesso dela ou remova o vínculo. |
+| A frase mudou                                  | Digite a mesma frase dos backups anteriores. Não apague `passphrase.check`.                   |
+| O volume sumiu com o aplicativo aberto         | Feche o aplicativo, abra o volume e comece de novo.                                           |
 
 **Recuperar um backup.** Feche o aplicativo e abra o volume. O comando precisa do código-fonte da mesma versão e do Node indicado em `engines` no `package.json` dela:
 

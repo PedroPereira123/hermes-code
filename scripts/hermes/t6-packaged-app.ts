@@ -879,7 +879,7 @@ async function proveUngovernedHandoff() {
     };
     const { node } = deliveries!.first;
     const { progress } = await roadmap(running);
-    await write(HERMES_WS_METHODS.linksCreate, {
+    const link = await write(HERMES_WS_METHODS.linksCreate, {
       data: {
         node,
         environment,
@@ -893,10 +893,15 @@ async function proveUngovernedHandoff() {
     });
     const reconcile = async () => {
       await openPanel(running);
+      // Another tab first: this one forgets its last answer, so the warning can only be of this one.
+      await running.page.locator("#hermes-tab-approvals").click();
       await running.page.locator("#hermes-tab-continuity").click();
       const tab = running.page.getByRole("tabpanel");
-      await tab.locator("section").first().locator("button").first().click();
+      const button = tab.locator("section").first().locator("button").first();
+      await button.waitFor();
       const warning = running.page.getByTestId("hermes-ungoverned-handoffs");
+      same(await warning.count(), 0, "warnings before the reconciliation");
+      await button.click();
       await warning.waitFor({ timeout: 30_000 });
       return warning.locator("li").allTextContents();
     };
@@ -916,7 +921,15 @@ async function proveUngovernedHandoff() {
     });
     same(await reconcile(), expected, "ungoverned handoffs after a late record");
     same((await roadmap(running)).progress, progress, "progress of the project");
+    // The linked conversation has full access, so nobody may approve anything until it is let go.
+    const answer = await write(HERMES_WS_METHODS.approvalsDecide, {
+      id: deliveries!.second.approval,
+      verdict: "Aprovar",
+      reason: "Conferido",
+    }).then(() => "approved", String);
+    truthy(answer.includes("runtime_mode_refused"), `The server said: ${answer}`);
     same(await statusOf(running, deliveries!.second), WAITING, "second delivery");
+    await write(HERMES_WS_METHODS.linksDelete, { id: link.record.id });
   });
 }
 

@@ -21,6 +21,8 @@ export const HERMES_HOME_DIRECTORY = ".hermes-code";
 export const HERMES_HOME_MARKER = ".hermes-code-home";
 export const ELECTRON_DIRECTORY = "electron";
 const MANAGED_DIRECTORIES = [ELECTRON_DIRECTORY, "userdata", "tmp"];
+// The other folders hold checkouts of projects, each with as many folders as it likes.
+const CHECKOUT_LEVELS = 2;
 // Every profile name the official desktop app has used.
 const OFFICIAL_PROFILES = [
   "t3code",
@@ -178,31 +180,48 @@ function knownVolume(homeDirectory: string): VolumeRecord | undefined {
   }
 }
 
-/** Every folder down to those that Hermes writes to, because a disk can be mounted in any of them. */
-function foldersOf(real: string): ReadonlyArray<string> {
-  const inside = (folder: string) => {
-    try {
-      return NodeFS.readdirSync(folder, { withFileTypes: true })
-        .filter((entry) => !entry.isFile())
-        .map((entry) => NodePath.join(folder, entry.name));
-    } catch {
-      return [];
+const foldersIn = (folder: string) => {
+  try {
+    return NodeFS.readdirSync(folder, { withFileTypes: true }).filter(
+      (entry) => entry.isDirectory() || entry.isSymbolicLink(),
+    );
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * Whether anything is written on another disk, which can be mounted in any folder. A link is judged
+ * by where it leads and never opened, because it can lead to the data of the official app.
+ */
+function writesElsewhere(real: string, volumes: VolumeReader): boolean {
+  const pending = [{ folder: real, levels: Number.POSITIVE_INFINITY }];
+  for (const { folder, levels } of pending) {
+    if (leavesVolume(folder, volumes)) return true;
+    if (levels === 0) continue;
+    for (const entry of foldersIn(folder)) {
+      const isCheckouts = folder === real && !MANAGED_DIRECTORIES.includes(entry.name);
+      pending.push({
+        folder: NodePath.join(folder, entry.name),
+        levels: entry.isSymbolicLink() ? 0 : isCheckouts ? CHECKOUT_LEVELS : levels - 1,
+      });
     }
-  };
-  const first = inside(real);
-  return [real, ...first, ...first.flatMap(inside)];
+  }
+  return false;
 }
 
 /** Throws unless `home` is on an open encrypted volume, and on the recorded one if there is one. */
-function requireVolume(home: string, record: VolumeRecord | undefined, volumes: VolumeReader) {
+export function requireVolume(
+  home: string,
+  record: VolumeRecord | undefined,
+  volumes: VolumeReader,
+) {
   if (!NodeFS.existsSync(NodePath.parse(home).root))
     throw new HermesProfileRefusedError("volume-closed");
   const real = canonical(home);
   const problem = volumeProblem(real, record, volumes);
   if (problem !== undefined) throw new HermesProfileRefusedError(problem);
-  const folders = foldersOf(real);
-  if (folders.some((folder) => leavesVolume(folder, volumes)))
-    throw new HermesProfileRefusedError("unprotected-folder");
+  if (writesElsewhere(real, volumes)) throw new HermesProfileRefusedError("unprotected-folder");
   if (record !== undefined && !NodeFS.existsSync(NodePath.join(real, HERMES_HOME_MARKER)))
     throw new HermesProfileRefusedError("other-volume");
 }
