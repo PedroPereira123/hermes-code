@@ -11,9 +11,13 @@ interface SecretSpan {
 /** Every finder reads the text once, in time proportional to its length, whatever it holds. */
 type SecretFinder = (text: string) => Iterable<SecretSpan>;
 
-/** The first group of a pattern, when it has one, is context that stays. */
-const byPattern = (name: string, pattern: RegExp): SecretFinder =>
+/**
+ * The first group of a pattern, when it has one, is context that stays. Every match must have one
+ * of `needed`, when given: looking for these is much faster than the pattern.
+ */
+const byPattern = (name: string, pattern: RegExp, needed?: ReadonlyArray<string>): SecretFinder =>
   function* (text) {
+    if (needed !== undefined && !needed.some((part) => text.includes(part))) return;
     for (const match of text.matchAll(pattern)) {
       const end = match.index + match[0].length;
       yield { name, start: match.index + (match[1]?.length ?? 0), end };
@@ -53,8 +57,10 @@ const cookieHeaders: SecretFinder = function* (text) {
 };
 
 const SESSION_KEY = /(?:^|\W)(?:t3_session(?:_[A-Za-z0-9]{1,16}){0,2}|connect\.sid|session_id)$/;
-const ENVIRONMENT_KEYWORD = /SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|ACCESS_KEY/;
-const SECRET_KEY = /(?:secret|token|password|passwd|(?:api|private|access)[_-]?key)$/i;
+const ENVIRONMENT_KEYWORD =
+  /SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|SENHA|API_KEY|PRIVATE_KEY|ACCESS_KEY/;
+const SECRET_KEY =
+  /(?:secret|token|password|passwd|passphrase|senha|(?:api|private|access)[_-]?key)$/i;
 const DECLARED = /\b(?:const|let|var)[ \t]{1,8}$/i;
 const CALL = /[\w$.?]+\(/y;
 const NUMERIC_TYPE = /(?:(?:Big)?U?int|Float)\d/iy;
@@ -142,6 +148,70 @@ const assignments: SecretFinder = function* (text) {
   }
 };
 
+// T6, BY-10. Each repetition is bounded or stops at a character that starts the next match, so these
+// also read the text once. A value that starts with `$`, `<`, `[`, or `{` is a placeholder.
+const T6_FINDERS: ReadonlyArray<SecretFinder> = [
+  // A phrase has spaces, so only its quotes tell where it ends. A name in capitals is a variable of
+  // the environment; under any other name a text without digits is more likely a label.
+  byPattern(
+    "quoted_passphrase",
+    /((?:(?:PASSPHRASE|PASSWORD|SENHA)\\?["']?[ \t]{0,8}[:=][ \t]{0,8}\\?["'])(?=[^"'\r\n]{8,256}["'])|(?:[Pp]assphrase|[Ss]enha)\\?["']?[ \t]{0,8}[:=][ \t]{0,8}\\?["'](?=[^"'\r\n]{8,256}["'])(?=[^"'\d\r\n]{0,256}\d))(?![$<[{])[^"'\\\r\n]+/g,
+    ["PASSPHRASE", "PASSWORD", "SENHA", "assphrase", "enha"],
+  ),
+  byPattern(
+    "volume_password",
+    /(\b(?:veracrypt|VeraCrypt|VERACRYPT)(?:\.exe)?["']?[ \t][^\r\n]{0,300}?(?<=[ \t])(?:\/p|\/password|-p|--password)[ \t=]{1,8})(?!["']?[$<[{])(?:"[^"\r\n]{1,128}"|'[^'\r\n]{1,128}'|[^\s"']{1,128})/g,
+    ["veracrypt", "VeraCrypt", "VERACRYPT"],
+  ),
+  byPattern(
+    "command_password",
+    /(\bcurl(?:\.exe)?[ \t][^\r\n]{0,300}?(?<=[ \t])(?:-u|--user)[ \t=]{1,8}["']?[^\s:"'$<[{]{1,128}:)(?![$<[{])[^\s"']{3,128}/g,
+    ["curl"],
+  ),
+  byPattern("connection_password", /(;[ \t]{0,8}(?:pwd|Pwd|PWD)=)(?![$<[{])[^;\s"'`]{4,}/g, [
+    "pwd=",
+    "Pwd=",
+    "PWD=",
+  ]),
+  byPattern("storage_key", /(\b(?:AccountKey|SharedAccessKey)=)[A-Za-z0-9+/]{20,}={0,2}/g, [
+    "AccountKey=",
+    "SharedAccessKey=",
+  ]),
+  byPattern(
+    "signed_url",
+    /([?&](?:sig|wsTicket|X-Amz-Signature|X-Goog-Signature)=)[A-Za-z0-9%+/=_.~-]{16,}/g,
+    ["sig=", "wsTicket=", "Signature="],
+  ),
+  byPattern(
+    "webhook_url",
+    /(\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)\/|(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/webhooks\/\d{1,20}\/))[\w/-]{20,}/g,
+    ["hooks.slack.com/", "/api/webhooks/"],
+  ),
+  byPattern(
+    "putty_private_key",
+    /(\bPrivate-Lines: \d{1,4}\r?\n)(?:[A-Za-z0-9+/=]{4,}(?:\r?\n|$))+/g,
+    ["Private-Lines: "],
+  ),
+  byPattern(
+    "service_token",
+    /glpat-[\w-]{20,}(?:\.[\w-]+)*|(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}|do[opr]_v1_[0-9a-f]{64}|gsk_[A-Za-z0-9]{30,}|(?<![A-Za-z0-9])xai-[A-Za-z0-9]{40,}|sbp_[0-9a-f]{40}|\bya29\.[\w-]{20,}|(?<![\w/])1\/\/0[\w-]{30,}|GOCSPX-[\w-]{20,}|ASIA[0-9A-Z]{16}(?![0-9A-Za-z])|\bSG\.[\w-]{16,}\.[\w-]{32,}|(?<=(?<!\d)\d{8,10}):AA[\w-]{32,33}(?![\w-])/g,
+    [
+      "glpat-",
+      "hf_",
+      "_v1_",
+      "gsk_",
+      "xai-",
+      "sbp_",
+      "ya29.",
+      "1//0",
+      "GOCSPX-",
+      "ASIA",
+      "SG.",
+      ":AA",
+    ],
+  ),
+];
+
 // `\b` sees no boundary next to `_` or a digit, and names of files often put one there. So a prefix
 // that no word contains needs nothing before it. `sk-` also ends words like "task-", so after a
 // letter its value needs a digit and no hyphen.
@@ -172,6 +242,7 @@ const FINDERS: ReadonlyArray<SecretFinder> = [
     /(Authorization\\?["']?[ \t]*[:=][ \t]*\\?["']?(?:Basic|Bearer|Token)[ \t]+)[A-Za-z0-9._~+/=-]{8,}/gi,
   ),
   byPattern("bearer_token", /(Bearer\s+)[A-Za-z0-9._~+/=-]{20,}/g),
+  ...T6_FINDERS,
   cookieHeaders,
   assignments,
 ];

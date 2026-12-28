@@ -16,6 +16,7 @@ import {
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_VERSION,
 } from "@t3tools/contracts/environment";
+import { HERMES_WS_METHODS } from "@t3tools/contracts/hermesRpc";
 import { chromium, type Browser, type Page } from "playwright-core";
 
 export type Json = Record<string, any>;
@@ -506,7 +507,12 @@ export function makeWriter(rpc: App["rpc"], projectId: string) {
       ...position,
       ...extra,
     });
-    position = { expectedRevision: value.revision, lineageId: value.lineageId };
+    // A backup answers with the revision that it holds, and its own event comes after it.
+    const { revision, lineageId } =
+      tag === HERMES_WS_METHODS.backupCreate
+        ? await rpc.call(HERMES_WS_METHODS.roadmapGet, { projectId })
+        : value;
+    position = { expectedRevision: revision, lineageId };
     return value.record ?? value;
   };
 }

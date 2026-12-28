@@ -778,6 +778,9 @@ jobs:
           echo "INSTALLER=$(cygpath -m "$PWD/${installers[0]}")" >> "$GITHUB_ENV"
           echo "INSTALLER_SHA256=$(sha256sum "${installers[0]}" | cut -d' ' -f1)" >> "$GITHUB_ENV"
 
+      - name: Install Chromium for the packaged server
+        run: node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+
       # The installer stays on this machine; only the summary and the screenshots leave it.
       - name: Install, use, attack, and remove Hermes Code beside a synthetic T3 Code
         id: app
@@ -785,10 +788,6 @@ jobs:
         run: |
           node scripts/hermes/t6-packaged-app.ts --installer "$INSTALLER" \
             --sha256 "$INSTALLER_SHA256" --output t6-summary
-
-      - name: Install Chromium for the packaged server
-        if: ${{ !cancelled() && env.INSTALLER_SHA256 != '' }}
-        run: node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
 
       - name: Test the server inside the installed app
         if: ${{ !cancelled() && env.INSTALLER_SHA256 != '' }}
@@ -1066,7 +1065,7 @@ jobs:
             "t3-mutations": 49,
             "t4-mutations-on-v6": 14,
             "t5-mutations": 55,
-            "t6-mutations": 44,
+            "t6-mutations": 48,
           };
           const inactive = [];
           const statuses = ["PASS", "FAIL", "NOT_RUN", "BLOCKED"];

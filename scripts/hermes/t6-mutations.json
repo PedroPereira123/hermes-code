@@ -7,6 +7,11 @@
       "copy": ["scripts/hermes"],
       "tests": ["--config", "../vite.config.ts", "--dir", ".", "hermes/t6-paths.test.ts"]
     },
+    "detector": {
+      "cwd": "packages/hermes-core",
+      "copy": ["packages/hermes-core"],
+      "tests": ["test/redact.test.ts"]
+    },
     "profile": {
       "cwd": "apps/desktop",
       "copy": ["apps/desktop/src/app"],
@@ -374,6 +379,34 @@
       "suite": "desktop-backend",
       "find": "environment.isPackaged ? closedVolume(environment.homeDirectory) : undefined",
       "replace": "undefined"
+    },
+    {
+      "id": "t6-redact-drop-new-patterns",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "  ...T6_FINDERS,\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-label-as-passphrase",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?=[^\"'\\d\\r\\n]{0,256}\\d)",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-keep-connection-ticket",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:sig|wsTicket|",
+      "replace": "(?:sig|"
+    },
+    {
+      "id": "t6-redact-need-official-volume-name",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "veracrypt|VeraCrypt|VERACRYPT",
+      "replace": "veracrypt|VERACRYPT"
     }
   ]
 }

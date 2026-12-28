@@ -1,0 +1,133 @@
+# Manual de operação pessoal do Hermes Code
+
+Para quem usa o Hermes Code no próprio computador com Windows. As decisões estão em [empacotamento](./20_hermes-empacotamento.md) e [dados em repouso](./21_hermes-dados-em-repouso.md).
+
+**Dado real continua proibido.** Ele depende da homologação da T6, do ensaio deste manual na máquina que será usada, da aceitação escrita dos riscos residuais e de uma decisão específica. Até lá, use apenas dados inventados.
+
+## Antes de instalar
+
+1. Confirme que o Windows ainda recebe correções de segurança: Configurações, Atualização e Segurança. Sem correções, pare aqui.
+2. O aplicativo não tem assinatura digital. Compare o SHA-256 do instalador com o que foi anotado quando ele foi gerado. Se diferir, apague o arquivo:
+
+   ```powershell
+   (Get-FileHash .\instalador.exe -Algorithm SHA256).Hash
+   ```
+
+   O Windows pode avisar que o editor é desconhecido. Isso é esperado. Não desligue o SmartScreen nem o antivírus.
+
+3. Instale o VeraCrypt somente a partir do endereço oficial e confira a assinatura dele. O ensaio da CI usou a versão 1.26.31.
+4. Escolha onde guardar dois segredos **fora deste computador**: a senha do volume e a frase dos backups. Sem a senha do volume, o volume não abre. Sem a frase, os backups não abrem. Ninguém consegue recuperá-las.
+
+O Hermes Code instala ao lado do T3 Code e não lê nem altera a pasta, o perfil ou os atalhos dele.
+
+## Criar o volume
+
+No VeraCrypt, escolha **criar um contêiner de arquivo**. Nunca escolha partição, disco inteiro ou unidade do sistema: isso apaga dados. Se o Windows oferecer formatar uma unidade, recuse.
+
+- Use NTFS e uma letra fixa, por exemplo `V:`.
+- Não marque a opção de guardar senhas na memória.
+- Reserve espaço de sobra. Um volume cheio impede gravações e backups.
+
+## Primeira abertura protegida
+
+Com o volume aberto, no PowerShell:
+
+```powershell
+$frase = Read-Host "Frase dos backups" -AsSecureString
+$env:HERMES_BACKUP_PASSPHRASE = [Net.NetworkCredential]::new("", $frase).Password
+$env:HERMES_CODE_PROTECTED = "1"
+$env:HERMES_CODE_HOME = "V:\Hermes"
+Start-Process (Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Depth 1 -Filter "Hermes Code.exe").FullName
+Remove-Item Env:HERMES_BACKUP_PASSPHRASE
+```
+
+- A frase precisa de pelo menos 16 caracteres, 8 deles diferentes, sem repetição nem sequência. Prefira cinco ou mais palavras sorteadas.
+- Não digite a frase dentro de um comando, porque o PowerShell guarda o histórico. Não a salve nas variáveis de ambiente do Windows: o aplicativo recusa abrir se a encontrar lá.
+- O aplicativo guarda a identidade do volume em `.hermes-code-volume.json`, na pasta do usuário, sem segredo. Daí em diante ele só abre com esse mesmo volume. `HERMES_CODE_PROTECTED` e `HERMES_CODE_HOME` deixam de ser necessários. **A frase é pedida pelo procedimento a cada abertura**; sem ela, o aplicativo abre, mas recusa criar e restaurar backups.
+
+**Confirme a frase logo no primeiro dia.** Um erro de digitação na primeira vez não pode ser detectado. Crie um backup, feche o aplicativo, digite a frase de novo e crie outro. Se a segunda digitação for diferente da primeira, o aplicativo recusa.
+
+## Uso diário
+
+1. Abra o volume, depois o aplicativo com a frase.
+2. Trabalhe. Aprovações são sempre feitas por você, na tela.
+3. Feche o aplicativo e depois **desmonte** o volume. Fechar a janela do VeraCrypt não desmonta. Com o volume aberto, qualquer programa da sua conta lê os dados.
+
+Desmonte também antes de deixar o computador sozinho. A suspensão e a hibernação podem gravar a memória no disco, fora do volume.
+
+## Cópias
+
+O aplicativo faz backup cifrado dentro do próprio volume. Isso não protege contra a perda do disco. Uma vez por semana, com o aplicativo fechado e o volume desmontado, copie o arquivo do contêiner para outro disco. Guarde também uma cópia da pasta `V:\Hermes\userdata\hermes-backups`: os arquivos dela já estão cifrados pela frase.
+
+Uma cópia nunca restaurada não é uma garantia. Faça o ensaio abaixo.
+
+## Quando algo dá errado
+
+| O que aparece                                  | O que fazer                                                                           |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------- |
+| O volume não está aberto                       | Abra-o no VeraCrypt com a letra de sempre. O aplicativo não usa outra pasta no lugar. |
+| Este não é o volume dos dados                  | Outro disco está com a letra. Desmonte-o e abra o volume certo.                       |
+| A pasta não está em um volume VeraCrypt aberto | A letra aponta para um disco comum. Não copie os dados para lá.                       |
+| O Windows guarda a frase                       | Remova `HERMES_BACKUP_PASSPHRASE` das variáveis do Windows e **troque a frase**.      |
+| A frase mudou                                  | Digite a mesma frase dos backups anteriores. Não apague `passphrase.check`.           |
+| O volume sumiu com o aplicativo aberto         | Feche o aplicativo, abra o volume e comece de novo.                                   |
+
+**Recuperar um backup.** Feche o aplicativo e abra o volume. O comando precisa do código-fonte da mesma versão e do Node:
+
+```powershell
+$frase = Read-Host "Frase dos backups" -AsSecureString
+$env:HERMES_BACKUP_PASSPHRASE = [Net.NetworkCredential]::new("", $frase).Password
+node scripts/hermes/t6-recover.ts list --home V:\Hermes
+node scripts/hermes/t6-recover.ts restore --home V:\Hermes --backup <identificador da lista>
+Remove-Item Env:HERMES_BACKUP_PASSPHRASE
+```
+
+O estado substituído fica guardado, cifrado, e aparece em `copies` na lista. Para voltar a ele, ou à versão anterior do aplicativo depois de uma migração, use `return --home V:\Hermes --copy <nome>`.
+
+**Volume perdido.** Se houver cópia do contêiner, abra a cópia com a mesma letra. Se só houver os backups:
+
+1. Crie um volume novo e abra-o com a letra de sempre.
+2. Apague `.hermes-code-volume.json` da pasta do usuário. Só faça isso quando o volume antigo estiver mesmo perdido.
+3. Crie `V:\Hermes` com um arquivo vazio chamado `.hermes-code-home` e copie os backups para `V:\Hermes\userdata\hermes-backups`.
+4. Restaure como acima e abra pela sequência da primeira abertura protegida.
+
+**Senha ou frase perdida.** Não há recuperação. Sem a senha do volume restam os backups e a frase. Sem a frase resta o volume. Sem as duas, os dados se foram.
+
+**Trocar a frase.** Não há troca automática. Mova os backups antigos, junto com `passphrase.check`, para outra pasta do volume, anote que eles pedem a frase antiga e crie um backup novo.
+
+## Ensaio obrigatório nesta máquina
+
+A CI prova o mecanismo em um Windows descartável, não neste computador. Faça com dados inventados e anote data e resultado, sem anotar segredos:
+
+- [ ] Criar um projeto fictício e um backup; reiniciar o aplicativo e digitar a frase de novo.
+- [ ] Desmontar o volume e confirmar que o aplicativo não abre.
+- [ ] Reiniciar o computador, abrir o volume e conferir o projeto.
+- [ ] Abrir a cópia do contêiner no lugar do original e conferir o projeto.
+- [ ] Restaurar um backup em um volume novo.
+- [ ] Buscar a senha e a frase guardadas fora do computador e abrir tudo só com elas.
+
+Enquanto a lista não estiver completa, o critério T6-A8 continua `NOT_RUN` para esta máquina.
+
+## O que fica de fora da proteção
+
+**Segredos em textos.** O briefing oculta formatos conhecidos de credencial: tokens de serviços, `senha:` e `password=`, chaves privadas, a frase dos backups. Ele **não** reconhece uma senha contada em uma frase ("a senha do banco é…"), uma frase com espaços e sem aspas, uma chave solta sem nome antes, nem dados pessoais como CPF, e-mail e telefone. Leia o texto antes de aprovar.
+
+**Outros canais.** A aprovação vale para o texto enviado pelo Hermes. Colar à mão, anexar um arquivo, o terminal e as ferramentas dos agentes não passam por ela.
+
+**Histórico.** Eventos podem conter nomes de pastas e não são apagados com o projeto. Não ponha segredos nem nomes de clientes em títulos, caminhos ou identificadores.
+
+**Fontes externas.** As pastas acima da raiz configurada são consideradas confiáveis. A leitura só aceita cofres marcados como sintéticos.
+
+**Acesso remoto.** O painel Hermes só responde na janela do próprio aplicativo. Navegadores e celulares pareados são recusados, e o acesso pela rede fica desligado.
+
+**Navegador interno.** Ele não alcança o painel de aprovação. Gravações e respostas a diálogos de página, inclusive de autenticação, estão indisponíveis.
+
+**A conta do Windows.** Um programa mal-intencionado na mesma conta, com o volume aberto, lê os dados e a memória. O arquivo de paginação, a hibernação e os relatórios de falha do Windows também ficam fora do volume.
+
+**Dados de antes do modo protegido.** O que já estava em `.hermes-code`, na pasta do usuário, não é convertido nem apagado.
+
+## Atualizar e remover
+
+Não há atualização automática. Antes de instalar uma versão nova, crie um backup e copie o contêiner. Uma versão antiga recusa um banco mais novo; use a cópia `return` para voltar.
+
+A remoção pelo Windows retira o programa e o protocolo próprio. O volume e `.hermes-code` ficam, porque são seus dados.

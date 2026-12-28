@@ -1,0 +1,161 @@
+import * as NodeAssert from "node:assert/strict";
+import { describe, it } from "vite-plus/test";
+
+import { BRIEFING_MAX_CHARS } from "../src/briefing.ts";
+import { MARK, findResidualSecrets, redact } from "../src/redact.ts";
+
+// Every value is synthetic. The parts are joined here so that no scanner takes one for a leak.
+const MIXED = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0";
+const HEX = "0123456789abcdef";
+const join = (...parts: ReadonlyArray<string>): string => parts.join("");
+
+/** T6, BY-10: the formats that the detector of T5 let through. */
+describe("secret patterns added in T6", () => {
+  const phrase = "seis lagartos cruzam a ponte";
+  const CAUGHT: ReadonlyArray<[name: string, text: string, kept: string]> = [
+    [
+      "backup passphrase in PowerShell",
+      `$env:HERMES_BACKUP_PASSPHRASE = '${phrase}'; hermes`,
+      `$env:HERMES_BACKUP_PASSPHRASE = '${MARK}'; hermes`,
+    ],
+    [
+      "backup passphrase in a shell",
+      `HERMES_BACKUP_PASSPHRASE="${phrase}"`,
+      `HERMES_BACKUP_PASSPHRASE="${MARK}"`,
+    ],
+    [
+      "backup passphrase without spaces",
+      "HERMES_BACKUP_PASSPHRASE=seis-lagartos",
+      `HERMES_BACKUP_PASSPHRASE=${MARK}`,
+    ],
+    [
+      "backup passphrase in JSON",
+      `{"HERMES_BACKUP_PASSPHRASE":"${phrase}"}`,
+      `{"HERMES_BACKUP_PASSPHRASE":"${MARK}"}`,
+    ],
+    ["quoted phrase with a digit", `senha: "${phrase} 47"`, `senha: "${MARK}"`],
+    ["senha", "senha: Abacaxi#2026!", `senha: ${MARK}`],
+    ["quoted senha", 'Senha = "Abacaxi#2026!"', `Senha = "${MARK}"`],
+    [
+      "volume password",
+      "veracrypt.exe /volume x.hc /password Abacaxi#2026! /quit",
+      `veracrypt.exe /volume x.hc /password ${MARK} /quit`,
+    ],
+    [
+      "quoted volume password",
+      `"C:\\Programs\\VeraCrypt.exe" /v d:\\x.hc /p "${phrase}" /q`,
+      `"C:\\Programs\\VeraCrypt.exe" /v d:\\x.hc /p ${MARK} /q`,
+    ],
+    ["curl user", "curl -s -u ana:Abc#26 https://x.test", `curl -s -u ana:${MARK} https://x.test`],
+    ["connection string", "Server=db;Uid=sa;Pwd=Abc#26;", `Server=db;Uid=sa;Pwd=${MARK};`],
+    ["storage key", join("Account", "Key=", MIXED, MIXED, "==;"), `AccountKey=${MARK};`],
+    [
+      "signed address",
+      `https://x.test/c?sv=2024&sig=${MIXED}%3D&se=1`,
+      `https://x.test/c?sv=2024&sig=${MARK}&se=1`,
+    ],
+    [
+      "ticket of the T3 connection",
+      `ws://127.0.0.1:3773/ws?wsTicket=${MIXED}`,
+      `ws://127.0.0.1:3773/ws?wsTicket=${MARK}`,
+    ],
+    [
+      "Slack webhook",
+      join("https://hooks.slack", ".com/services/T00000000/B00000000/", MIXED),
+      join("https://hooks.slack", `.com/services/${MARK}`),
+    ],
+    [
+      "Discord webhook",
+      join("https://discord", ".com/api/webhooks/123456789012345678/", MIXED, MIXED),
+      join("https://discord", `.com/api/webhooks/123456789012345678/${MARK}`),
+    ],
+    [
+      "PuTTY key",
+      `Private-Lines: 2\r\n${MIXED}\r\n${MIXED}=\r\nPrivate-MAC: x`,
+      `Private-Lines: 2\r\n${MARK}Private-MAC: x`,
+    ],
+    ["GitLab", `a ${join("gl", "pat-", MIXED.slice(0, 20))} b`, `a ${MARK} b`],
+    ["Hugging Face", `a ${join("h", "f_", MIXED.slice(0, 34))} b`, `a ${MARK} b`],
+    ["DigitalOcean", `a ${join("do", "p_v1_", HEX.repeat(4))} b`, `a ${MARK} b`],
+    ["Groq", `a ${join("gs", "k_", MIXED)} b`, `a ${MARK} b`],
+    ["xAI", `a ${join("xa", "i-", MIXED, MIXED)} b`, `a ${MARK} b`],
+    ["Supabase", `a ${join("sb", "p_", HEX.repeat(3).slice(0, 40))} b`, `a ${MARK} b`],
+    ["Google access", `a ${join("ya", "29.", MIXED)} b`, `a ${MARK} b`],
+    ["Google refresh", `a ${join("1/", "/0", MIXED)} b`, `a ${MARK} b`],
+    ["Google client", `a ${join("GOC", "SPX-", MIXED.slice(0, 28))} b`, `a ${MARK} b`],
+    [
+      "temporary AWS key",
+      `a ${join("AS", "IA", MIXED.slice(0, 16).toUpperCase())} b`,
+      `a ${MARK} b`,
+    ],
+    ["SendGrid", `a ${join("S", "G.", MIXED.slice(0, 22), ".", MIXED, "abc")} b`, `a ${MARK} b`],
+    ["Telegram", `a ${join("123456789", ":AA", MIXED.slice(0, 33))} b`, `a 123456789${MARK} b`],
+  ];
+  it.each(CAUGHT)("removes: %s", (_name, text, expected) => {
+    NodeAssert.ok(findResidualSecrets(text).length > 0);
+    NodeAssert.equal(redact(text), expected);
+    NodeAssert.equal(redact(expected), expected);
+    NodeAssert.deepEqual(findResidualSecrets(expected), []);
+  });
+
+  const ORDINARY = [
+    "A senha: deve ter 16 letras; o token: ver doc 47",
+    "Definir passphrase: mínimo de 16 caracteres",
+    'senha: "Informe a senha do volume"',
+    "const passphrase = readPassphrase();",
+    "$env:HERMES_BACKUP_PASSPHRASE = $frase",
+    '$env:HERMES_BACKUP_PASSPHRASE = "$frase"',
+    "const HERMES_BACKUP_PASSPHRASE = process.env.HERMES_BACKUP_PASSPHRASE;",
+    "veracrypt /volume x.hc /letter H /quit",
+    "veracrypt /volume x.hc /password $senha",
+    "veracrypt /volume x.hc /password <sua senha>",
+    "curl -u ana:$SENHA https://x.test",
+    "PWD=/home/ana/projeto1",
+    "commit c4338e22aca6b21b15113941fa142614f34ca2f5",
+    `sha256 ${HEX.repeat(4)}`,
+    "id 2488948f-44f4-443f-9ceb-9b98fe80631b",
+    "https://x.test/?signal=abcdefghijklmnopqrst",
+    "às 12345678:AAA",
+  ];
+  it.each(ORDINARY)("keeps: %s", (text) => {
+    NodeAssert.equal(redact(text), text);
+    NodeAssert.deepEqual(findResidualSecrets(text), []);
+  });
+
+  // What the detector cannot know. The notice in the briefing and the manual say the same.
+  const LIMITS = [
+    ["a secret with no announcement", "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEYAA"],
+    ["a password told in a sentence", "a senha do banco é Abacaxi#2026!"],
+    ["a phrase with spaces and no quotes", `passphrase: ${phrase} 47`],
+    ["personal data, which is no credential", "CPF 123.456.789-09, ana@example.com"],
+  ];
+  it.each(LIMITS)("does not see: %s", (_name, text) => {
+    NodeAssert.deepEqual(findResidualSecrets(text), []);
+  });
+
+  it.each([
+    'HERMES_BACKUP_PASSPHRASE="a ',
+    "senha: 'a ",
+    "senha='",
+    "veracrypt /p ",
+    "veracrypt ",
+    "curl -u a:",
+    "curl ",
+    "SG.aaaaaaaaaaaaaaaaaaaa",
+    "?sig=",
+    "Private-Lines: 1\nAAAA\n",
+    "123456789",
+    ";pwd=",
+    "glpat-",
+    "https://discord.com/api/webhooks/1/",
+  ])("reads 120000 characters of %j in less than 500 ms", (unit) => {
+    const text = unit.repeat(Math.ceil(BRIEFING_MAX_CHARS / unit.length));
+    // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- the bound is far above linear work and far below quadratic.
+    const start = performance.now();
+    redact(text);
+    findResidualSecrets(text);
+    // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- as above.
+    const elapsed = performance.now() - start;
+    NodeAssert.ok(elapsed < 500, `took ${Math.round(elapsed)} ms`);
+  });
+});

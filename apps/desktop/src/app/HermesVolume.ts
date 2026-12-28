@@ -60,7 +60,9 @@ let queryDosDevice: ((drive: string, target: Buffer, size: number) => number) | 
 
 export const systemVolumes: VolumeReader = {
   deviceOf: (drive) => {
-    // Loaded only in protected mode, and only on Windows, where the installer ships it.
+    // Elsewhere there is no such device, so no folder passes for protected.
+    if (process.platform !== "win32") return undefined;
+    // Loaded only in protected mode. The installer ships it.
     const koffi = require("koffi") as typeof import("koffi");
     queryDosDevice ??= koffi
       .load("kernel32.dll")

@@ -73,16 +73,40 @@ const isOpen = () => NodeFS.existsSync(DRIVE);
 
 function createContainer(path: string, size: string) {
   const { status } = run(NodePath.join(veracrypt, "VeraCrypt Format.exe"), [
-    ...["/create", path, "/size", size, "/password", VOLUME_PASSWORD],
-    ...["/encryption", "AES", "/hash", "sha-512", "/filesystem", "NTFS", "/silent", "/force"],
+    "/create",
+    path,
+    "/size",
+    size,
+    "/password",
+    VOLUME_PASSWORD,
+    "/encryption",
+    "AES",
+    "/hash",
+    "sha-512",
+    "/filesystem",
+    "NTFS",
+    "/silent",
+    "/force",
   ]);
   same(status, 0, "exit code of the format");
   truthy(NodeFS.existsSync(path), "The container was not created.");
 }
 function mount(path: string, password = VOLUME_PASSWORD) {
   run(NodePath.join(veracrypt, "VeraCrypt.exe"), [
-    ...["/volume", path, "/letter", LETTER, "/password", password, "/hash", "sha-512"],
-    ...["/cache", "n", "/history", "n", "/quit", "/silent"],
+    "/volume",
+    path,
+    "/letter",
+    LETTER,
+    "/password",
+    password,
+    "/hash",
+    "sha-512",
+    "/cache",
+    "n",
+    "/history",
+    "n",
+    "/quit",
+    "/silent",
   ]);
 }
 async function openVolume(path = container) {
@@ -196,9 +220,17 @@ async function proveVeraCrypt() {
       "ACCEPTLICENSE=YES",
     ]);
     truthy(status === 0 || status === 3010, `The VeraCrypt installer answered ${status}.`);
-    const driver = signer(NodePath.join(veracrypt, "veracrypt-x64.sys"));
-    truthy(driver.startsWith("Valid "), `Signature of the driver: ${driver}`);
-    return `package ${signature}; driver ${driver}`;
+    const drivers = [
+      NodePath.join(veracrypt, "veracrypt.sys"),
+      "C:\\Windows\\System32\\drivers\\veracrypt.sys",
+    ].filter((path) => NodeFS.existsSync(path));
+    truthy(drivers.length > 0, `No driver among ${NodeFS.readdirSync(veracrypt).join(", ")}`);
+    const signatures = drivers.map(signer);
+    truthy(
+      signatures.every((answer) => answer.startsWith("Valid ")),
+      `Signatures of the driver: ${signatures.join("; ")}`,
+    );
+    return `package ${signature}; driver ${signatures[0]}`;
   });
   return check("volume-created-and-opened", "T6-A8", async () => {
     createContainer(container, "400M");
@@ -358,7 +390,11 @@ async function proveRecovery() {
         process.execPath,
         [
           NodePath.join(import.meta.dirname, "t6-recover.ts"),
-          ...["restore", "--home", HOME, "--backup", backupId],
+          "restore",
+          "--home",
+          HOME,
+          "--backup",
+          backupId,
         ],
         { env: { ...process.env, HERMES_BACKUP_PASSPHRASE: passphrase }, encoding: "utf8" },
       );

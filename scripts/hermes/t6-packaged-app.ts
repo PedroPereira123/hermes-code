@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console, effecttsgo/global-fetch, t3code/no-global-process-runtime -- Standalone Windows driver with no Effect runtime; it runs on a disposable CI machine.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-fetch, t3code/no-global-process-runtime -- Standalone Windows driver with no Effect runtime; it runs on a disposable CI machine.
 // Installs the unsigned Hermes Code beside a synthetic T3 Code, uses it as a person would, attacks
 // it from its own browser, and removes it. It creates and audits files in the profile of the
 // account that runs it, so it refuses to run anywhere but on a disposable GitHub machine.
@@ -174,12 +174,16 @@ const installedProcesses = () =>
   installation === undefined ? [] : processesBelow(installation.directory);
 
 /** What a terminal of the official app hands to a program that is started in it. */
+const vaults = NodePath.join(NodeOS.tmpdir(), "hermes-synthetic-vaults");
+/** Invented, and typed into the project as a careless person would. */
+const NOTE_PASSWORD = "Lagarto#2026!";
 const hostileEnvironment = {
   T3CODE_HOME: NodePath.join(home, ".t3"),
   T3CODE_PORT: String(OFFICIAL_PORT),
   T3CODE_TELEMETRY_ENABLED: "true",
   T3CODE_DISABLE_AUTO_UPDATE: "false",
   T3CODE_DESKTOP_UPDATE_REPOSITORY: "pingdotgg/t3code",
+  HERMES_SYNTHETIC_SOURCES_ROOT: vaults,
 };
 
 const capture = async (app: App, name: string) => {
@@ -203,7 +207,9 @@ async function seedProject(
   app: App,
 ): Promise<{ readonly first: Delivery; readonly second: Delivery }> {
   const write = makeWriter(app.rpc, PROJECT);
-  await write(HERMES_WS_METHODS.projectsCreate, { data: { name: "Projeto do pacote" } });
+  await write(HERMES_WS_METHODS.projectsCreate, {
+    data: { name: "Projeto do pacote", description: `Acesso de teste, senha: ${NOTE_PASSWORD}` },
+  });
   const groups: Array<{ group: string; step: string }> = [];
   for (const title of ["Entrega 1", "Entrega 2"]) {
     const group = await write(HERMES_WS_METHODS.nodesCreate, {
@@ -607,6 +613,64 @@ async function provePanel() {
     });
     truthy(JSON.stringify(answer).length > 100, "The briefing is empty.");
   });
+  await check("briefing-in-the-panel", "T6-A6", async () => {
+    const running = app!;
+    const tab = running.page.getByRole("tabpanel");
+    const form = tab.locator("form").first();
+    // Overview, which holds the description, and progress.
+    await form.getByRole("checkbox").nth(0).click();
+    await form.getByRole("checkbox").nth(1).click();
+    await form.locator("button[type=submit]").click();
+    const preview = running.page.getByTestId("hermes-briefing-preview");
+    const text = (await preview.locator("pre").textContent({ timeout: 30_000 })) ?? "";
+    truthy(
+      text.includes("Acesso de teste, senha: [segredo removido]"),
+      "The description is missing.",
+    );
+    truthy(!text.includes(NOTE_PASSWORD), "The briefing shows a password.");
+    await capture(running, "05-briefing-preview");
+    await preview.getByRole("checkbox").click();
+    await tab.locator("section", { has: preview }).locator("button").last().click();
+    await running.page.getByTestId("hermes-briefing-sent").waitFor({ timeout: 30_000 });
+    const { manifests } = await running.rpc.call(HERMES_WS_METHODS.contextManifests, {
+      projectId: PROJECT,
+    });
+    same(manifests.length, 1, "briefings on record");
+  });
+  await check("sources-in-the-panel", "T6-A6", async () => {
+    const running = app!;
+    const notes = NodePath.join(vaults, "cofre", "notas");
+    NodeFS.mkdirSync(notes, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(vaults, "cofre", ".hermes-synthetic.json"),
+      JSON.stringify({ synthetic: true }),
+    );
+    NodeFS.writeFileSync(NodePath.join(notes, "decisao.md"), "# Decisão inventada\n");
+    NodeFS.writeFileSync(NodePath.join(notes, "acesso.md"), `senha: ${NOTE_PASSWORD}\n`);
+    const { page } = running;
+    const form = page.getByRole("tabpanel").locator("form").last();
+    await form.locator("[name=label]").fill("Cofre do pacote");
+    await form.locator("[name=vault]").fill("cofre");
+    await form.locator("[name=scope]").fill("notas");
+    await form.locator("button[type=submit]").click();
+    const source = page.locator("[data-testid^=hermes-source-]");
+    await source.getByRole("button").first().click({ timeout: 30_000 });
+    await page.getByTestId("hermes-item-notas/decisao.md").waitFor({ timeout: 30_000 });
+    await capture(running, "05-sources");
+    const { observations } = await running.rpc.call(HERMES_WS_METHODS.memorySourcesList, {
+      projectId: PROJECT,
+    });
+    same(
+      observations[0]?.record.items
+        .map(({ path, state, reason }: Json) => [path, state, reason?.split(":")[0]])
+        .toSorted(),
+      [
+        ["notas/acesso.md", "omitted", "residual_secret"],
+        ["notas/decisao.md", "observed", undefined],
+      ],
+      "files of the source",
+    );
+  });
 }
 
 async function proveBackupNeedsPassphrase() {
@@ -647,6 +711,18 @@ const filesHolding = (text: string) =>
       (needle) => bytes.includes(needle) || bytes.includes(Buffer.from(needle, "utf16le")),
     );
   });
+
+/** What the logs of the app say, for a refusal whose answer gives no reason. */
+function loggedAbout(text: string): string {
+  const logs = NodePath.join(hermesHome, "userdata", "logs");
+  return NodeFS.readdirSync(logs)
+    .flatMap((name) => {
+      const log = NodeFS.readFileSync(NodePath.join(logs, name), "utf8");
+      const at = log.lastIndexOf(text);
+      return at < 0 ? [] : [`${name}: ${log.slice(at, at + 1_500)}`];
+    })
+    .join("\n");
+}
 
 async function proveBackups() {
   const userdata = NodePath.join(hermesHome, "userdata");
@@ -976,7 +1052,12 @@ async function proveBrowserBarrier() {
       await land();
       const { sessions } = await running.rpc.call(WS_METHODS.previewList, { threadId });
       const { tabId } = sessions[0];
-      const viewer = await connectViewer(running.httpBaseUrl, running.token, { threadId, tabId });
+      const viewer = await connectViewer(running.httpBaseUrl, running.token, {
+        threadId,
+        tabId,
+      }).catch((error: unknown) => {
+        throw new Error(`${String(error)}\n${loggedAbout("preview browser failed")}`);
+      });
       try {
         viewer.send({ type: "takeControl" });
         // The control: the server accepts this viewer, and what it asks is carried out.

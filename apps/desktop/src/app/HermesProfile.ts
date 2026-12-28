@@ -208,11 +208,8 @@ export function closedVolume(
 
 /**
  * Chooses and checks the Hermes home before anything else reads or writes. Outside development it
- * also drops what an official app exports to its terminals, which would otherwise choose the
- * home, the port or the telemetry of a Hermes started there.
- *
- * HERMES_CODE_PROTECTED=1 starts the protected mode, which accepts only a home on an open
- * encrypted volume. From then on every start requires that volume, with or without the setting.
+ * also drops what an official app exports to its terminals. HERMES_CODE_PROTECTED=1 accepts only a
+ * home on an open encrypted volume, and every later start requires it, with or without the setting.
  */
 export function prepareHermesProfile(input: HermesProfileInput): HermesProfile {
   const { env, platform, development, volumes = systemVolumes } = input;
