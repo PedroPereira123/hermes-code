@@ -515,7 +515,7 @@
       "id": "t6-redact-label-past-the-quote",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "!value.includes(quote ?? curved) && INSTRUCTION",
+      "find": "!value.includes(quote) && INSTRUCTION",
       "replace": "INSTRUCTION"
     },
     {
@@ -578,7 +578,7 @@
       "id": "t6-redact-single-quotes-as-written",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "[1, 2, 3].map((depth)",
+      "find": "depths.map((depth)",
       "replace": "[0].map((depth)"
     },
     {
@@ -711,8 +711,8 @@
       "id": "t6-redact-prompt-opens-a-value",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "    if (quote !== undefined && quotes.closesText(start)) continue;\n",
-      "replace": ""
+      "find": "    if (quotes.closesText(start)) continue;\n    const end",
+      "replace": "    const end"
     },
     {
       "id": "t6-redact-shell-quote-closes-the-value",
@@ -732,7 +732,7 @@
       "id": "t6-redact-block-ends-inside-a-line",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "if (char === quote && text.charAt(next) === \"@\")",
+      "find": "if (first.char === quote && text.charAt(first.next) === \"@\")",
       "replace": "if (text.slice(line.start, line.end).includes(`${quote}@`))"
     },
     {
@@ -788,15 +788,15 @@
       "id": "t6-redact-item-of-any-name",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "if (target === undefined || nextTarget(head.lastIndex) < at) yield* values;",
+      "find": "if (isTarget) yield* values;",
       "replace": "yield* values;"
     },
     {
       "id": "t6-redact-block-only-under-a-name",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "const block = powerShellBlock(text, at);",
-      "replace": "const block = null as ReturnType<typeof powerShellBlock>;"
+      "find": "const block = quotes.blockAt(at);",
+      "replace": "const block = null as ReturnType<typeof quotes.blockAt>;"
     },
     {
       "id": "t6-redact-escape-as-part-of-the-value",
@@ -809,8 +809,71 @@
       "id": "t6-redact-curved-quotes-without-pairs",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "pairs.get(start - 1) ?? nextLineEnd(start)",
+      "find": "(pairs ??= curvedPairs(text)).get(at) ?? nextLineEnd(start)",
       "replace": "nextLineEnd(start)"
+    },
+    {
+      "id": "t6-redact-command-with-curved-quotes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const OPENING = /(\\\\{0,7})([\"'`“”„‘‚«»‹])/y;",
+      "replace": "const OPENING = /(\\\\{0,7})([\"'`])/y;"
+    },
+    {
+      "id": "t6-redact-inner-value-past-the-outer-one",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const end = start <= whole ? Math.min(last, whole) : last;",
+      "replace": "const end = last;"
+    },
+    {
+      "id": "t6-redact-operand-of-another-option",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const isOther = OTHER_OPTION.test(option);",
+      "replace": "const isOther = false;"
+    },
+    {
+      "id": "t6-redact-target-named-in-a-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "isTarget ||= !isClosed && nextTarget(start) < at;",
+      "replace": "isTarget ||= nextTarget(start) < at;"
+    },
+    {
+      "id": "t6-redact-value-sent-without-its-quotes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (startsAt(text, PIPE, block?.next ?? CLOSING.lastIndex))",
+      "replace": "if (false)"
+    },
+    {
+      "id": "t6-redact-read-a-block-again",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "    known.set(way, block);\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-command-on-one-line-only",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const CONTINUED = `(?:${SPACES}|${NEXT_LINE})`;",
+      "replace": "const CONTINUED = SPACES;"
+    },
+    {
+      "id": "t6-redact-name-at-the-end-of-a-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "          !startsAt(text, NEXT_FIELD, at) &&\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-prompt-with-an-escape",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "found.endsWith(\"n\") && !isPrompt",
+      "replace": "found.endsWith(\"n\")"
     }
   ]
 }
