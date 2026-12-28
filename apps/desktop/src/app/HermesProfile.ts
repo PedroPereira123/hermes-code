@@ -22,22 +22,28 @@ const OFFICIAL_PROFILES = [
   "T3 Code (Dev)",
 ];
 
+const OTHER_FOLDER = "Choose another folder in HERMES_CODE_HOME.";
 const REASONS = {
-  "official-folder": "The configured data folder belongs to T3 Code.",
-  "unknown-folder": "The configured data folder is in use and was not created by Hermes Code.",
-  "relative-folder": "HERMES_CODE_HOME must be an absolute folder.",
-  "redirected-folder": "A Hermes Code data folder leads to another place.",
-  "unavailable-folder": "The Hermes Code data folder cannot be used.",
+  "official-folder": ["The configured data folder belongs to T3 Code.", OTHER_FOLDER],
+  "unknown-folder": [
+    "The configured data folder is in use and was not created by Hermes Code.",
+    OTHER_FOLDER,
+  ],
+  "relative-folder": ["HERMES_CODE_HOME must be an absolute folder.", OTHER_FOLDER],
+  "redirected-folder": ["A Hermes Code data folder leads to another place.", OTHER_FOLDER],
+  "unavailable-folder": ["The Hermes Code data folder cannot be used.", OTHER_FOLDER],
+  "persisted-passphrase": [
+    "Windows keeps the backup passphrase in its settings, in the clear.",
+    "Remove HERMES_BACKUP_PASSPHRASE from the environment variables of Windows and choose a new passphrase.",
+  ],
 } as const;
 
 export class HermesProfileRefusedError extends Error {
   readonly reason: keyof typeof REASONS;
   constructor(reason: keyof typeof REASONS, cause?: unknown) {
     // No path here: the message may be copied into a report.
-    super(
-      `${REASONS[reason]} Hermes Code did not start and changed nothing. Choose another folder in HERMES_CODE_HOME.`,
-      { cause },
-    );
+    const [problem, remedy] = REASONS[reason];
+    super(`${problem} Hermes Code did not start and changed nothing. ${remedy}`, { cause });
     this.name = "HermesProfileRefusedError";
     this.reason = reason;
   }

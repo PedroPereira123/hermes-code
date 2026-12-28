@@ -20,6 +20,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopManagedPolicy from "../app/DesktopManagedPolicy.ts";
+import { holdBackupPassphrase } from "../app/HermesPassphrase.ts";
 import * as DesktopBackendConfiguration from "./DesktopBackendConfiguration.ts";
 import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
@@ -312,6 +313,20 @@ describe("DesktopBackendConfiguration", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
+  it.effect("resolvePrimary hands the backup passphrase to the server alone", () =>
+    withHarness(
+      Effect.gen(function* () {
+        const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+        assert.notProperty((yield* configuration.resolvePrimary).env, "HERMES_BACKUP_PASSPHRASE");
+        holdBackupPassphrase({ HERMES_BACKUP_PASSPHRASE: "frase sintetica 47" });
+        const config = yield* configuration.resolvePrimary;
+        holdBackupPassphrase({});
+        assert.equal(config.env.HERMES_BACKUP_PASSPHRASE, "frase sintetica 47");
+        // The start options can reach a log; the environment does not.
+        assert.notInclude(JSON.stringify([config.args, config.bootstrap]), "frase sintetica 47");
+      }),
+    ),
+  );
   it.effect("resolveWsl pins a default-tracking run to the concrete default distro", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

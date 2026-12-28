@@ -37,7 +37,11 @@ export const BUILT_SERVER = {
     host.HERMES_TEST_SERVER_ENTRY ?? NodePath.resolve(import.meta.dirname, "../../dist/bin.mjs"),
   executable: host.HERMES_TEST_SERVER_EXECUTABLE ?? process.execPath,
   environment: host.HERMES_TEST_SERVER_EXECUTABLE
-    ? { ELECTRON_RUN_AS_NODE: "1", HERMES_CODE_PACKAGED: "1" }
+    ? {
+        ELECTRON_RUN_AS_NODE: "1",
+        HERMES_CODE_PACKAGED: "1",
+        HERMES_BACKUP_PASSPHRASE: "frase sintetica do teste 47",
+      }
     : {},
   // Plain Node cannot look inside the archive; the packaging job fails if the server never starts.
   exists: () =>

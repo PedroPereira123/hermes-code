@@ -476,6 +476,7 @@ jobs:
           suite hermes-by05 apps/server src/hermes/hermesBy05.test.ts
           suite hermes-t4-governance apps/server src/hermes/hermesT4Governance.test.ts
           suite hermes-backup-crypto apps/server src/hermes/HermesBackupCrypto.test.ts
+          suite hermes-data-at-rest apps/server src/hermes/HermesDataAtRest.test.ts
           suite hermes-context-briefing apps/server src/hermes/HermesContextBriefing.integration.test.ts
           suite hermes-continuity apps/server src/hermes/HermesContinuity.integration.test.ts
           HERMES_LOAD_METRICS_PATH="$root/t6-summary/hermes-load-metrics.json" \
@@ -564,11 +565,13 @@ jobs:
             runs+=("$name=$status=t6-raw/$name.json")
           }
           suite hermes-profile apps/desktop --project unit src/app/HermesProfile.test.ts \
-            src/app/HermesRestrictions.test.ts src/app/DesktopUserData.test.ts \
+            src/app/HermesPassphrase.test.ts src/app/HermesRestrictions.test.ts \
+            src/app/DesktopUserData.test.ts \
             src/app/DesktopEnvironment.test.ts \
             src/electron/ElectronProtocol.test.ts src/i18n/messages.test.ts
           suite link-schemes packages/shared src/providerAuthReturnUrl.test.ts \
             src/codexAuthHandoff.test.ts src/promptLinks.test.ts src/remote.test.ts
+          suite boot-bundle apps/desktop scripts/main-process-bundle.test.mjs
           suite server-browser apps/server src/preview/ServerBrowser.test.ts
           if [[ "$RUNNER_OS" == Linux ]]; then
             suite desktop-all apps/desktop --project unit
@@ -638,7 +641,8 @@ jobs:
             --output-dir release-t6 --verbose
           mapfile -t installers < <(find release-t6 -maxdepth 1 -name '*.exe')
           test "${#installers[@]}" -eq 1
-          test -z "$(find release-t6 -name '*.yml')"
+          # The builder's own debug report is the one YAML file that is not update metadata.
+          test -z "$(find release-t6 -name '*.yml' ! -name builder-debug.yml)"
           echo "INSTALLER=$(cygpath -m "$PWD/${installers[0]}")" >> "$GITHUB_ENV"
           echo "INSTALLER_SHA256=$(sha256sum "${installers[0]}" | cut -d' ' -f1)" >> "$GITHUB_ENV"
 

@@ -4,9 +4,16 @@ import * as NodeFS from "node:fs";
 
 import * as Electron from "electron";
 
+import { hasPersistedPassphrase, holdBackupPassphrase } from "./app/HermesPassphrase.ts";
 import { HermesProfileRefusedError, prepareHermesProfile } from "./app/HermesProfile.ts";
 
 try {
+  const passphraseGiven = process.env.HERMES_BACKUP_PASSPHRASE !== undefined;
+  holdBackupPassphrase(process.env);
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- Runs before any Effect runtime.
+  if (passphraseGiven && hasPersistedPassphrase(process.platform)) {
+    throw new HermesProfileRefusedError("persisted-passphrase");
+  }
   const profile = prepareHermesProfile({
     env: process.env,
     homeDirectory: NodeOS.homedir(),

@@ -10,6 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
+import { holdBackupPassphrase } from "./HermesBackupProtection.ts";
 import { HermesNewerSchemaError } from "./HermesMigrations.ts";
 import { makeHermesRepository, type HermesRepository } from "./HermesRepository.ts";
 import {
@@ -21,6 +22,9 @@ import {
 import { makeSourceReader } from "./hermesSourceReader.ts";
 import { openHermesDatabase } from "./HermesSqlite.ts";
 import { HermesWriterBusyError } from "./HermesWriterLock.ts";
+
+// As the module loads, so before any layer can start a process that would copy the environment.
+holdBackupPassphrase();
 
 const INGEST_PROJECT = "hermes-ingest";
 const INGEST_EVENTS = 20;

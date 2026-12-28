@@ -115,6 +115,7 @@ import type {
 } from "./HermesRepository.ts";
 import {
   HermesBackupNotFoundError,
+  HermesInvalidBackupError,
   type HermesDatabase,
   type ReconcileLinks,
 } from "./HermesSqlite.ts";
@@ -428,6 +429,7 @@ const HermesWriteFailure = Schema.Union([
   HermesLineageError,
 ]);
 const isMissingBackup = Schema.is(HermesBackupNotFoundError);
+const isInvalidBackup = Schema.is(HermesInvalidBackupError);
 const isReadFailure = Schema.is(HermesReadFailure);
 const isWriteFailure = Schema.is(HermesWriteFailure);
 
@@ -1894,11 +1896,28 @@ export function makeLiveHermesService(
       return admitted;
     });
 
+  const backupRefused = (call: Call, problems: ReadonlyArray<string>) =>
+    new HermesUnavailableError({
+      operation: operationOf(call),
+      reason: `backup_refused: ${problems.join(", ")}`,
+    });
+
+  /** The operator has to know that a passphrase is missing, so a refusal keeps its reason. */
+  const refusingBackup = <T>(call: Call, work: () => T): T => {
+    try {
+      return work();
+    } catch (cause) {
+      throw isInvalidBackup(cause) ? backupRefused(call, cause.problems) : cause;
+    }
+  };
+
   const createBackup = (session: HermesSession, input: Input<"backupCreate">): unknown => {
     const call = beginCall("backupCreate", session, input);
     const admitted = admitBackupAct(call, input);
     if (admitted.project === undefined) return admitted.replay;
-    const manifest = database.createBackup(call.projectId, ids.nextId("bkp"), call.now);
+    const manifest = refusingBackup(call, () =>
+      database.createBackup(call.projectId, ids.nextId("bkp"), call.now),
+    );
     const title = `Backup criado · ${manifest.backupId}`;
     // A copy of the file cannot be made inside a transaction, so it is recorded once it exists.
     return repository.withTransaction({ projectId: call.projectId }, (tx) =>
@@ -1925,14 +1944,9 @@ export function makeLiveHermesService(
     const admitted = admitBackupAct(call, input);
     if (admitted.project === undefined) return admitted.replay;
     const { valid, problems } = verifiedBackup(projectId, backupId);
-    if (!valid) {
-      throw new HermesUnavailableError({
-        operation: operationOf(call),
-        reason: `backup_refused: ${problems.join(", ")}`,
-      });
-    }
+    if (!valid) throw backupRefused(call, problems);
     const title = `Backup restaurado · ${backupId}`;
-    return database.restoreBackupInPlace(projectId, backupId, now, reconcileLinks, {
+    const audit: Parameters<HermesDatabase["restoreBackupInPlace"]>[4] = {
       onBeforeAudit: onBeforeRestoreAudit,
       // The restored project has a new lineage and no retry keys, so this entry starts them again.
       record: (report) =>
@@ -1943,7 +1957,10 @@ export function makeLiveHermesService(
             records: { ...report.records, events: (report.records.events ?? 0) + 1 },
           })),
         ),
-    });
+    };
+    return refusingBackup(call, () =>
+      database.restoreBackupInPlace(projectId, backupId, now, reconcileLinks, audit),
+    );
   };
 
   type SendInput = Input<"contextSend">;

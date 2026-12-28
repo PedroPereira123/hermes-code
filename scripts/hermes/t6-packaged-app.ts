@@ -1,8 +1,9 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-fetch, effecttsgo/global-timers, t3code/no-global-process-runtime -- Standalone Windows driver with no Effect runtime; it runs on a disposable CI machine.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console, effecttsgo/global-fetch, t3code/no-global-process-runtime -- Standalone Windows driver with no Effect runtime; it runs on a disposable CI machine.
 // Installs the unsigned Hermes Code beside a synthetic T3 Code, uses it as a person would, attacks
 // it from its own browser, and removes it. It creates and audits files in the profile of the
 // account that runs it, so it refuses to run anywhere but on a disposable GitHub machine.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
@@ -63,6 +64,9 @@ const OFFICIAL_CLASS = "HKCU\\Software\\Classes\\t3code";
 const OFFICIAL_UNINSTALL =
   "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\t3code-synthetic";
 const PROJECT = "p-packaged";
+const BACKUP_PROJECT = "p-backup";
+// Synthetic, and known to nobody but this run.
+const PASSPHRASE = `frase sintetica ${NodeCrypto.randomBytes(9).toString("hex")}`;
 const WAITING = "Aguardando aprovação";
 
 interface Check {
@@ -106,8 +110,6 @@ const same = (actual: unknown, expected: unknown, what: string) => {
 const truthy = (value: unknown, what: string) => {
   if (!value) throw new Error(what);
 };
-
-// --- A synthetic T3 Code installation, in every place the official app has used -------------
 
 const officialFolders = [
   NodePath.join(home, ".t3"),
@@ -171,8 +173,6 @@ const registry = (key: string) =>
     windowsHide: true,
   });
 const officialRegistry = () => registry(OFFICIAL_CLASS) + registry(OFFICIAL_UNINSTALL);
-
-// --- The installed application ----------------------------------------------------------------
 
 interface Installation {
   readonly directory: string;
@@ -275,21 +275,19 @@ const openRoute = (app: App, route: string) =>
     window.location.hash = `#${next}`;
   }, route);
 
-// --- Hermes data, written the way the panel writes it -----------------------------------------
-
-function makeWriter(rpc: App["rpc"]) {
+function makeWriter(rpc: App["rpc"], projectId = PROJECT) {
   let key = 0;
   let position: Json = {};
   return async (tag: string, extra: Json): Promise<Json> => {
     key += 1;
     const value = await rpc.call(tag, {
-      projectId: PROJECT,
-      idempotencyKey: `${PROJECT}-${key}`,
+      projectId,
+      idempotencyKey: `${projectId}-${key}`,
       ...position,
       ...extra,
     });
     position = { expectedRevision: value.revision, lineageId: value.lineageId };
-    return value.record;
+    return value.record ?? value;
   };
 }
 
@@ -350,8 +348,6 @@ async function approveInPanel(app: App, delivery: Delivery) {
   );
 }
 
-// --- A web page inside the app's browser panel ------------------------------------------------
-
 const targetsOf = async (app: App): Promise<ReadonlyArray<Json>> =>
   (await fetch(`http://127.0.0.1:${app.devToolsPort}/json/list`)).json() as Promise<Array<Json>>;
 
@@ -378,8 +374,6 @@ function startAttacker(controlPlane: string): Promise<{ server: NodeHttp.Server;
     });
   });
 }
-
-// --- The proof --------------------------------------------------------------------------------
 
 const started = new Date();
 let audit: ReadAudit | undefined;
@@ -635,6 +629,138 @@ async function provePanel() {
   });
 }
 
+async function proveBackupNeedsPassphrase() {
+  await check("no-backup-without-passphrase", "T6-A7", async () => {
+    const { rpc } = app!;
+    const { revision, lineageId } = await roadmap(app!);
+    const answer = await rpc
+      .call(HERMES_WS_METHODS.backupCreate, {
+        projectId: PROJECT,
+        idempotencyKey: "backup-without-passphrase",
+        expectedRevision: revision,
+        lineageId,
+      })
+      .then(() => "created", String);
+    truthy(answer.includes("backup_refused: passphrase_missing"), `The server said: ${answer}`);
+    truthy(
+      !NodeFS.existsSync(NodePath.join(hermesHome, "userdata", "hermes-backups")),
+      "The refused backup left files.",
+    );
+  });
+}
+
+/** Files below the Hermes folder that hold the text in any form a program would write it. */
+const filesHolding = (text: string) =>
+  NodeFS.readdirSync(hermesHome, { recursive: true, encoding: "utf8" }).filter((name) => {
+    const path = NodePath.join(hermesHome, name);
+    let bytes: Buffer;
+    try {
+      if (!NodeFS.statSync(path).isFile()) return false;
+      bytes = NodeFS.readFileSync(path);
+    } catch (error) {
+      // SQLite and Chromium keep a few lock files closed to other processes while they run.
+      if (["EBUSY", "EPERM", "ENOENT"].includes(String((error as Json).code))) return false;
+      throw error;
+    }
+    const encoded = Buffer.from(text).toString("base64").replace(/=+$/, "");
+    return [text, encoded, encodeURIComponent(text)].some(
+      (needle) => bytes.includes(needle) || bytes.includes(Buffer.from(needle, "utf16le")),
+    );
+  });
+
+async function proveBackups() {
+  const userdata = NodePath.join(hermesHome, "userdata");
+  await check("backup-and-restore-encrypted", "T6-A7", async () => {
+    const { rpc } = app!;
+    const write = makeWriter(rpc, BACKUP_PROJECT);
+    await write(HERMES_WS_METHODS.projectsCreate, { data: { name: "Projeto do backup" } });
+    await write(HERMES_WS_METHODS.nodesCreate, {
+      data: { title: "Antes do backup", parent: BACKUP_PROJECT },
+    });
+    const { backupId } = await write(HERMES_WS_METHODS.backupCreate, {});
+    const verified = await rpc.call(HERMES_WS_METHODS.backupVerify, {
+      projectId: BACKUP_PROJECT,
+      backupId,
+    });
+    same([verified.valid, verified.problems], [true, []], "check of the backup");
+    const { revision, lineageId } = await rpc.call(HERMES_WS_METHODS.roadmapGet, {
+      projectId: BACKUP_PROJECT,
+    });
+    await rpc.call(HERMES_WS_METHODS.backupRestore, {
+      projectId: BACKUP_PROJECT,
+      idempotencyKey: "restore",
+      expectedRevision: revision,
+      lineageId,
+      backupId,
+    });
+    const copies = NodeFS.readdirSync(userdata, { recursive: true, encoding: "utf8" }).filter(
+      (name) => /before-restore|hermes-backups\\./.test(name),
+    );
+    truthy(
+      copies.some((name) => name.includes("before-restore")),
+      "The restore kept no previous copy.",
+    );
+    same(
+      copies.filter((name) => !/\.(?:enc|manifest\.json|check)$/.test(name)),
+      [],
+      "copies in the clear",
+    );
+    return `${copies.length} files, none in the clear`;
+  });
+  await check("passphrase-not-inherited", "T6-A8", async () => {
+    const { rpc } = app!;
+    const cwd = NodeFS.mkdtempSync(NodePath.join(temporary, "hermes-terminal-"));
+    const answer = NodePath.join(cwd, "environment.json");
+    NodeFS.writeFileSync(
+      NodePath.join(cwd, "dump.cjs"),
+      `const fs = require("fs"); fs.writeFileSync("partial", JSON.stringify(process.env)); fs.renameSync("partial", "environment.json");`,
+    );
+    const terminal = { threadId: fixtureThread(), terminalId: "hermes-environment" };
+    await rpc.call(WS_METHODS.terminalOpen, { ...terminal, cwd });
+    await sleep(3_000);
+    await rpc.call(WS_METHODS.terminalWrite, { ...terminal, data: "node dump.cjs\r" });
+    await until("the terminal to list its environment", () => NodeFS.existsSync(answer));
+    const text = NodeFS.readFileSync(answer, "utf8");
+    // The control: other variables of the app do reach the terminal.
+    truthy(text.includes("HERMES_CODE_PACKAGED"), "The terminal did not inherit the environment.");
+    truthy(!text.includes(PASSPHRASE), "The terminal received the passphrase.");
+  });
+  await check("passphrase-not-on-disk", "T6-A8", () => {
+    same(filesHolding(PASSPHRASE), [], "files that hold the passphrase");
+    const planted = NodePath.join(userdata, "logs-control.txt");
+    NodeFS.writeFileSync(planted, `x${PASSPHRASE}`, "utf16le");
+    try {
+      same(
+        filesHolding(PASSPHRASE).map((name) => NodePath.basename(name)),
+        ["logs-control.txt"],
+        "files found by the control",
+      );
+    } finally {
+      NodeFS.rmSync(planted);
+    }
+  });
+}
+
+async function provePersistedPassphraseRefused() {
+  await check("persisted-passphrase-refused", "T6-A8", async () => {
+    const key = "HKCU\\Environment";
+    const name = "HERMES_BACKUP_PASSPHRASE";
+    NodeChildProcess.execFileSync("reg.exe", ["add", key, "/v", name, "/d", PASSPHRASE, "/f"]);
+    try {
+      const { stderr } = spawnApp({ [name]: PASSPHRASE });
+      await until("the refusal", () =>
+        stderr().includes("HERMES_PROFILE_REFUSED persisted-passphrase"),
+      );
+      truthy(!stderr().includes(PASSPHRASE), "The refusal repeats the passphrase.");
+    } finally {
+      NodeChildProcess.execFileSync("reg.exe", ["delete", key, "/v", name, "/f"]);
+      for (const { id } of installedProcesses())
+        NodeChildProcess.spawnSync("taskkill.exe", ["/F", "/PID", String(id)]);
+      await until("the refused app to leave", () => installedProcesses().length === 0);
+    }
+  });
+}
+
 async function proveRestart() {
   await check("closes-without-leftovers", "T6-A2", async () => {
     await closeApp(app!);
@@ -645,13 +771,33 @@ async function proveRestart() {
     const state = NodePath.join(hermesHome, "userdata", "statev2.sqlite");
     for (const suffix of ["-wal", "-shm"]) NodeFS.rmSync(state + suffix, { force: true });
     NodeFS.copyFileSync(FIXTURE, state);
-    app = await startApp(hostileEnvironment);
+    app = await startApp({ ...hostileEnvironment, HERMES_BACKUP_PASSPHRASE: PASSPHRASE });
     same(await statusOf(app, deliveries!.first), "Aprovada", "first delivery after the restart");
     same(await statusOf(app, deliveries!.second), WAITING, "second delivery after the restart");
     await openPanel(app);
     await app.page.getByTestId(`hermes-node-${deliveries!.first.node}`).waitFor();
     await capture(app, "06-after-restart");
   });
+}
+
+function fixtureThread(): string {
+  const db = new NodeSqlite.DatabaseSync(FIXTURE, { readOnly: true });
+  try {
+    const tables = db
+      .prepare("select name from sqlite_master where type = 'table'")
+      .all()
+      .map(({ name }) => String(name));
+    for (const table of tables.filter((name) => /thread/i.test(name))) {
+      const columns = db.prepare(`select name from pragma_table_info(?)`).all(table);
+      if (!columns.some(({ name }) => name === "thread_id")) continue;
+      if (!columns.some(({ name }) => name === "title")) continue;
+      const row = db.prepare(`select thread_id from "${table}" where title = ?`).get(THREAD_TITLE);
+      if (row) return String(row.thread_id);
+    }
+  } finally {
+    db.close();
+  }
+  throw new Error("The fixture has no thread.");
 }
 
 async function proveBrowserBarrier() {
@@ -661,27 +807,7 @@ async function proveBrowserBarrier() {
   let guest: DevTools | undefined;
   const guestTarget = async () =>
     (await targetsOf(running)).find(({ url }) => String(url).startsWith(attacker.origin));
-  const threadId = (() => {
-    const db = new NodeSqlite.DatabaseSync(FIXTURE, { readOnly: true });
-    try {
-      const tables = db
-        .prepare("select name from sqlite_master where type = 'table'")
-        .all()
-        .map(({ name }) => String(name));
-      for (const table of tables.filter((name) => /thread/i.test(name))) {
-        const columns = db.prepare(`select name from pragma_table_info(?)`).all(table);
-        if (!columns.some(({ name }) => name === "thread_id")) continue;
-        if (!columns.some(({ name }) => name === "title")) continue;
-        const row = db
-          .prepare(`select thread_id from "${table}" where title = ?`)
-          .get(THREAD_TITLE);
-        if (row) return String(row.thread_id);
-      }
-    } finally {
-      db.close();
-    }
-    throw new Error("The fixture has no thread.");
-  })();
+  const threadId = fixtureThread();
 
   /** Fails when any page of the app, except its own window, shows the control plane. */
   const expectOutside = async () => {
@@ -1006,12 +1132,15 @@ try {
   if (installation) {
     await proveToolInventory();
     await proveRefusals();
+    await provePersistedPassphraseRefused();
     await proveFirstStart();
     if (app) {
       await provePanel();
+      await proveBackupNeedsPassphrase();
       await proveRestart();
     }
     if (app && deliveries) {
+      await proveBackups();
       await proveBrowserBarrier();
       await proveLinks();
     }
@@ -1029,7 +1158,17 @@ try {
 }
 
 const failed = checks.filter(({ ok }) => !ok);
-const REQUIRED = ["T6-A2", "T6-A3", "T6-A4", "T6-A5", "T6-A6", "T6-A13", "T6-A15"];
+const REQUIRED = [
+  "T6-A2",
+  "T6-A3",
+  "T6-A4",
+  "T6-A5",
+  "T6-A6",
+  "T6-A7",
+  "T6-A8",
+  "T6-A13",
+  "T6-A15",
+];
 const missing = REQUIRED.filter(
   (criterion) => !checks.some((entry) => entry.criterion === criterion),
 );

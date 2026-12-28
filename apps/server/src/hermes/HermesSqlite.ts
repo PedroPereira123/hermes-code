@@ -11,6 +11,12 @@ import * as Schema from "effect/Schema";
 
 import { decryptHermesBackupFile, encryptHermesBackupFile } from "./HermesBackupCrypto.ts";
 import {
+  isPassphraseOfFolder,
+  isProtectedMode,
+  openingPassphrase,
+  sealingPassphrase,
+} from "./HermesBackupProtection.ts";
+import {
   assertSupportedSchema,
   readSqliteUserVersion,
   readSqliteWalUserVersion,
@@ -50,6 +56,22 @@ export class HermesInvalidBackupError extends Schema.TaggedError<HermesInvalidBa
 }
 
 const isCloseError = Schema.is(HermesCloseError);
+
+/** Decides before anything is written whether a new copy is encrypted, in the clear, or refused. */
+function requireSealing(paths: HermesPaths): string | undefined {
+  const passphrase = sealingPassphrase();
+  if (typeof passphrase === "object") {
+    throw new HermesInvalidBackupError({ problems: [passphrase.problem] });
+  }
+  if (
+    passphrase !== undefined &&
+    isProtectedMode() &&
+    !isPassphraseOfFolder(paths.backups, passphrase)
+  ) {
+    throw new HermesInvalidBackupError({ problems: ["passphrase_changed"] });
+  }
+  return passphrase;
+}
 
 /** A link as stored, with the last state in which its target was seen. */
 interface HermesStoredLink {
@@ -290,12 +312,12 @@ function createBackup(
   ) {
     throw new HermesInvalidBackupError({ problems: ["already_exists"] });
   }
+  const passphrase = requireSealing(paths);
   NodeFS.mkdirSync(paths.backups, { recursive: true });
   try {
     const vacuum = `${target.database}.vacuum`;
     db.exec(`VACUUM INTO '${vacuum.replaceAll("'", "''")}'`);
-    const passphrase = process.env.HERMES_BACKUP_PASSPHRASE;
-    const encrypted = typeof passphrase === "string" && passphrase.length >= 12;
+    const encrypted = passphrase !== undefined;
     if (encrypted) encryptHermesBackupFile(vacuum, `${target.database}.enc`, passphrase);
     else NodeFS.renameSync(vacuum, target.database);
     const inspected = encrypted ? vacuum : target.database;
@@ -380,8 +402,8 @@ function verifyBackup(
   const temporary = `${target.database}.decrypting`;
   try {
     if (NodeFS.existsSync(encrypted)) {
-      const passphrase = process.env.HERMES_BACKUP_PASSPHRASE;
-      if (typeof passphrase !== "string" || passphrase.length < 12) problems.push("missing_file");
+      const passphrase = openingPassphrase();
+      if (passphrase === undefined) problems.push("passphrase_missing");
       else {
         try {
           NodeFS.rmSync(temporary, { force: true });
@@ -392,8 +414,9 @@ function verifyBackup(
         }
       }
     }
-    if (!NodeFS.existsSync(inspected)) problems.push("missing_file");
-    else if (problems.length === 0) {
+    if (!NodeFS.existsSync(inspected)) {
+      if (!NodeFS.existsSync(encrypted)) problems.push("missing_file");
+    } else if (problems.length === 0) {
       if (sha256File(inspected) !== manifest.value.sha256) problems.push("sha256_mismatch");
       // The checksum covers the main file alone, so SQLite must not open it next to a foreign WAL.
       if (SIDE_FILES.some((suffix) => NodeFS.existsSync(inspected + suffix))) {
@@ -650,8 +673,50 @@ function copyDatabase(from: string, to: string): void {
 function savedCopyPath(paths: HermesPaths, nowIso: string): string {
   const base = `${paths.database}.before-restore-${nowIso.replaceAll(":", "-")}`;
   let path = base;
-  for (let copy = 1; NodeFS.existsSync(path); copy += 1) path = `${base}-${copy}`;
+  const taken = () => ["", ".enc"].some((suffix) => NodeFS.existsSync(path + suffix));
+  for (let copy = 1; taken(); copy += 1) path = `${base}-${copy}`;
   return path;
+}
+
+/** Keeps what a restore replaces, exactly as it is on disk, and returns how to put it back. */
+function saveBeforeRestore(
+  paths: HermesPaths,
+  nowIso: string,
+  passphrase: string | undefined,
+): () => void {
+  const saved = savedCopyPath(paths, nowIso);
+  if (passphrase === undefined) {
+    copyDatabase(paths.database, saved);
+    return () => copyDatabase(saved, paths.database);
+  }
+  const present = ["", ...SIDE_FILES].filter((suffix) =>
+    NodeFS.existsSync(paths.database + suffix),
+  );
+  // An empty log says nothing, and the shared index is rebuilt from the log.
+  const worthKeeping = present.filter(
+    (suffix) =>
+      suffix === "" || (suffix === "-wal" && NodeFS.statSync(paths.database + suffix).size > 0),
+  );
+  for (const suffix of worthKeeping) {
+    encryptHermesBackupFile(paths.database + suffix, `${saved}${suffix}.enc`, passphrase);
+    syncFile(`${saved}${suffix}.enc`);
+  }
+  return () => {
+    removeDatabase(paths.database);
+    for (const suffix of worthKeeping) {
+      decryptHermesBackupFile(`${saved}${suffix}.enc`, paths.database + suffix, passphrase);
+    }
+  };
+}
+
+/** What a crash can leave in the clear. Only the owner of the writer lock may remove it. */
+function removeCrashLeftovers(paths: HermesPaths): void {
+  removeDatabase(`${paths.database}.restoring`);
+  if (!NodeFS.existsSync(paths.backups)) return;
+  const leftover = /\.sqlite\.(?:vacuum|decrypting)(?:-wal|-shm|-journal)?$|\.parcial$/;
+  for (const name of NodeFS.readdirSync(paths.backups)) {
+    if (leftover.test(name)) NodeFS.rmSync(NodePath.join(paths.backups, name), { force: true });
+  }
 }
 
 function removeDatabase(path: string): void {
@@ -670,9 +735,9 @@ function syncFile(path: string): void {
 function copyVerified(paths: HermesPaths, manifest: BackupManifest, staging: string): void {
   const target = backupPaths(paths, manifest.backupId);
   if (NodeFS.existsSync(`${target.database}.enc`)) {
-    const passphrase = process.env.HERMES_BACKUP_PASSPHRASE;
-    if (typeof passphrase !== "string" || passphrase.length < 12) {
-      throw new HermesInvalidBackupError({ problems: ["missing_file"] });
+    const passphrase = openingPassphrase();
+    if (passphrase === undefined) {
+      throw new HermesInvalidBackupError({ problems: ["passphrase_missing"] });
     }
     decryptHermesBackupFile(`${target.database}.enc`, staging, passphrase);
   } else {
@@ -715,6 +780,7 @@ function prepareRestored(
  */
 function swapInBackup(
   paths: HermesPaths,
+  passphrase: string | undefined,
   manifest: BackupManifest,
   previousLineageId: string,
   nowIso: string,
@@ -729,15 +795,16 @@ function swapInBackup(
       if (reconcileLinks) reconcileHermesLinks(db, reconcileLinks, nowIso);
       return restoreReport(db, manifest, lineageId, previousLineageId, nowIso);
     });
-    const saved = NodeFS.existsSync(paths.database) ? savedCopyPath(paths, nowIso) : undefined;
-    if (saved !== undefined) copyDatabase(paths.database, saved);
+    const putBack = NodeFS.existsSync(paths.database)
+      ? saveBeforeRestore(paths, nowIso, passphrase)
+      : undefined;
     try {
       for (const suffix of SIDE_FILES) NodeFS.rmSync(paths.database + suffix, { force: true });
       NodeFS.renameSync(staging, paths.database);
       return { db: openMigrated(paths, { nowIso }), report };
     } catch (cause) {
       const stillOpen = isCloseError(cause);
-      if (saved !== undefined && !stillOpen) copyDatabase(saved, paths.database);
+      if (putBack !== undefined && !stillOpen) putBack();
       throw cause;
     }
   } catch (cause) {
@@ -832,8 +899,7 @@ export function openHermesDatabase(
   const paths = pathsOf(stateDir);
   let db: NodeSqlite.DatabaseSync;
   try {
-    // An aborted restore must not leave a plaintext staging copy beside the live database.
-    removeDatabase(`${paths.database}.restoring`);
+    removeCrashLeftovers(paths);
     assertSupportedSchema(readSqliteUserVersion(paths.database));
     // A crash can leave the newest header in the WAL, where the main file does not show it.
     assertSupportedSchema(readSqliteWalUserVersion(paths.database));
@@ -883,11 +949,11 @@ export function openHermesDatabase(
     verifyBackup: (projectId, backupId) => verifyBackup(paths, projectId, backupId),
     restoreBackupInPlace(projectId, backupId, nowIso, reconcileLinks, audit) {
       const manifest = requireValidBackup(paths, projectId, backupId);
+      const sealing = requireSealing(paths);
       const previous = projectSummary(db, projectId)?.lineageId ?? manifest.lineageId;
       closeLive();
-      const saved = savedCopyPath(paths, nowIso);
       try {
-        copyDatabase(paths.database, saved);
+        saveBeforeRestore(paths, nowIso, sealing);
       } finally {
         reopen();
       }
@@ -895,9 +961,9 @@ export function openHermesDatabase(
       let source = backup.database;
       let decrypted: string | undefined;
       if (NodeFS.existsSync(`${source}.enc`)) {
-        const passphrase = process.env.HERMES_BACKUP_PASSPHRASE;
-        if (typeof passphrase !== "string" || passphrase.length < 12) {
-          throw new HermesInvalidBackupError({ problems: ["missing_file"] });
+        const passphrase = openingPassphrase();
+        if (passphrase === undefined) {
+          throw new HermesInvalidBackupError({ problems: ["passphrase_missing"] });
         }
         decrypted = `${source}.decrypting`;
         NodeFS.rmSync(decrypted, { force: true });
@@ -965,9 +1031,18 @@ export function restoreBackupOffline(
   const lock = acquireHermesWriterLock(stateDir);
   try {
     const paths = pathsOf(stateDir);
+    removeCrashLeftovers(paths);
     const manifest = requireValidBackup(paths, undefined, backupId);
+    const passphrase = requireSealing(paths);
     const previous = settleLiveDatabase(paths, manifest.projectId) ?? manifest.lineageId;
-    const { db, report } = swapInBackup(paths, manifest, previous, nowIso, options.reconcileLinks);
+    const { db, report } = swapInBackup(
+      paths,
+      passphrase,
+      manifest,
+      previous,
+      nowIso,
+      options.reconcileLinks,
+    );
     closeDatabase(db);
     lock.release(true);
     return report;
