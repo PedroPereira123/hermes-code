@@ -618,6 +618,19 @@ describe("secret patterns added in T6", () => {
     ["'", "copo d''agua brando", "' |ConvertTo-SecureString -AsPlainText"],
     ["“", "vento brando azul", "” | ConvertTo-SecureString -AsPlainText"],
     ["@'\n", "vento 'brando'\nazul", "\n'@ | ConvertTo-SecureString -AsPlainText"],
+    ["gpg '--passphrase' '", "vento brando azul", "' -c x"],
+    ['spawn("gpg", ["--passphrase", "', "vento brando azul", '", "-c"])'],
+    ['gpg --passphrase\t"', "vento brando azul", '" -c x'],
+    ['${env:SENHA} = "', "vento brando azul", '"'],
+    ["set SENHA = ", "vento brando azul", ""],
+    ['cfg["password"] = "', "vento brando azul", '"'],
+    ["cfg['senha']='", "vento brando azul", "'"],
+    ['senha\t:\t"', "vento brando azul", '"'],
+    ['senha: !!str "', "vento brando azul", '"'],
+    ["senha: &cofre '", "vento brando azul", "'"],
+    ['curl -u "Ana Lima:', "vento brando azul", '" https://x.test'],
+    ['curl -u ":', "vento brando azul", '" https://x.test'],
+    ['add key="Password" value="', "vento brando azul", '" '],
     // The arguments before the value do not matter, whatever they are.
     ['ConvertTo-SecureString -OutBuffer 1 -String "', "vento brando azul", '" -AsPlainText'],
     ['ConvertTo-SecureString -SecureKey (Get-Key 1) -String "', "vento brando azul", '"'],
@@ -766,6 +779,12 @@ describe("secret patterns added in T6", () => {
     'Set-Item -Path "C:/tmp" -Value "Use Env:SENHA para ler o valor"',
     "read -rs -p 'Manual \\n Senha: ' HERMES_BACKUP_PASSPHRASE",
     '"$frase" | ConvertTo-SecureString -AsPlainText',
+    'gpg "--passphrase" "$frase" -c x',
+    'const OPTIONS = ["--password", "--user", "--verbose"];',
+    'curl -u "Ana Lima:$SENHA" https://x.test',
+    'curl -u ":$SENHA" https://x.test',
+    "curl --data-raw 'texto com -u' https://x.test/a",
+    '${env:SENHA} = "$frase longa"',
     'Set-Item Env:SENHA -Value "$frase" ;Write-Output "texto comum"',
     'Set-Item Env:SENHA (Read-Host "Texto comum")',
     JSON.stringify({ linha: "Set-Item Env:SENHA $frase ", nome: "Ana Maria" }),
@@ -920,7 +939,7 @@ describe("secret patterns added in T6", () => {
 
   it("reads the quotes of PowerShell once, however many are doubled", () => {
     readsInTime('""', " | Set-Item Env:SENHA");
-    readsInTime('""', 'a" "b" | Set-Item Env:SENHA');
+    readsInTime('a b""', 'a" "b" | Set-Item Env:SENHA');
   });
 
   function readsInTime(unit: string, last = ""): void {

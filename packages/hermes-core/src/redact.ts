@@ -68,6 +68,7 @@ const COOKIE_VALUE = /(?:=\\{0,7}"[^"\r\n]*"|(?!\\{1,7}["'`])[^\r\n"'`])+/y;
 
 /** The whole header goes, because any of its cookies can hold the session. */
 const cookieHeaders: SecretFinder = function* (text) {
+  if (!/cookie/i.test(text)) return;
   const header = /(?:(?<!\w)|(?<=\\[nrt]))(?:Set-)?Cookie\\{0,7}["']?[ \t]*:[ \t]*\\{0,7}["']?/gi;
   const nextPair = forward(text, /=["']?[^\s$<[{;"'`]/g);
   const nextStop = forward(text, /[\r\n"'`]/g);
@@ -463,6 +464,7 @@ const isPlaceholder = (text: string, start: number, slashes: number): boolean =>
  * reads the secret from somewhere else.
  */
 const assignments: SecretFinder = function* (text, quotes) {
+  if (!/[:=]/.test(text)) return;
   const assignment =
     /(?<![\w$.-])([\w$.-]+)(\\{0,7}["'`]?([ \t]*)(:=|[:=])[ \t]*(?:(\\{0,7})(["'`]))?)/g;
   const nextEnd = forward(text, /[\s"'`;]/g);
@@ -587,7 +589,10 @@ const INSTRUCTION =
   /^\s*(?:informe|digite|insira|escolha|crie|confirme|repita|type|enter|choose|create|confirm|repeat)[ \t].*?(?<![a-zà-ÿ])(?:senha|frase|pass(?:word|phrase))(?![a-zà-ÿ])/i;
 
 const NAMED = "(?:pass(?:word|wd|phrase)|senha)";
+/** Looking for this first is much faster than any pattern that has it in the middle. */
+const SOME_NAME = new RegExp(NAMED, "i");
 const SPACES = "[ \\t\\u00a0]";
+const BLANK = `(?:${SPACES}|\\\\{1,7}t)`;
 const NEW_LINE = "(?:\\r?\\n|(?:\\\\{1,7}r)?\\\\{1,7}n)";
 /** In a string, the letter of an escape is no part of the word that comes after it. */
 const WORD_START = "(?:(?<!\\w)|(?<=\\\\[nrt]))";
@@ -597,9 +602,9 @@ const QUOTE_OF_NAME = "\\\\{0,7}[\"'`]?";
 const ANNOUNCED = new RegExp(
   "(?:" +
     // `senha: "`, `senha === "`, `**Senha:** "`, `senha do cofre: "`, `senha: string = "`, `senha = ("`.
-    `${NAMED}(?:(?:${SPACES}{1,3}[\\wÀ-ÿ()]{1,20}){1,4}|${QUOTE_OF_NAME})[*_]{0,2}${SPACES}{0,8}` +
-    `(?::=|={1,3}>?|[:：](?:${SPACES}?[\\w.<>|]{1,40}${SPACES}?=)?)[*_]{0,2}${SPACES}{0,8}` +
-    `(?:${NEW_LINE}${SPACES}{0,16}(?:-${SPACES})?)?(?:[([*_]|[rbfu$](?=\\\\{0,7}["'])){0,3}` +
+    `${NAMED}(?:(?:${SPACES}{1,3}[\\wÀ-ÿ()]{1,20}){1,4}|${QUOTE_OF_NAME}[\\]}]?)[*_]{0,2}${BLANK}{0,8}` +
+    `(?::=|={1,3}>?|[:：](?:${SPACES}?[\\w.<>|]{1,40}${SPACES}?=)?)[*_]{0,2}${BLANK}{0,8}` +
+    `(?:${NEW_LINE}${SPACES}{0,16}(?:-${SPACES})?)?(?:[!&][\\w!-]{1,40}${SPACES})?(?:[([*_]|[rbfu$](?=\\\\{0,7}["'])){0,3}` +
     // `SetEnvironmentVariable("SENHA", "`.
     `|(?<=\\w\\(\\\\{0,7}["'][\\w-]{0,40})${NAMED}\\\\{0,7}["']${SPACES}{0,8},${SPACES}{0,8}` +
     ")(\\\\{0,7})([\"'`“”„‘‚«»‹])",
@@ -616,6 +621,7 @@ const PLAIN = new RegExp(
  * Under any other name, an instruction that asks for a password is a label.
  */
 const quotedValues: SecretFinder = function* (text, quotes) {
+  if (!SOME_NAME.test(text)) return;
   const announced = new RegExp(ANNOUNCED);
   const nextSpace = forward(text, /\s/g);
   for (let match = announced.exec(text); match !== null; match = announced.exec(text)) {
@@ -721,6 +727,7 @@ function blockReader(text: string): (at: number) => Block | null {
 }
 
 const powerShellBlocks: SecretFinder = function* (text, quotes) {
+  if (!text.includes("@") || !SOME_NAME.test(text)) return;
   const header = new RegExp(`${NAMED}[ \\t]{0,8}=[ \\t]{0,8}(?=@\\\\{0,7}["'])`, "gi");
   while (header.exec(text) !== null) {
     const block = quotes.blockAt(header.lastIndex);
@@ -734,6 +741,7 @@ const powerShellBlocks: SecretFinder = function* (text, quotes) {
 
 /** A block of YAML has the empty lines and the ones that are as far in as its first one. */
 const yamlBlocks: SecretFinder = function* (text) {
+  if (!/[|>]/.test(text) || !SOME_NAME.test(text)) return;
   const header = new RegExp(
     `(?<![\\w$.-])[\\w-]{0,40}?${NAMED}${QUOTE_OF_NAME}:[ \\t]{1,8}(?:[!&][\\w!-]{1,40}[ \\t]{1,8})?` +
       `[|>][-+]?(\\d?)[-+]?[ \\t]{0,8}(?:#[^\\r\\n\\\\]{0,200})?(${NEW_LINE})`,
@@ -1013,7 +1021,6 @@ const pipedValues: SecretFinder = function* (text, quotes) {
   }
 };
 
-const SOME_NAME = /pass(?:word|wd|phrase)|senha/i;
 const ENVIRONMENT_WORD = /(?![%(]|[;|&]{1,2}(?:\s|$))(?:(?!\\{0,7}["'`](?!\w))\S){1,128}/y;
 const NO_BARE_VALUE = /(?!)/y;
 const LIKE_A_PASSWORD = /(?=\S{0,127}\d)(?:(?!\\{0,7}["'`](?!\w))\S){8,128}/y;
@@ -1021,7 +1028,7 @@ const LIKE_A_PASSWORD = /(?=\S{0,127}\d)(?:(?!\\{0,7}["'`](?!\w))\S){8,128}/y;
 const VOLUME_PASSWORD = `(?:/p|/password|-p|--password)(?:(?:=|${CONTINUED}){1,12}|(?=\\\\{0,7}["']))`;
 const CURL_USER =
   `(?:-[a-z]{0,6}u|--(?:proxy-)?user)(?:=|${CONTINUED}){0,12}` +
-  `(?:["'][^\\s:"'$<[{]{1,128}["']|(?:(\\\\{0,7})(["'\`“”„‘‚«»‹]))?[^\\s:"'$<[{]{1,128}):`;
+  `(?:["'][^\\s:"'$<[{]{1,128}["']|(\\\\{0,7})(["'\`“”„‘‚«»‹])(?![\\s,;)}\\]])[^:"'$<[{\\r\\n]{0,128}|[^\\s:"'$<[{]{0,128}):`;
 
 // T6, BY-10. Each repetition is bounded or stops at a character that starts the next match, so these
 // also read the text once. A value that starts with `$`, `<`, `[`, or `{` is a placeholder.
@@ -1061,7 +1068,12 @@ const T6_FINDERS: ReadonlyArray<SecretFinder> = [
   argument(
     "command_password",
     SOME_NAME,
-    new RegExp(`(?<![\\w-])--?[\\w-]{0,40}?${NAMED}${CONTINUED}{1,8}`, "gi"),
+    new RegExp(
+      `(?<![\\w-])--?[\\w-]{0,40}?${NAMED}` +
+        // `"--password", "`, `'--password' '`.
+        `(?:(?:${CONTINUED}|${BLANK}){1,8}|\\\\{0,7}["'][ \\t]{0,8}(?:,${GAP}{0,40}|(?<=[ \\t]))(?=\\\\{0,7}["'](?!-)))`,
+      "gi",
+    ),
     LIKE_A_PASSWORD,
   ),
   // `"name": "SENHA", "value": "`. Another name, such as `requirePassword`, can be a setting.
@@ -1070,7 +1082,7 @@ const T6_FINDERS: ReadonlyArray<SecretFinder> = [
     SOME_NAME,
     new RegExp(
       `(?<=["'\`\\s:])(?:[A-Z0-9_]{0,40}(?:PASSPHRASE|PASSWORD|PASSWD|SENHA)[A-Z0-9_]{0,40}` +
-        `|senha|password|passphrase)${QUOTE_OF_NAME}[ \\t]{0,8}(?:,${GAP}{0,40}|${GAP}{1,40})` +
+        `|[Ss]enha|[Pp]assword|[Pp]assphrase)${QUOTE_OF_NAME}[ \\t]{0,8}(?:,${GAP}{0,40}|${GAP}{1,40})` +
         `${QUOTE_OF_NAME}value${QUOTE_OF_NAME}[ \\t]{0,8}[:=][ \\t]{0,8}`,
       "g",
     ),
@@ -1080,7 +1092,10 @@ const T6_FINDERS: ReadonlyArray<SecretFinder> = [
   argument(
     "environment_secret",
     /set/i,
-    new RegExp(`${WORD_START}set[ \\t]{1,8}(?:(\\\\{0,7})(["'\`]))?[\\w-]{0,40}?${NAMED}=`, "gi"),
+    new RegExp(
+      `${WORD_START}set[ \\t]{1,8}(?:(\\\\{0,7})(["'\`]))?[\\w-]{0,40}?${NAMED}[ \\t]{0,8}=[ \\t]{0,8}`,
+      "gi",
+    ),
     /(?!%)(?:(?!\\{0,7}["'`](?!\w))[^\r\n&|]){8,}/y,
   ),
   // `"SENHA=`, as in `docker run -e "SENHA=`.
@@ -1171,11 +1186,13 @@ const FINDERS: ReadonlyArray<SecretFinder> = [
   byPattern(
     "pem_private_key",
     /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
+    ["PRIVATE KEY"],
   ),
   // The lookahead settles on one start for each run of characters, so no run is read again.
   byPattern(
     "json_web_token",
     /(?<![\w-])(?=([\w-]*?)(?:(?<![A-Za-z])eyJ|eyJ(?=hbGci|0eXAi|raWQi))[\w-]{8})\1eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g,
+    ["eyJ"],
   ),
   byPattern("slack_token", /xox[abposr]-[A-Za-z0-9-]{10,}/g),
   byPattern("google_api_key", /AIza[A-Za-z0-9_-]{35}/g),
@@ -1203,7 +1220,9 @@ export function redact(text: string, counter?: RedactionCounter): string {
   const quotes = quotesOf(source);
   // Every finder reads the text as it is, so what one of them hides never hides the name or the
   // command that another one looks for.
-  const spans = FINDERS.flatMap((find) => [...find(source, quotes)]);
+  const spans: Array<SecretSpan> = [];
+  for (const find of FINDERS) for (const span of find(source, quotes)) spans.push(span);
+  if (spans.length === 0) return source;
   spans.sort((one, other) => one.start - other.start || other.end - one.end);
   let result = "";
   let from = 0;

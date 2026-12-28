@@ -1014,6 +1014,27 @@
       "suite": "detector",
       "find": "from < searched",
       "replace": "from < found"
+    },
+    {
+      "id": "t6-redact-option-only-without-quotes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "|\\\\\\\\{0,7}[\"'][ \\\\t]{0,8}(?:,${GAP}{0,40}|(?<=[ \\\\t]))(?=\\\\\\\\{0,7}[\"'](?!-))",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-name-of-a-user-in-one-word",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "[^:\"'$<[{\\\\r\\\\n]{0,128}",
+      "replace": "[^\\\\s:\"'$<[{\\\\r\\\\n]{1,128}"
+    },
+    {
+      "id": "t6-redact-set-without-spaces",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "[ \\\\t]{0,8}=[ \\\\t]{0,8}`,\n      \"gi\"",
+      "replace": "=`,\n      \"gi\""
     }
   ]
 }
