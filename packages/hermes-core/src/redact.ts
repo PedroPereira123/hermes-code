@@ -38,7 +38,10 @@ interface Quotes {
   readonly blockAt: (at: number) => Block | null;
   /** Where a value without quotes ends, or `at` when nothing like `bare` is there. */
   readonly endOfBare: (at: number, bare: Bare, isPowerShell?: boolean) => number;
+  /** Whether a quote comes before a position on its line. */
   readonly isInString: (at: number) => boolean;
+  /** The depths of JSON at which a position is inside a string of its line, one in each bit. */
+  readonly stringsAt: (at: number) => number;
 }
 /**
  * A pattern, or a word that starts as told. A word has no limit, so only a reader that goes once
@@ -206,7 +209,7 @@ const LAST_QUOTE = /\\{0,7}["'`][ \t]*(?:[,;:)}\]\r\n]|$)/y;
  * `` `" ``. When a value was cut, the next quote opens another one: it comes after a space or a
  * sign, and before a word.
  */
-function quoteReader(text: string, isInString: Quotes["isInString"]): QuoteReader {
+function quoteReader(text: string, stringsAt: Quotes["stringsAt"]): QuoteReader {
   // Reading goes on in the same way after the same quote, wherever it began. So what one reading
   // finds answers the ones that reach any of its quotes, and none of them reads a part again.
   const known: Array<Map<number, Ending>> = [];
@@ -330,12 +333,12 @@ function quoteReader(text: string, isInString: Quotes["isInString"]): QuoteReade
   });
   /** Where a value ends when nothing tells it, so that what comes after the text around it stays. */
   const endInDoubt = (start: number, quote: string, layers: number): number => {
-    const lineEnd = nextLineEnd(start);
-    if (layers > 0) return Math.min(lineEnd, nextFieldEnds[layers - 1]?.(start) ?? lineEnd);
+    let end = nextLineEnd(start);
     // JSON does not escape the other quotes, so the text around these can be at any depth.
-    return quote !== '"' && isInString(start)
-      ? Math.min(lineEnd, ...nextFieldEnds.map((nextEnd) => nextEnd(start)))
-      : lineEnd;
+    for (const [depth, nextEnd] of nextFieldEnds.entries())
+      if ((quote === '"' ? depth === layers - 1 : true) && (stringsAt(start) >> depth) % 2 === 1)
+        end = Math.min(end, nextEnd(start));
+    return end;
   };
 
   /** The end of a value, and how sure it is. In doubt, the rest of the line is part of it. */
@@ -365,7 +368,6 @@ function quoteReader(text: string, isInString: Quotes["isInString"]): QuoteReade
     if (slash === text.length || slash > asWritten.end + 1) return asWritten.end;
     const readings = depths.map((depth) => endInLayers(start, quote, depth, '"'));
     const sureness = Math.max(asWritten.sureness, ...readings.map((reading) => reading.sureness));
-    if (sureness === 0) return asWritten.end;
     const surest = [asWritten, ...readings].filter((reading) => reading.sureness === sureness);
     return Math.max(...surest.map((reading) => reading.end));
   };
@@ -536,7 +538,8 @@ function isAfterGrave(text: string, from: number, at: number): boolean {
 
 function quotesOf(text: string): Quotes {
   const isInString = stringReader(text);
-  const endOfStraight = quoteReader(text, isInString);
+  const stringsAt = depthReader(text);
+  const endOfStraight = quoteReader(text, stringsAt);
   const nextLineEnd = forward(text, /[\r\n]/g);
   let closing: ReadonlySet<number> | undefined;
   let pairs: ReadonlyMap<number, number> | undefined;
@@ -550,6 +553,7 @@ function quotesOf(text: string): Quotes {
   };
   return {
     isInString,
+    stringsAt,
     endOf: (start, quote, slashes) =>
       /["'`]/.test(quote) ? endOfStraight(start, quote, slashes) : endOfCurved(start, quote),
     endInPowerShell: powerShellReader(text),
@@ -632,8 +636,9 @@ const assignments: SecretFinder = {
       if (sign === "+=" || sign === "?=") return null;
 
       if (!SECRET_KEY.test(key)) {
-        // `TOKEN_ENV: APP_2_TOKEN` tells the name of another variable.
-        if (!NAME_IN_CAPITALS.test(name) || startsAt(text, OTHER_NAME, start)) return null;
+        // `TOKEN_ENV: APP_2_BEARER` tells the name of another variable.
+        const isOther = /_ENV(?:_VAR|_NAME)?$/.test(name) && startsAt(text, OTHER_NAME, start);
+        if (!NAME_IN_CAPITALS.test(name) || isOther) return null;
       }
       if (isWhole && closing - start >= SHORTEST_VALUE)
         return { name: "quoted_secret", end: closing };
@@ -764,6 +769,27 @@ function stringReader(text: string): Quotes["isInString"] {
   };
 }
 
+function depthReader(text: string): Quotes["stringsAt"] {
+  let depths: Uint8Array | undefined;
+  return (at) => {
+    if (depths === undefined) {
+      depths = new Uint8Array(text.length + 1);
+      let open = 0;
+      let from = 0;
+      for (const { 0: found, index } of text.matchAll(/\\*"|[\r\n]/g)) {
+        const end = index + found.length;
+        depths.fill(open, from, end);
+        from = end;
+        // Two backslashes are one that the string has, and not a part of the quote after them.
+        const depth = [0, 1, 0, 2, 0, 1, 0, 3][(found.length - 1) % 8] ?? 0;
+        open = found.endsWith('"') ? open ^ (1 << depth) : 0;
+      }
+      depths.fill(open, from);
+    }
+    return depths[at] ?? 0;
+  };
+}
+
 /** A quote inside a word is part of it, and the one that ends the text around it is not. */
 function bareReader(text: string, isInString: Quotes["isInString"]): Quotes["endOfBare"] {
   let closing: ReadonlySet<number> | undefined;
@@ -835,7 +861,7 @@ const VARIABLE = `[\\w-]{0,40}?(?:${NAMED}|${KEY_NAME})${purpose(SETTINGS)}`;
 /** The same in capitals only, because in small letters it is also common in code. */
 const CAPITALS = `[A-Z0-9_]{0,40}?(?:${ENVIRONMENT_KEYWORD.source})${purpose(SETTINGS.toUpperCase())}`;
 const NAME_IN_CAPITALS = new RegExp(`^${CAPITALS}$`);
-const OTHER_NAME = new RegExp(`${CAPITALS}(?=[\\s,;)}\\]"'\`\\\\]|$)`, "y");
+const OTHER_NAME = /[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?:[\s,;)}\]]|\\{0,7}["'`]|$)/y;
 /** The name of a text that tells about a secret, as in `INVALID_TOKEN` and `TOKEN_LABEL`. */
 const MESSAGE =
   `[A-Z0-9_]{0,40}?(?:(?<![A-Z0-9])(?:INVALID|MISSING|EXPIRED)_(?:${ENVIRONMENT_KEYWORD.source})` +
@@ -1674,10 +1700,7 @@ const COMMANDS: ReadonlyArray<SecretFinder> = [
   optionValues("command_password", /curl/i, "curl", CURL_OPTION + CURL_USER),
 ];
 
-/** After more words than the name, a date or an address is not the secret. */
-const AFTER_WORDS =
-  `${WORDS}[*_]{0,2}${SPACES}{0,8}[:：][*_]{0,2}${SPACES}{0,8}` +
-  "(?!https?:|\\d{1,4}[/.-]\\d{1,2}[/.-]\\d{1,4}(?!\\w))";
+const AFTER_WORDS = `${WORDS}[*_]{0,2}${SPACES}{0,8}[:：][*_]{0,2}${SPACES}{0,8}`;
 const EMPHASIS = `(?:[*_]{1,2}${SPACES}{0,8}[:：][*_]{0,2}|${SPACES}{0,8}(?::[*_]{1,2}|：))${SPACES}{0,8}`;
 /** A word without quotes after a name, in the ways of `given` that `assignments` does not read. */
 const announcedWord = (names: string, flags: string): SecretFinder =>
@@ -1687,12 +1710,36 @@ const announcedWord = (names: string, flags: string): SecretFinder =>
     new RegExp(`(?:${names})(?!\\\\{0,7}["'\`“”„‘’‚‛«»‹])`, flags),
     LIKE_A_PASSWORD,
   );
+/** `2026-12-28`, `28/12/2026,`, `2026-12-28T19:00:00Z`. */
+const DATE =
+  /^\d{1,4}([/.-])\d{1,2}\1\d{1,4}(?:T\d{2}:\d{2}[\d:.]{0,14}(?:Z|[+-]\d{2}:?\d{2})?)?[,;.)]{0,3}/;
+/** The end of a line inside so many strings. */
+const LINE_ENDS = [/$/y, /\\[nr]/y, /\\{2}[nr]/y, /\\{4}[nr]/y];
+/** After more words than the name, what is only a date or an address is not the secret. */
+const announcedWordAfterMore = (names: string, flags: string): SecretFinder => {
+  const words = announcedWord(names + AFTER_WORDS, flags);
+  return {
+    ...words,
+    *find(text, quotes) {
+      for (const span of words.find(text, quotes)) {
+        const start = text.slice(span.start, Math.min(span.end, span.start + 60));
+        const date = DATE.exec(start)?.[0];
+        const end = span.start + (date?.length ?? 0);
+        const lineEnd = LINE_ENDS[32 - Math.clz32(quotes.stringsAt(end))] ?? /$/y;
+        const isDate = date !== undefined && (end === span.end || startsAt(text, lineEnd, end));
+        if (!isDate && !/^https?:\/\/\w/.test(start)) yield span;
+      }
+    },
+  };
+};
 
 const T6_FINDERS: ReadonlyArray<SecretFinder> = [
-  // `**Senha:** `, `senha do cofre: `.
-  announcedWord(`(?:${NAMED}|${KEY_NAME})${EMPHASIS}|${NAMED}${AFTER_WORDS}`, "gi"),
-  // `**API_KEY_PROD:** `, `API_KEY do projeto: `.
-  announcedWord(`${WORD_START}${CAPITALS}(?:${EMPHASIS}|${AFTER_WORDS})`, "g"),
+  // `**Senha:** `, `**API_KEY_PROD:** `.
+  announcedWord(`(?:${NAMED}|${KEY_NAME})${EMPHASIS}`, "gi"),
+  announcedWord(`${WORD_START}${CAPITALS}${EMPHASIS}`, "g"),
+  // `senha do cofre: `, `API_KEY do projeto: `.
+  announcedWordAfterMore(NAMED, "gi"),
+  announcedWordAfterMore(WORD_START + CAPITALS, "g"),
   yamlBlocks,
   quotedValues(new RegExp(`${NAMED}|${SETTER}`, "i"), ANNOUNCED),
   quotedValues(ENVIRONMENT_KEYWORD, ANNOUNCED_VARIABLE),

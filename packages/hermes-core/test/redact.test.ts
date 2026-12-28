@@ -235,6 +235,11 @@ describe("secret patterns added in T6", () => {
       'veracrypt /p "vento brando\nazul claro" /q',
       `veracrypt /p "${MARK}" /q`,
     ],
+    [
+      "a phrase after a line with one quote",
+      `medida: 5"\nSENHA='vento 'brando", {azul`,
+      `medida: 5"\nSENHA='${MARK}`,
+    ],
     ["a phrase that the end of the text cuts", 'senha: "vento brando az', `senha: "${MARK}`],
     [
       "a phrase with single quotes in a line that has others",
@@ -1208,10 +1213,42 @@ describe("secret patterns added in T6", () => {
   ])("removes the word with a digit after %j", (before, after) => {
     const inJson = (line: string) => JSON.stringify({ linha: line, nome: "Ana Lima" }, null, 2);
     for (const written of [String, inJson])
-      for (const secret of ["ventoazul47", "Vento#47!azul", "48291034"]) {
+      for (const secret of [
+        "ventoazul47",
+        "Vento#47!azul",
+        "48291034",
+        "2026-12-28#vento47",
+        "28/12/2026-vento",
+        "2026-12-28T19:00vento",
+      ]) {
         const read = redact(written(before + secret + after));
         NodeAssert.equal(read, written(before + MARK + after));
       }
+  });
+
+  it.each([
+    ["DB_PASSWORD_PROD: ", "HQ9SECRET_2026", ""],
+    ["DB_PASSWORD_PROD: ", "HQ9SECRET_2026\\foo", ""],
+    ["{ API_KEY_PROD: ", "HQ9_TOKEN_2026", " }"],
+    ["TOKEN_ENV: ", "HQ9_VENTO_2026\\foo", ""],
+    ["TOKEN_ENV: ", "vento_2026", ""],
+  ])("removes after %j what only looks like the name of a variable", (before, secret, after) => {
+    NodeAssert.equal(redact(before + secret + after), before + MARK + after);
+  });
+
+  // The quotes of the path are closed, so the ones in the value are not the end of a text of JSON.
+  it.each([
+    ['Set-Item -Path "Env:SENHA" -Value \'', 'laranja47", {violaforte'],
+    ['Set-Item -Path "Env:SENHA" -Value \'', 'laranja 47", "viola forte'],
+    ['curl -H "X: 1" -u \'ana:', 'laranja47", [violaforte'],
+    ['echo "a"; SENHA=\'', "laranja 'mar\", {viola"],
+    ['echo "a"; app --password \'', "laranja 'mar\"}"],
+  ])("removes up to the end of the line a value cut after %j", (before, secret) => {
+    NodeAssert.equal(redact(before + secret), before + MARK);
+    for (const layers of [1, 2]) {
+      const text = (value: string) => nested({ linha: before + value, nome: "Ana" }, layers);
+      NodeAssert.equal(redact(text(secret)), text(MARK));
+    }
   });
 
   // The table in the manual, `docs/internals/22_hermes-manual-pessoal.md`. Each row tells whether a
@@ -1292,6 +1329,12 @@ describe("secret patterns added in T6", () => {
     "**Token count:** 40960000",
     "A senha vence em: 2026-12-28",
     "A senha vence em: 28/12/2026 10h",
+    "A senha vence em: 2026-12-28T19:00:00Z",
+    "A senha vence em: 2026-12-28T19:00:00.000-03:00, no cofre",
+    "A senha vence em: 28.12.2026.",
+    JSON.stringify({ linha: "A senha vence em: 28/12/2026\nTrocar antes", nome: "Ana Lima" }),
+    "piConfig = {\n  TOKEN_ENV: T3_MCP_BEARER_ENV,\n  MODO: 1 };",
+    JSON.stringify({ linha: "TOKEN_ENV: T3_MCP_BEARER_ENV" }),
     "Regras de senha da empresa: https://x.test/v2/regras",
     "**Senha:** laranja firme",
     "items.map((password) => sha256sum(password))",

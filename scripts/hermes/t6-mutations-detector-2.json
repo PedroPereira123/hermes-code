@@ -517,15 +517,15 @@
       "id": "t6-redact-json-after-a-value-in-doubt",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "Math.min(lineEnd, nextFieldEnds[layers - 1]?.(start) ?? lineEnd)",
-      "replace": "lineEnd"
+      "find": "        end = Math.min(end, nextEnd(start));\n",
+      "replace": "        continue;\n"
     },
     {
       "id": "t6-redact-json-after-a-value-in-doubt-at-one-depth",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "nextFieldEnds[layers - 1]?.(start)",
-      "replace": "nextFieldEnds[0]?.(start)"
+      "find": "depth === layers - 1 : true",
+      "replace": "depth === 0 : true"
     },
     {
       "id": "t6-redact-type-with-a-comma",
@@ -713,22 +713,15 @@
       "id": "t6-redact-json-around-any-single-quote",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": " && isInString(start)\n      ?",
-      "replace": "\n      ?"
+      "find": " && (stringsAt(start) >> depth) % 2 === 1",
+      "replace": ""
     },
     {
       "id": "t6-redact-json-around-a-single-quote",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "return quote !== '\"' && isInString(start)",
-      "replace": "return quote === \"-\""
-    },
-    {
-      "id": "t6-redact-one-reading-in-doubt",
-      "target": "packages/hermes-core/src/redact.ts",
-      "suite": "detector",
-      "find": "    if (sureness === 0) return asWritten.end;\n",
-      "replace": ""
+      "find": "depth === layers - 1 : true",
+      "replace": "depth === layers - 1 : false"
     },
     {
       "id": "t6-redact-the-text-around-closes-the-value",
@@ -762,43 +755,43 @@
       "id": "t6-redact-suffix-of-a-name-before-a-colon",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "        if (!NAME_IN_CAPITALS.test(name) || startsAt(text, OTHER_NAME, start)) return null;",
-      "replace": "        return null;"
+      "find": "if (!NAME_IN_CAPITALS.test(name) || isOther) return null;",
+      "replace": "return null;"
     },
     {
       "id": "t6-redact-any-name-before-a-colon",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "!NAME_IN_CAPITALS.test(name) || startsAt",
-      "replace": "!ENVIRONMENT_KEYWORD.test(name) || startsAt"
+      "find": "if (!NAME_IN_CAPITALS.test(name) || isOther)",
+      "replace": "if (!ENVIRONMENT_KEYWORD.test(name) || isOther)"
     },
     {
       "id": "t6-redact-word-after-a-name-in-bold",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "`(?:${NAMED}|${KEY_NAME})${EMPHASIS}|${NAMED}${AFTER_WORDS}`",
-      "replace": "`${NAMED}${AFTER_WORDS}`"
+      "find": "  announcedWord(`(?:${NAMED}|${KEY_NAME})${EMPHASIS}`, \"gi\"),\n",
+      "replace": ""
     },
     {
       "id": "t6-redact-word-after-the-key-in-bold",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "`(?:${NAMED}|${KEY_NAME})${EMPHASIS}|",
-      "replace": "`${NAMED}${EMPHASIS}|"
+      "find": "announcedWord(`(?:${NAMED}|${KEY_NAME})${EMPHASIS}`",
+      "replace": "announcedWord(`(?:${NAMED})${EMPHASIS}`"
     },
     {
       "id": "t6-redact-word-after-a-name-with-more-words",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "${EMPHASIS}|${NAMED}${AFTER_WORDS}`",
-      "replace": "${EMPHASIS}`"
+      "find": "  announcedWordAfterMore(NAMED, \"gi\"),\n",
+      "replace": ""
     },
     {
       "id": "t6-redact-word-after-a-variable-with-more-words",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "${CAPITALS}(?:${EMPHASIS}|${AFTER_WORDS})`",
-      "replace": "${CAPITALS}(?:${EMPHASIS})`"
+      "find": "  announcedWordAfterMore(WORD_START + CAPITALS, \"g\"),\n",
+      "replace": ""
     },
     {
       "id": "t6-redact-word-after-a-default",
@@ -811,15 +804,15 @@
       "id": "t6-redact-date-after-a-name",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "|\\\\d{1,4}[/.-]\\\\d{1,2}[/.-]\\\\d{1,4}(?!\\\\w))\"",
-      "replace": ")\""
+      "find": "if (!isDate && ",
+      "replace": "if ("
     },
     {
       "id": "t6-redact-address-after-a-name",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "\"(?!https?:|",
-      "replace": "\"(?!"
+      "find": "if (!isDate && !/^https?:\\/\\/\\w/.test(start))",
+      "replace": "if (!isDate)"
     },
     {
       "id": "t6-redact-name-with-a-hyphen-in-it",
@@ -839,15 +832,15 @@
       "id": "t6-redact-name-of-another-variable",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": " || startsAt(text, OTHER_NAME, start)",
-      "replace": ""
+      "find": " || isOther)",
+      "replace": ")"
     },
     {
       "id": "t6-redact-word-after-a-variable-in-bold",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "${CAPITALS}(?:${EMPHASIS}|${AFTER_WORDS})`",
-      "replace": "${CAPITALS}(?:${AFTER_WORDS})`"
+      "find": "  announcedWord(`${WORD_START}${CAPITALS}${EMPHASIS}`, \"g\"),\n",
+      "replace": ""
     },
     {
       "id": "t6-redact-sum-of-texts-in-code",

@@ -883,6 +883,62 @@
       "suite": "detector",
       "find": "else if (value.end > hidden)\n",
       "replace": "else\n"
+    },
+    {
+      "id": "t6-redact-name-of-a-variable-after-any-name",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "/_ENV(?:_VAR|_NAME)?$/.test(name) && startsAt",
+      "replace": "startsAt"
+    },
+    {
+      "id": "t6-redact-name-of-a-variable-before-anything",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:_[A-Z0-9]+)+(?:[\\s,;)}\\]]|\\\\{0,7}[\"'`]|$)/y",
+      "replace": "(?:_[A-Z0-9]+)+/y"
+    },
+    {
+      "id": "t6-redact-word-that-starts-with-a-date",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(end === span.end || startsAt(text, lineEnd, end))",
+      "replace": "true"
+    },
+    {
+      "id": "t6-redact-date-with-a-time",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:T\\d{2}:\\d{2}[\\d:.]{0,14}(?:Z|[+-]\\d{2}:?\\d{2})?)?",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-date-before-the-end-of-a-line-in-a-string",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(end === span.end || startsAt(text, lineEnd, end))",
+      "replace": "end === span.end"
+    },
+    {
+      "id": "t6-redact-string-of-a-line-by-any-quote",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "open ^ (1 << depth)",
+      "replace": "open | (1 << depth)"
+    },
+    {
+      "id": "t6-redact-depth-of-a-quote-by-its-backslashes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "[0, 1, 0, 2, 0, 1, 0, 3][",
+      "replace": "[0, 1, 0, 2, 0, 1, 0, 2]["
+    },
+    {
+      "id": "t6-redact-string-that-goes-on-in-the-next-line",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "open ^ (1 << depth) : 0;",
+      "replace": "open ^ (1 << depth) : open;"
     }
   ]
 }
