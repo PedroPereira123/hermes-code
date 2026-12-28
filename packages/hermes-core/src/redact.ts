@@ -162,12 +162,16 @@ const puttyKey: SecretFinder = function* (text) {
 
 const anyCase = (words: string) =>
   words.replace(/[a-z]/g, (letter) => `[${letter.toUpperCase()}${letter}]`);
-/** Text that asks a person for a password, such as the label of a field. */
+/**
+ * A quoted text that asks a person for a password, such as the label of a field. Its quote is the
+ * second group of the pattern, and nothing past the end of that quote counts.
+ */
 const INSTRUCTION = [
+  String.raw`(["'\x60])`,
   anyCase(
     "(?:informe|digite|insira|escolha|crie|confirme|repita|type|enter|choose|create|confirm|repeat)",
   ),
-  String.raw`[ \t][^\r\n"\x60]{0,256}?(?<![A-Za-zÀ-ÿ])`,
+  String.raw`[ \t](?:(?!\2)[^\r\n]){0,256}?(?<![A-Za-zÀ-ÿ])`,
   anyCase("(?:senha|frase|pass(?:word|phrase))"),
   "(?![A-Za-zÀ-ÿ])",
 ].join("");
@@ -180,7 +184,7 @@ const T6_FINDERS: ReadonlyArray<SecretFinder> = [
   byPattern(
     "quoted_passphrase",
     new RegExp(
-      String.raw`((?:PASSPHRASE|PASSWORD|SENHA|(?:[Pp]ass(?:word|wd|[Pp]hrase)|[Ss]enha)(?!\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?["'\x60]${INSTRUCTION}))\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?(["'\x60]))(?![$<[{])(?=(?:(?!\2)[^\\\s]){1,256}[ \t])(?:(?!\2)[^\\\r\n]){8,256}(?=\\?\2)`,
+      String.raw`((?:PASSPHRASE|PASSWORD|SENHA|(?:[Pp]ass(?:word|wd|[Pp]hrase)|[Ss]enha)(?!\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?${INSTRUCTION}))\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?(["'\x60]))(?![$<[{])(?=(?:(?!\3)[^\\\s]){1,256}[ \t])(?:(?!\3)[^\\\r\n]){8,256}(?=\\?\3)`,
       "g",
     ),
     ["PASSPHRASE", "PASSWORD", "SENHA", "ass", "enha"],

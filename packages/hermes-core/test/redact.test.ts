@@ -105,6 +105,16 @@ describe("secret patterns added in T6", () => {
     ["a phrase with a longer word", 'senha: "cedro fraseiro céu laranja"', `senha: "${MARK}"`],
     ["a phrase that names itself", 'senha: "minha senha azul forte"', `senha: "${MARK}"`],
     ["an instruction for another word", 'senha: "Digite fraseiro céu azul"', `senha: "${MARK}"`],
+    [
+      "a phrase before a word that asks",
+      "senha: 'DIGITE vento brando setembro'; SENHA anotada",
+      `senha: '${MARK}'; SENHA anotada`,
+    ],
+    [
+      "a phrase in graves before a word that asks",
+      "senha: `type vento 'brando' setembro`, the password",
+      `senha: \`${MARK}\`, the password`,
+    ],
     ["Telegram", `a ${join("123456789", ":AA", MIXED.slice(0, 33))} b`, `a 123456789${MARK} b`],
   ];
   it.each(CAUGHT)("removes: %s", (_name, text, expected) => {
@@ -122,6 +132,7 @@ describe("secret patterns added in T6", () => {
     'senha: "Digite a SENHA do volume"',
     'senha: "DIGITE A SENHA DO VOLUME"',
     'password: "Type your password here"',
+    "password: 'Type your password here'",
     '"senha": "Repita a frase dos backups"',
     "const passphrase = readPassphrase();",
     "$env:HERMES_BACKUP_PASSPHRASE = $frase",

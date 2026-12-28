@@ -196,10 +196,8 @@ const foldersIn = (folder: string) => {
  * among the data may only lead to a folder that is walked here anyway.
  */
 function writesElsewhere(real: string, volumes: VolumeReader): boolean {
-  const isWalked = (path: string) =>
-    MANAGED_DIRECTORIES.some((name) =>
-      contains(NodePath.join(real, name), canonical(path), process.platform),
-    );
+  const isManaged = (path: string) =>
+    MANAGED_DIRECTORIES.some((name) => contains(NodePath.join(real, name), path, process.platform));
   const pending = [{ folder: real, levels: Number.POSITIVE_INFINITY }];
   for (const { folder, levels } of pending) {
     if (leavesVolume(folder, volumes)) return true;
@@ -208,11 +206,11 @@ function writesElsewhere(real: string, volumes: VolumeReader): boolean {
       const path = NodePath.join(folder, entry.name);
       if (entry.isSymbolicLink()) {
         if (leavesVolume(path, volumes)) return true;
-        if (levels === Number.POSITIVE_INFINITY && !isWalked(path))
+        if (levels === Number.POSITIVE_INFINITY && !isManaged(canonical(path)))
           throw new HermesProfileRefusedError("redirected-folder");
         continue;
       }
-      const isCheckouts = folder === real && !MANAGED_DIRECTORIES.includes(entry.name);
+      const isCheckouts = folder === real && !isManaged(path);
       pending.push({ folder: path, levels: isCheckouts ? CHECKOUT_LEVELS : levels - 1 });
     }
   }

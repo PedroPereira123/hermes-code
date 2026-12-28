@@ -370,7 +370,9 @@ describe("protected mode", () => {
   it("accepts a link only to a folder that was checked as well", () => {
     open();
     prepare(protectedEnv());
-    const link = NodePath.join(vault(), "userdata", "logs");
+    // Windows and macOS take any spelling of a folder for the same one.
+    const spelling = platform === "linux" ? "userdata" : "UserData";
+    const link = NodePath.join(vault(), spelling, "logs");
     // Another folder of the volume, where a disk below it would go unseen.
     const beside = NodePath.join(NodePath.dirname(vault()), "beside");
     for (const folder of [NodePath.dirname(link), beside]) NodeFS.mkdirSync(folder);

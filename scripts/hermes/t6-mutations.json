@@ -494,7 +494,7 @@
       "id": "t6-volume-link-to-an-unchecked-folder",
       "target": "apps/desktop/src/app/HermesProfile.ts",
       "suite": "profile",
-      "find": "if (levels === Number.POSITIVE_INFINITY && !isWalked(path))",
+      "find": "if (levels === Number.POSITIVE_INFINITY && !isManaged(canonical(path)))",
       "replace": "if (levels === 0)"
     },
     {
@@ -510,6 +510,13 @@
       "suite": "data-at-rest",
       "find": "if (typeof inspected === \"string\" && opensImages())",
       "replace": "if (false)"
+    },
+    {
+      "id": "t6-redact-label-past-the-quote",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:(?!\\2)[^\\r\\n]){0,256}?",
+      "replace": "[^\\r\\n]{0,256}?"
     }
   ]
 }
