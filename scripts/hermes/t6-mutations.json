@@ -701,17 +701,17 @@
       "replace": ""
     },
     {
-      "id": "t6-redact-hidden-value-is-not-a-value",
+      "id": "t6-redact-value-that-starts-with-a-sign",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "/[\\p{L}\\p{N}[]/u;",
-      "replace": "/[\\p{L}\\p{N}]/u;"
+      "find": "          (STARTS_VALUE.test(second.char) ||\n            NAME_BEFORE.test(text.slice(Math.max(start, at - 40), at)));",
+      "replace": "          STARTS_VALUE.test(second.char);"
     },
     {
       "id": "t6-redact-prompt-opens-a-value",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "        if (closesText(text, start, quote ?? \"\", slashes.length)) continue;\n",
+      "find": "    if (quote !== undefined && quotes.closesText(start)) continue;\n",
       "replace": ""
     },
     {
@@ -732,8 +732,8 @@
       "id": "t6-redact-block-ends-inside-a-line",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(?=${NEW_LINE}\\\\2@|$)",
-      "replace": "(?=\\\\2@|$)"
+      "find": "if (char === quote && text.charAt(next) === \"@\")",
+      "replace": "if (text.slice(line.start, line.end).includes(`${quote}@`))"
     },
     {
       "id": "t6-redact-curved-pair-inside-another",
@@ -748,6 +748,69 @@
       "suite": "detector",
       "find": "    LIKE_A_PASSWORD,\n  ),\n  // `\"name\"",
       "replace": "    WORD,\n  ),\n  // `\"name\""
+    },
+    {
+      "id": "t6-redact-second-quote-always-closes-a-text",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (opensText && /^",
+      "replace": "if (/^"
+    },
+    {
+      "id": "t6-redact-command-after-an-escaped-line-end",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const WORD_START = \"(?:(?<!\\\\w)|(?<=\\\\\\\\[nrt]))\";",
+      "replace": "const WORD_START = \"\\\\b\";"
+    },
+    {
+      "id": "t6-redact-yaml-block-of-any-indentation",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (spaces <= column || spaces < (indent ?? 0)) break;",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-yaml-block-ends-at-an-empty-line",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (spaces < 0) continue;",
+      "replace": "if (spaces < 0) break;"
+    },
+    {
+      "id": "t6-redact-literal-line-end-ends-a-line",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (layers === 0) return { char: text.charAt(at), next: at + 1 };",
+      "replace": "if (layers === 0)\n    return text.startsWith(\"\\\\n\", at)\n      ? { char: \"\\n\", next: at + 2 }\n      : { char: text.charAt(at), next: at + 1 };"
+    },
+    {
+      "id": "t6-redact-item-of-any-name",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (target === undefined || nextTarget(head.lastIndex) < at) yield* values;",
+      "replace": "yield* values;"
+    },
+    {
+      "id": "t6-redact-block-only-under-a-name",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const block = powerShellBlock(text, at);",
+      "replace": "const block = null as ReturnType<typeof powerShellBlock>;"
+    },
+    {
+      "id": "t6-redact-escape-as-part-of-the-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "while (text.charAt(word - 1) === \"\\\\\") word -= 1;",
+      "replace": "word += 0;"
+    },
+    {
+      "id": "t6-redact-curved-quotes-without-pairs",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "pairs.get(start - 1) ?? nextLineEnd(start)",
+      "replace": "nextLineEnd(start)"
     }
   ]
 }
