@@ -4,7 +4,14 @@ import * as Layer from "effect/Layer";
 
 import * as DesktopWslEnvironment from "../wsl/DesktopWslEnvironment.ts";
 import * as DesktopCliCommand from "./DesktopCliCommand.ts";
-import { withoutCliCommand, withoutWsl } from "./HermesRestrictions.ts";
+import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
+import * as LoopbackTunnel from "../preview/LoopbackTunnel.ts";
+import {
+  onlyOnThisComputer,
+  withoutCliCommand,
+  withoutControlPlanePreview,
+  withoutWsl,
+} from "./HermesRestrictions.ts";
 
 describe("HermesRestrictions", () => {
   it.effect("reports no WSL even when the machine has it", () => {
@@ -50,5 +57,132 @@ describe("HermesRestrictions", () => {
       yield* command.installOnFirstLaunch;
       assert.deepEqual(touched, []);
     }).pipe(Effect.provide(withoutCliCommand(machine)));
+  });
+
+  it.effect("keeps the server on this computer whatever was saved or asked", () => {
+    const touched: Array<string> = [];
+    const open = {
+      mode: "network-accessible",
+      endpointUrl: "http://192.168.0.10:4888",
+      advertisedHost: "192.168.0.10",
+      tailscaleServeEnabled: true,
+      tailscaleServePort: 8443,
+    } as const;
+    const change = (name: string) => () =>
+      Effect.sync(() => {
+        touched.push(name);
+        return { state: open, requiresRelaunch: true };
+      });
+    const machine = Layer.succeed(DesktopServerExposure.DesktopServerExposure, {
+      getState: Effect.succeed(open),
+      configureFromSettings: () => Effect.succeed(open),
+      backendConfig: Effect.succeed({
+        port: 4888,
+        bindHost: "0.0.0.0",
+        httpBaseUrl: new URL("http://127.0.0.1:4888"),
+        tailscaleServeEnabled: true,
+        tailscaleServePort: 8443,
+      }),
+      setMode: change("setMode"),
+      setTailscaleServeEnabled: change("setTailscaleServeEnabled"),
+      getAdvertisedEndpoints: Effect.succeed([
+        { reachability: "loopback" },
+        { reachability: "lan" },
+        { reachability: "public" },
+        { reachability: "private-network" },
+      ]),
+    } as unknown as DesktopServerExposure.DesktopServerExposure["Service"]);
+    return Effect.gen(function* () {
+      const exposure = yield* DesktopServerExposure.DesktopServerExposure;
+      const local = {
+        mode: "local-only",
+        endpointUrl: null,
+        advertisedHost: null,
+        tailscaleServeEnabled: false,
+        tailscaleServePort: 8443,
+      };
+      assert.deepEqual(yield* exposure.getState, local);
+      assert.deepEqual(yield* exposure.configureFromSettings({ port: 4888 }), local);
+      const config = yield* exposure.backendConfig;
+      assert.equal(config.bindHost, "127.0.0.1");
+      assert.isFalse(config.tailscaleServeEnabled);
+      assert.equal(config.port, 4888);
+      const refusedMode = yield* Effect.flip(exposure.setMode("network-accessible"));
+      const refusedServe = yield* Effect.flip(exposure.setTailscaleServeEnabled({ enabled: true }));
+      for (const { message } of [refusedMode, refusedServe]) {
+        assert.include(message, "only on this computer");
+      }
+      const unchanged = { state: local, requiresRelaunch: false };
+      assert.deepEqual(yield* exposure.setMode("local-only"), unchanged);
+      assert.deepEqual(yield* exposure.setTailscaleServeEnabled({ enabled: false }), unchanged);
+      assert.deepEqual(
+        (yield* exposure.getAdvertisedEndpoints).map(({ reachability }) => reachability),
+        ["loopback"],
+      );
+      assert.deepEqual(touched, []);
+    }).pipe(Effect.provide(onlyOnThisComputer(machine)));
+  });
+
+  it.effect("keeps every page of the browser panel away from the server, popups included", () => {
+    type Listener = (
+      details: { url: string; method: string; resourceType: string },
+      callback: (answer: { cancel?: boolean }) => void,
+    ) => void;
+    const steps: Array<string> = [];
+    let listener: Listener | null = null;
+    const session = {
+      webRequest: {
+        onBeforeRequest: (_filter: unknown, next: Listener) => {
+          steps.push("guard");
+          listener = next;
+        },
+      },
+    } as unknown as Electron.Session;
+    const tunnel = Layer.succeed(LoopbackTunnel.LoopbackTunnel, {
+      route: ({ tunnelled }: { tunnelled: boolean }) =>
+        Effect.sync(() => {
+          steps.push(tunnelled ? "remote" : "local");
+          listener = null;
+        }),
+    } as unknown as LoopbackTunnel.LoopbackTunnel["Service"]);
+    const exposure = Layer.succeed(DesktopServerExposure.DesktopServerExposure, {
+      backendConfig: Effect.succeed({ port: 4888 }),
+    } as unknown as DesktopServerExposure.DesktopServerExposure["Service"]);
+    const cancelled = (url: string, resourceType = "mainFrame", method = "GET") => {
+      let answer: { cancel?: boolean } | undefined;
+      listener!({ url, method, resourceType }, (next) => {
+        answer = next;
+      });
+      assert.isDefined(answer);
+      return answer!.cancel === true;
+    };
+    return Effect.gen(function* () {
+      const { route } = yield* LoopbackTunnel.LoopbackTunnel;
+      yield* route({ environmentId: "primary", session, tunnelled: false });
+      assert.deepEqual(steps, ["local", "guard"]);
+      for (const url of [
+        "http://127.0.0.1:4888/hermes",
+        "http://localhost:4888/",
+        "http://x.localhost:4888/",
+        "http://0.0.0.0:4888/",
+        "http://[::1]:4888/",
+        "http://[::ffff:127.0.0.1]:4888/",
+        "http://127.0.0.1:4888/api/assets/token/page.html",
+      ])
+        assert.isTrue(cancelled(url), url);
+      assert.isTrue(cancelled("http://127.0.0.1:4888/api/auth/session", "xhr", "POST"));
+      assert.isTrue(cancelled("ws://127.0.0.1:4888/ws", "webSocket"));
+      assert.isTrue(cancelled("http://127.0.0.1:4888/hermes", "subFrame"));
+      // What a person develops, and a file that the server signed, still open.
+      assert.isFalse(cancelled("http://127.0.0.1:5173/"));
+      assert.isFalse(cancelled("https://example.com:4888/"));
+      assert.isFalse(cancelled("http://127.0.0.1:4888/api/assets/token/report.pdf"));
+
+      // Loopback of a tunnelled session is another machine's, and the tunnel uses the listener.
+      yield* route({ environmentId: "remote", session, tunnelled: true });
+      assert.deepEqual(steps, ["local", "guard", "remote"]);
+      yield* route({ environmentId: "primary", session, tunnelled: false });
+      assert.isTrue(cancelled("http://127.0.0.1:4888/hermes"));
+    }).pipe(Effect.provide(withoutControlPlanePreview(tunnel).pipe(Layer.provide(exposure))));
   });
 });

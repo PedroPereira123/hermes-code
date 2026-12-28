@@ -754,6 +754,7 @@ export const HermesReapprovalFatigue = Schema.Struct({
 
 const HermesDenialReason = Schema.Literals([
   "mcp_client",
+  "remote_session",
   "undeclared_collection",
   "undeclared_action",
   "denied_collection",

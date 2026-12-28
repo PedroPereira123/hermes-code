@@ -302,6 +302,11 @@ jobs:
         with:
           save-pnpm-store: "false"
 
+      # One T6 suite drives the server's own browser.
+      - name: Install Chromium
+        if: matrix.catalog == 't6-mutations'
+        run: node apps/server/node_modules/playwright-core/cli.js install --with-deps --only-shell chromium
+
       - name: Run the mutations
         env:
           CATALOG: ${{ matrix.catalog }}
@@ -477,6 +482,11 @@ jobs:
           suite hermes-t4-governance apps/server src/hermes/hermesT4Governance.test.ts
           suite hermes-backup-crypto apps/server src/hermes/HermesBackupCrypto.test.ts
           suite hermes-data-at-rest apps/server src/hermes/HermesDataAtRest.test.ts
+          suite hermes-recovery apps/server src/hermes/HermesRecovery.test.ts
+          suite hermes-local-only apps/server src/hermes/HermesLocalOnly.test.ts
+          suite hermes-origin-guard apps/server src/hermes/previewOriginGuard.test.ts
+          suite hermes-recover-command scripts --config ../vite.config.ts --dir . \
+            hermes/t6-recover.test.ts
           suite hermes-context-briefing apps/server src/hermes/HermesContextBriefing.integration.test.ts
           suite hermes-continuity apps/server src/hermes/HermesContinuity.integration.test.ts
           HERMES_LOAD_METRICS_PATH="$root/t6-summary/hermes-load-metrics.json" \
@@ -586,6 +596,114 @@ jobs:
         with:
           name: t6-summary-desktop-${{ matrix.os }}
           path: t6-summary/desktop-summary.json
+          if-no-files-found: warn
+
+  # Two machines of different systems, with nothing between them but the files that one leaves.
+  portability-create:
+    name: Portable backup from ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Install
+        run: vp install --frozen-lockfile
+
+      - name: Seal a synthetic backup
+        run: node scripts/hermes/t6-portability.ts create --folder portability
+
+      - name: Upload the synthetic files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t6-portable-${{ matrix.os }}
+          path: portability/
+          if-no-files-found: error
+          retention-days: 1
+
+  portability-restore:
+    name: Restore ${{ matrix.from }} on ${{ matrix.os }}
+    needs: portability-create
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            from: windows-2025
+          - os: windows-2025
+            from: ubuntu-latest
+    env:
+      # The homologated T4 app, whose database is one schema older.
+      PREVIOUS_APP: be798a869033c54d82ea5be300889685d2bb7332
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Install
+        run: vp install --frozen-lockfile
+
+      - name: Read the persistence code of the previous app
+        run: |
+          set -euo pipefail
+          git fetch --depth 1 --filter=blob:none origin "$PREVIOUS_APP"
+          mkdir apps/server/src/hermes-previous
+          for file in $(git ls-tree --name-only FETCH_HEAD apps/server/src/hermes/ | grep '\.ts$'); do
+            git show "FETCH_HEAD:$file" > "apps/server/src/hermes-previous/$(basename "$file")"
+          done
+          test -f apps/server/src/hermes-previous/HermesSqlite.ts
+
+      - name: Download the files of the other system
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: t6-portable-${{ matrix.from }}
+          path: portability
+
+      - name: Restore, migrate, return to the previous app, and come back
+        run: |
+          node scripts/hermes/t6-portability.ts restore --folder portability \
+            --previous-app apps/server/src/hermes-previous \
+            --output t6-summary/portability-summary.json
+
+      - name: Upload summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t6-summary-portability-on-${{ matrix.os }}
+          path: t6-summary/portability-summary.json
           if-no-files-found: warn
 
   windows-package:
@@ -849,6 +967,8 @@ jobs:
       - hermes-web
       - hermes-server
       - desktop
+      - portability-create
+      - portability-restore
       - windows-package
       - t1-ubuntu-regression
       - t1-windows-regression
@@ -891,6 +1011,8 @@ jobs:
             "hermes-server-windows-2025": "hermes-server",
             "desktop-ubuntu-latest": "desktop",
             "desktop-windows-2025": "desktop",
+            "portability-on-ubuntu-latest": "portability-restore",
+            "portability-on-windows-2025": "portability-restore",
             "packaged-app": "windows-package",
             "packaged-server": "windows-package",
             "t1-ubuntu-shard-1": "t1-ubuntu-regression",
@@ -904,7 +1026,7 @@ jobs:
             "t3-mutations": 49,
             "t4-mutations-on-v6": 14,
             "t5-mutations": 55,
-            "t6-mutations": 4,
+            "t6-mutations": 38,
           };
           const inactive = [];
           const statuses = ["PASS", "FAIL", "NOT_RUN", "BLOCKED"];

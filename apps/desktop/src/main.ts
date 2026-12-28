@@ -170,13 +170,19 @@ const layerDesktopSsh = layerDesktopSshEnvironment.pipe(
   Layer.provideMerge(DesktopSshPasswordPrompts.layer()),
 );
 
-const layerDesktopServerExposure = DesktopServerExposure.layer.pipe(
+const layerDesktopServerExposure = HermesRestrictions.onlyOnThisComputer(
+  DesktopServerExposure.layer,
+).pipe(
   Layer.provideMerge(DesktopNetworkInterfaces.layer),
   Layer.provideMerge(layerDesktopFoundation),
 );
 
 const layerDesktopPreview = PreviewManager.layer.pipe(
-  Layer.provideMerge(LoopbackTunnel.layer),
+  Layer.provideMerge(
+    HermesRestrictions.withoutControlPlanePreview(LoopbackTunnel.layer).pipe(
+      Layer.provide(layerDesktopServerExposure),
+    ),
+  ),
   Layer.provideMerge(DesktopBrowserHost.layer),
   // IPC needs both services on the same BrowserSession.
   Layer.provideMerge(BrowserImport.layer.pipe(Layer.provide(LinuxBrowserSecret.layer))),

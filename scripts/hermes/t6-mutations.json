@@ -6,6 +6,59 @@
       "cwd": "scripts",
       "copy": ["scripts/hermes"],
       "tests": ["--config", "../vite.config.ts", "--dir", ".", "hermes/t6-paths.test.ts"]
+    },
+    "profile": {
+      "cwd": "apps/desktop",
+      "copy": ["apps/desktop/src/app"],
+      "tests": ["--project", "unit", "src/app/HermesProfile.test.ts"]
+    },
+    "restrictions": {
+      "cwd": "apps/desktop",
+      "copy": ["apps/desktop/src/app"],
+      "tests": ["--project", "unit", "src/app/HermesRestrictions.test.ts"]
+    },
+    "desktop-passphrase": {
+      "cwd": "apps/desktop",
+      "copy": ["apps/desktop/src/app"],
+      "tests": ["--project", "unit", "src/app/HermesPassphrase.test.ts"]
+    },
+    "data-at-rest": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes"],
+      "tests": ["src/hermes/HermesDataAtRest.test.ts"]
+    },
+    "recovery": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes"],
+      "tests": ["src/hermes/HermesRecovery.test.ts"]
+    },
+    "local-only": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes"],
+      "tests": ["src/hermes/HermesLocalOnly.test.ts"]
+    },
+    "origin-guard": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/hermes"],
+      "tests": ["src/hermes/previewOriginGuard.test.ts"]
+    },
+    "server-browser": {
+      "cwd": "apps/server",
+      "copy": ["apps/server/src/preview"],
+      "tests": ["src/preview/ServerBrowser.test.ts", "-t", "packaged Hermes"]
+    },
+    "packaging": {
+      "cwd": "scripts",
+      "copy": ["scripts"],
+      "tests": [
+        "--config",
+        "../vite.config.ts",
+        "--dir",
+        ".",
+        "build-desktop-artifact.test.ts",
+        "-t",
+        "Hermes Code"
+      ]
     }
   },
   "mutations": [
@@ -36,6 +89,244 @@
       "suite": "paths",
       "find": "!part || /[. ]$/.test(part)",
       "replace": "!part"
+    },
+    {
+      "id": "t6-profile-accept-official",
+      "target": "apps/desktop/src/app/HermesProfile.ts",
+      "suite": "profile",
+      "find": "      throw new HermesProfileRefusedError(\"official-folder\");\n    // The same",
+      "replace": "      void 0;\n    // The same"
+    },
+    {
+      "id": "t6-profile-ignore-links",
+      "target": "apps/desktop/src/app/HermesProfile.ts",
+      "suite": "profile",
+      "find": "for (const candidate of [home, real]) {",
+      "replace": "for (const candidate of [home]) {"
+    },
+    {
+      "id": "t6-profile-adopt-unknown",
+      "target": "apps/desktop/src/app/HermesProfile.ts",
+      "suite": "profile",
+      "find": "if (directory.readSync() !== null) throw new HermesProfileRefusedError(\"unknown-folder\");",
+      "replace": "directory.readSync();"
+    },
+    {
+      "id": "t6-profile-accept-redirect",
+      "target": "apps/desktop/src/app/HermesProfile.ts",
+      "suite": "profile",
+      "find": "        throw new HermesProfileRefusedError(\"redirected-folder\");",
+      "replace": "        void 0;"
+    },
+    {
+      "id": "t6-profile-keep-official-settings",
+      "target": "apps/desktop/src/app/HermesProfile.ts",
+      "suite": "profile",
+      "find": "delete env[name];",
+      "replace": "void name;"
+    },
+    {
+      "id": "t6-profile-allow-updates",
+      "target": "apps/desktop/src/app/HermesProfile.ts",
+      "suite": "profile",
+      "find": "env.T3CODE_DISABLE_AUTO_UPDATE = \"true\";",
+      "replace": ""
+    },
+    {
+      "id": "t6-profile-not-packaged",
+      "target": "apps/desktop/src/app/HermesProfile.ts",
+      "suite": "profile",
+      "find": "env.HERMES_CODE_PACKAGED = \"1\";",
+      "replace": ""
+    },
+    {
+      "id": "t6-restrict-bind-every-address",
+      "target": "apps/desktop/src/app/HermesRestrictions.ts",
+      "suite": "restrictions",
+      "find": "bindHost: \"127.0.0.1\",",
+      "replace": ""
+    },
+    {
+      "id": "t6-restrict-keep-tailscale",
+      "target": "apps/desktop/src/app/HermesRestrictions.ts",
+      "suite": "restrictions",
+      "find": "        bindHost: \"127.0.0.1\",\n        tailscaleServeEnabled: false,",
+      "replace": "        bindHost: \"127.0.0.1\","
+    },
+    {
+      "id": "t6-restrict-allow-network-mode",
+      "target": "apps/desktop/src/app/HermesRestrictions.ts",
+      "suite": "restrictions",
+      "find": "change(mode !== \"local-only\")",
+      "replace": "change(false)"
+    },
+    {
+      "id": "t6-restrict-preview-guard-off",
+      "target": "apps/desktop/src/app/HermesRestrictions.ts",
+      "suite": "restrictions",
+      "find": "if (input.tunnelled) return;",
+      "replace": "if (input.tunnelled || input.session) return;"
+    },
+    {
+      "id": "t6-restrict-preview-guard-skips-sockets",
+      "target": "apps/desktop/src/app/HermesRestrictions.ts",
+      "suite": "restrictions",
+      "find": "cancel: isControlPlanePreviewTarget(url, { port }, { method, resourceType }),",
+      "replace": "cancel: isControlPlanePreviewTarget(url, { port }, { method }) && resourceType !== \"webSocket\","
+    },
+    {
+      "id": "t6-restrict-report-wsl",
+      "target": "apps/desktop/src/app/HermesRestrictions.ts",
+      "suite": "restrictions",
+      "find": "isAvailable: Effect.succeed(false),",
+      "replace": ""
+    },
+    {
+      "id": "t6-desktop-keep-passphrase",
+      "target": "apps/desktop/src/app/HermesPassphrase.ts",
+      "suite": "desktop-passphrase",
+      "find": "  delete env[VARIABLE];\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-desktop-ignore-persisted",
+      "target": "apps/desktop/src/app/HermesPassphrase.ts",
+      "suite": "desktop-passphrase",
+      "find": "platform === \"win32\" && PERSISTED.some((key) => holds(key))",
+      "replace": "platform === \"win32\" && holds(PERSISTED[0] ?? \"\")"
+    },
+    {
+      "id": "t6-backup-fall-back-to-clear",
+      "target": "apps/server/src/hermes/HermesBackupProtection.ts",
+      "suite": "data-at-rest",
+      "find": "return problem === undefined ? passphrase : { problem };",
+      "replace": "return problem === undefined ? passphrase : undefined;"
+    },
+    {
+      "id": "t6-backup-accept-short",
+      "target": "apps/server/src/hermes/HermesBackupProtection.ts",
+      "suite": "data-at-rest",
+      "find": "    codes.length < MIN_LENGTH ||\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-backup-accept-repeated",
+      "target": "apps/server/src/hermes/HermesBackupProtection.ts",
+      "suite": "data-at-rest",
+      "find": "    /^(.+?)\\1+$/su.test(text) ||\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-backup-keep-passphrase",
+      "target": "apps/server/src/hermes/HermesBackupProtection.ts",
+      "suite": "data-at-rest",
+      "find": "  delete env[VARIABLE];\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-backup-accept-other-passphrase",
+      "target": "apps/server/src/hermes/HermesBackupProtection.ts",
+      "suite": "data-at-rest",
+      "find": "    } catch {\n      return false;",
+      "replace": "    } catch {\n      return true;"
+    },
+    {
+      "id": "t6-migration-copy-in-clear",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "recovery",
+      "find": "const copy = saveDatabase(paths, kind, options.nowIso, requireSealing(paths));",
+      "replace": "const copy = saveDatabase(paths, kind, options.nowIso, undefined);"
+    },
+    {
+      "id": "t6-restore-in-place-clear-copy",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "data-at-rest",
+      "find": "saveDatabase(paths, \"before-restore\", nowIso, sealing);",
+      "replace": "saveDatabase(paths, \"before-restore\", nowIso, undefined);"
+    },
+    {
+      "id": "t6-crash-keep-leftovers",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "data-at-rest",
+      "find": "if (leftover.test(name)) NodeFS.rmSync(NodePath.join(paths.backups, name), { force: true });",
+      "replace": "void leftover;"
+    },
+    {
+      "id": "t6-migration-without-copy",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "recovery",
+      "find": "if (before === 0 || before >= CURRENT_SCHEMA_VERSION) return openMigrated(paths, options);",
+      "replace": "if (before >= 0) return openMigrated(paths, options);"
+    },
+    {
+      "id": "t6-migration-keep-useless-copies",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "recovery",
+      "find": "schemaOnDisk(paths.database) === before) copy.discard();",
+      "replace": "schemaOnDisk(paths.database) < 0) copy.discard();"
+    },
+    {
+      "id": "t6-migration-discard-needed-copy",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "recovery",
+      "find": "if (!isCloseError(cause) && schemaOnDisk(paths.database) === before) copy.discard();",
+      "replace": "if (!isCloseError(cause)) copy.discard();"
+    },
+    {
+      "id": "t6-return-keep-lineage",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "recovery",
+      "find": "        rotateLineage(db, metaValue(db, \"lineage_id\") ?? \"\");\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-return-any-file",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "recovery",
+      "find": "!SAVED_COPY.test(name) ||",
+      "replace": ""
+    },
+    {
+      "id": "t6-local-accept-paired",
+      "target": "apps/server/src/hermes/authorize.ts",
+      "suite": "local-only",
+      "find": "  if (isProtectedMode() && session.subject !== LOCAL_WINDOW_SUBJECT) return deny(\"remote_session\");\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-local-compare-loosely",
+      "target": "apps/server/src/hermes/authorize.ts",
+      "suite": "local-only",
+      "find": "session.subject !== LOCAL_WINDOW_SUBJECT",
+      "replace": "!session.subject.toLowerCase().startsWith(LOCAL_WINDOW_SUBJECT)"
+    },
+    {
+      "id": "t6-guard-leave-error-page",
+      "target": "apps/server/src/hermes/previewOriginGuard.ts",
+      "suite": "origin-guard",
+      "find": " || (foundInside && page.url().startsWith(\"chrome-error:\"))",
+      "replace": ""
+    },
+    {
+      "id": "t6-guard-evict-once",
+      "target": "apps/server/src/hermes/previewOriginGuard.ts",
+      "suite": "origin-guard",
+      "find": "const MAX_EVICTIONS = 5;",
+      "replace": "const MAX_EVICTIONS = 1;"
+    },
+    {
+      "id": "t6-browser-allow-dialogs",
+      "target": "apps/server/src/preview/ServerBrowser.ts",
+      "suite": "server-browser",
+      "find": "    if (packagedHermes)\n      throw",
+      "replace": "    if (packagedHermes && operation === \"\")\n      throw"
+    },
+    {
+      "id": "t6-package-infer-update-feed",
+      "target": "scripts/build-desktop-artifact.ts",
+      "suite": "packaging",
+      "find": "      : null;\n\n  if (platform === \"mac\") {\n    const path",
+      "replace": "      : undefined;\n\n  if (platform === \"mac\") {\n    const path"
     }
   ]
 }

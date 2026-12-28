@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/process-env -- Takes the passphrase out of the real environment before any child process can inherit it.
+// oxlint-disable effecttsgo/node-builtin-import -- Takes the passphrase out of the real environment before any child process can inherit it.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

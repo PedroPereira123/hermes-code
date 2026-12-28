@@ -2,6 +2,9 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { isControlPlanePreviewTarget } from "../../../server/src/hermes/previewOriginGuard.ts";
+import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
+import * as LoopbackTunnel from "../preview/LoopbackTunnel.ts";
 import * as DesktopWslEnvironment from "../wsl/DesktopWslEnvironment.ts";
 import * as DesktopCliCommand from "./DesktopCliCommand.ts";
 
@@ -46,3 +49,76 @@ export const withoutCliCommand = <E, R>(
     addToPath: unavailable,
     installOnFirstLaunch: Effect.void,
   }));
+
+type ExposureState = Effect.Success<
+  DesktopServerExposure.DesktopServerExposure["Service"]["getState"]
+>;
+const localState = (state: ExposureState): ExposureState => ({
+  mode: "local-only",
+  endpointUrl: null,
+  advertisedHost: null,
+  tailscaleServeEnabled: false,
+  tailscaleServePort: state.tailscaleServePort,
+});
+
+/**
+ * The server listens on the loopback address alone, whatever an older settings file says. Hermes
+ * itself also refuses every session but the main window's, so neither one stands alone.
+ */
+export const onlyOnThisComputer = <E, R>(
+  layer: Layer.Layer<DesktopServerExposure.DesktopServerExposure, E, R>,
+) =>
+  restrict(layer, DesktopServerExposure.DesktopServerExposure, (service) => {
+    const state = Effect.map(service.getState, localState);
+    const change = (opens: boolean) =>
+      opens
+        ? Effect.fail(new DesktopServerExposure.DesktopServerExposureLocalOnlyError())
+        : Effect.map(state, (current) => ({ state: current, requiresRelaunch: false }));
+    return {
+      getState: state,
+      backendConfig: Effect.map(service.backendConfig, (config) => ({
+        ...config,
+        bindHost: "127.0.0.1",
+        tailscaleServeEnabled: false,
+      })),
+      configureFromSettings: (input) =>
+        Effect.map(service.configureFromSettings(input), localState),
+      setMode: (mode) => change(mode !== "local-only"),
+      setTailscaleServeEnabled: ({ enabled }) => change(enabled),
+      getAdvertisedEndpoints: Effect.map(service.getAdvertisedEndpoints, (endpoints) =>
+        endpoints.filter(({ reachability }) => reachability === "loopback"),
+      ),
+    };
+  });
+
+/**
+ * BY-11 for the whole session of the browser panel. The server guards each tab that it draws, but
+ * a popup of a page is a window of Electron that the server never sees, and a tab loads before
+ * the server reaches it. Every session is routed before the panel learns its name.
+ */
+export const withoutControlPlanePreview = <E, R>(
+  layer: Layer.Layer<LoopbackTunnel.LoopbackTunnel, E, R>,
+) =>
+  Layer.effect(
+    LoopbackTunnel.LoopbackTunnel,
+    Effect.gen(function* () {
+      const tunnel = yield* LoopbackTunnel.LoopbackTunnel;
+      const exposure = yield* DesktopServerExposure.DesktopServerExposure;
+      return LoopbackTunnel.LoopbackTunnel.of({
+        ...tunnel,
+        route: Effect.fn("HermesRestrictions.route")(function* (input) {
+          yield* tunnel.route(input);
+          // Loopback of a tunnelled session is another machine's, and the tunnel has the listener.
+          if (input.tunnelled) return;
+          const { port } = yield* exposure.backendConfig;
+          input.session.webRequest.onBeforeRequest(
+            { urls: ["http", "https", "ws", "wss"].map((scheme) => `${scheme}://*/*`) },
+            ({ url, method, resourceType }, callback) =>
+              callback({
+                cancel: isControlPlanePreviewTarget(url, { port }, { method, resourceType }),
+              }),
+          );
+        }),
+      });
+    }),
+  ).pipe(Layer.provide(layer));

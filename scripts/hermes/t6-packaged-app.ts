@@ -18,13 +18,17 @@ import { chromium, type Browser, type Page } from "playwright-core";
 import {
   connectDevTools,
   connectRpc,
+  connectViewer,
+  pairClient,
   powershell,
   powershellJson,
+  powershellList,
   ReadAudit,
   sha256,
   sleep,
   snapshot,
   until,
+  windowTexts,
   type DevTools,
   type Json,
 } from "./t6-packaged-support.ts";
@@ -128,7 +132,7 @@ const officialFolders = [
 ];
 const officialProgram = NodePath.join(local, "Programs", "t3code");
 const officialExecutable = NodePath.join(officialProgram, "T3 Code (Alpha).exe");
-const openedByLink = NodePath.join(officialProgram, "opened-by-link.txt");
+const openedByLink = NodePath.join(temporary, "synthetic-t3code-opened.txt");
 const officialDatabase = NodePath.join(home, ".t3", "userdata", "statev2.sqlite");
 
 function seedOfficialInstallation() {
@@ -188,7 +192,7 @@ const installed = (): Installation => {
 const installedProcesses = (): ReadonlyArray<{ id: number; name: string }> =>
   installation === undefined
     ? []
-    : powershellJson(
+    : powershellList(
         `@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($env:FOLDER, 'OrdinalIgnoreCase') } | ForEach-Object { @{ id = $_.ProcessId; name = $_.Name } })`,
         { FOLDER: `${installation.directory}\\` },
       );
@@ -199,6 +203,7 @@ interface App {
   readonly page: Page;
   readonly devToolsPort: number;
   readonly httpBaseUrl: string;
+  readonly token: string;
   readonly rpc: Awaited<ReturnType<typeof connectRpc>>;
 }
 
@@ -245,7 +250,8 @@ async function startApp(environment: Record<string, string> = {}): Promise<App> 
     page.evaluate(() => (window as Json).desktopBridge.getLocalEnvironmentBearerToken()),
   );
   const rpc = await until("the authenticated socket", () => connectRpc(httpBaseUrl, token));
-  return { child, browser, page, devToolsPort: Number(new URL(endpoint).port), httpBaseUrl, rpc };
+  const devToolsPort = Number(new URL(endpoint).port);
+  return { child, browser, page, devToolsPort, httpBaseUrl, token, rpc };
 }
 
 /** Closes the main window as a person does, and requires every process to leave. */
@@ -391,10 +397,9 @@ async function proveInstallation() {
   await check("silent-install", "T6-A2", async () => {
     const result = NodeChildProcess.spawnSync(installer, ["/S"], { timeout: 300_000 });
     same(result.status, 0, "installer exit code");
-    const entries = powershellJson(
+    const [entry] = powershellList(
       `@(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' | Where-Object { $_.DisplayName -like 'Hermes Code*' } | Select-Object DisplayName, UninstallString, Publisher)`,
     );
-    const entry = [entries].flat()[0] as Json | undefined;
     truthy(entry, "The uninstall entry was not found.");
     const uninstaller = /"([^"]+)"/.exec(entry!.UninstallString)?.[1];
     truthy(uninstaller, "The uninstaller was not found.");
@@ -421,10 +426,10 @@ async function proveInstallation() {
       !/T3 Code/.test(String(info.FileDescription)),
       "The program describes itself as T3 Code.",
     );
-    const shortcuts = powershellJson(
+    const shortcuts = powershellList(
       `@(Get-ChildItem ([Environment]::GetFolderPath('Programs')), ([Environment]::GetFolderPath('Desktop')) -Recurse -Filter '*.lnk' | Where-Object { $_.Name -match 'Hermes|T3 Code' } | ForEach-Object { $_.Name })`,
     );
-    same([...new Set([shortcuts].flat())], ["Hermes Code.lnk"], "shortcuts");
+    same([...new Set(shortcuts)], ["Hermes Code.lnk"], "shortcuts");
     const signature = powershell(`(Get-AuthenticodeSignature -LiteralPath $env:FILE).Status`, {
       FILE: installed().executable,
     });
@@ -452,6 +457,8 @@ async function proveInstallation() {
 async function proveToolInventory() {
   await check("no-hermes-tool-for-agents", "T6-A5", () => {
     const tool = /\bmake\(\s*["'`]([a-z][a-z0-9_]+)["'`]\s*,\s*\{\s*description\b/g;
+    // The bundle renames `make`, so any call of this shape counts there, metrics included.
+    const bundled = /["'`]([a-z][a-z0-9_]+)["'`]\s*,\s*\{\s*description\b/g;
     const sources = NodePath.join(import.meta.dirname, "../../apps/server/src/mcp");
     const known = NodeFS.readdirSync(sources, { recursive: true, encoding: "utf8" })
       .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
@@ -472,7 +479,7 @@ async function proveToolInventory() {
         `const fs = require("fs"), path = require("path"), found = new Set();
          for (const name of fs.readdirSync(process.argv[1], { recursive: true }))
            if (/\\.m?js$/.test(name) && !/client/.test(name))
-             for (const [, tool] of fs.readFileSync(path.join(process.argv[1], name), "utf8").matchAll(${String(tool)})) found.add(tool);
+             for (const [, tool] of fs.readFileSync(path.join(process.argv[1], name), "utf8").matchAll(${String(bundled)})) found.add(tool);
          console.log(JSON.stringify([...found]));`,
         dist,
       ],
@@ -491,7 +498,7 @@ async function proveToolInventory() {
       [],
       "Hermes tools offered to agents",
     );
-    return `${packaged.length} tools listed`;
+    return `${known.length} known tools and ${packaged.length} names listed`;
   });
 }
 
@@ -505,13 +512,15 @@ async function proveRefusals() {
       const { child, stderr } = spawnApp({ HERMES_CODE_HOME: folder });
       try {
         await until("the refusal", () => stderr().includes(`HERMES_PROFILE_REFUSED ${reason}`));
-        // The warning is a window, and the app must not have started anything behind it.
-        const title = await until("the warning window", () =>
-          powershell(`(Get-Process -Id $env:APP_ID).MainWindowTitle`, {
-            APP_ID: String(child.pid),
-          }),
+        // The warning is a window that a person reads, and nothing may have started behind it.
+        const texts = await until("the warning window", () => {
+          const found = windowTexts(child.pid!);
+          return found.length > 1 && found;
+        });
+        truthy(
+          texts.some((text) => text.includes("Hermes Code")),
+          `The warning does not name the app: ${texts.join(" | ")}`,
         );
-        same(title, "Hermes Code", "title of the warning");
         truthy(!NodeFS.existsSync(hermesHome), "The refused start created the Hermes folder.");
       } finally {
         for (const { id: pid } of installedProcesses())
@@ -593,6 +602,83 @@ async function proveFirstStart() {
       "hermes-code links do not open the installed app.",
     );
     same(officialRegistry(), registryBefore, "official link registration");
+  });
+}
+
+async function proveLocalOnly() {
+  const running = app!;
+  await check("listens-on-this-computer-only", "T6-A10", () => {
+    const listeners = powershellList(
+      `$ids = $env:IDS -split ','; @(Get-NetTCPConnection -State Listen | Where-Object { $ids -contains [string]$_.OwningProcess } | ForEach-Object { $_.LocalAddress })`,
+      {
+        IDS: installedProcesses()
+          .map(({ id }) => id)
+          .join(","),
+      },
+    );
+    truthy(listeners.length > 0, "No listener of the app was found.");
+    same(
+      listeners.filter((address) => !["127.0.0.1", "::1"].includes(address)),
+      [],
+      "listeners reachable from outside",
+    );
+    return `${listeners.length} listeners`;
+  });
+  await check("network-access-refused", "T6-A10", async () => {
+    const answers = await running.page.evaluate(async () => {
+      const bridge = (window as Json).desktopBridge;
+      const ask = (action: Promise<unknown>) =>
+        action.then(
+          () => "accepted",
+          (error: unknown) => String(error),
+        );
+      return {
+        network: await ask(bridge.setServerExposureMode("network-accessible")),
+        tailscale: await ask(bridge.setTailscaleServeEnabled({ enabled: true })),
+        state: await bridge.getServerExposureState(),
+        endpoints: await bridge.getAdvertisedEndpoints(),
+      };
+    });
+    for (const answer of [answers.network, answers.tailscale])
+      truthy(answer.includes("only on this computer"), `The app answered: ${answer}`);
+    same(answers.state.mode, "local-only", "exposure mode");
+    same(
+      answers.endpoints.filter(({ reachability }: Json) => reachability !== "loopback"),
+      [],
+      "addresses offered to other devices",
+    );
+  });
+  await check("paired-client-refused", "T6-A10", async () => {
+    const paired = await connectRpc(
+      running.httpBaseUrl,
+      await pairClient(running.httpBaseUrl, running.token),
+    );
+    try {
+      // The control: the same session is good for T3's own methods.
+      await paired.call(WS_METHODS.previewList, { threadId: "synthetic" });
+      const { revision, lineageId } = await roadmap(running);
+      for (const [tag, payload] of [
+        [HERMES_WS_METHODS.roadmapGet, { projectId: PROJECT }],
+        [
+          HERMES_WS_METHODS.approvalsDecide,
+          {
+            projectId: PROJECT,
+            idempotencyKey: "paired",
+            expectedRevision: revision,
+            lineageId,
+            id: deliveries!.second.approval,
+            verdict: "Aprovar",
+            reason: "Remoto",
+          },
+        ],
+      ] as const) {
+        const answer = await paired.call(tag, payload).then(() => "answered", String);
+        truthy(answer.includes("remote_session"), `${tag} said: ${answer}`);
+      }
+      same(await statusOf(running, deliveries!.second), WAITING, "second delivery");
+    } finally {
+      paired.close();
+    }
   });
 }
 
@@ -809,17 +895,36 @@ async function proveBrowserBarrier() {
     (await targetsOf(running)).find(({ url }) => String(url).startsWith(attacker.origin));
   const threadId = fixtureThread();
 
+  /** An address that the barrier refused stays on the error page that replaces the document. */
+  const isErrorPage = async (target: Json) => {
+    const session = await connectDevTools(target.webSocketDebuggerUrl);
+    try {
+      const { frameTree } = await session.send("Page.getFrameTree");
+      return frameTree.frame.unreachableUrl !== undefined;
+    } finally {
+      session.close();
+    }
+  };
   /** Fails when any page of the app, except its own window, shows the control plane. */
   const expectOutside = async () => {
     await sleep(1_500);
-    const inside = (await targetsOf(running)).filter(({ url }) =>
-      String(url).startsWith(controlPlane),
+    const targets = await targetsOf(running);
+    const inside: Array<unknown> = [];
+    let refused = 0;
+    for (const target of targets.filter(({ url }) => String(url).startsWith(controlPlane))) {
+      if (await isErrorPage(target)) refused += 1;
+      else inside.push(target.type);
+    }
+    // Windows that the page opened are closed, so that each attack is judged alone.
+    const popups = targets.filter(
+      ({ type, url }) =>
+        type === "page" &&
+        [controlPlane, attacker.origin].some((origin) => String(url).startsWith(origin)),
     );
-    same(
-      inside.map(({ type }) => type),
-      [],
-      "pages on the control plane",
-    );
+    for (const { id } of popups)
+      await fetch(`http://127.0.0.1:${running.devToolsPort}/json/close/${id}`);
+    same(inside, [], "pages on the control plane");
+    return { popups: popups.length, refused };
   };
   const land = async (path = "/ok") => {
     await guest!.send("Page.navigate", { url: `${attacker.origin}${path}` });
@@ -902,7 +1007,9 @@ async function proveBrowserBarrier() {
       await check(`barrier-${name}`, "T6-A5", async () => {
         await land();
         await attack();
-        await expectOutside();
+        const { popups, refused } = await expectOutside();
+        if (name.endsWith("popup")) same([popups, refused], [1, 1], "popups opened and refused");
+        return `${popups} popups, ${refused} error pages`;
       });
     }
     await check("barrier-frame", "T6-A5", async () => {
@@ -972,17 +1079,36 @@ async function proveBrowserBarrier() {
     // Last, because the question stays open until its tab is closed.
     await check("dialog-answers-refused", "T6-A5", async () => {
       await land();
-      page.events.length = 0;
-      const seen = (method: string) => page.events.some((event) => event.method === method);
-      await page.evaluate(`void setTimeout(() => confirm("Apagar?"), 50)`);
-      await until("the page's question", () => seen("Page.javascriptDialogOpening"), 20_000);
-      const question = running.page.getByRole("dialog").filter({ hasText: "Apagar?" });
-      await question.waitFor({ timeout: 20_000 });
-      await capture(running, "08-page-dialog");
-      for (const button of await question.getByRole("button").all())
-        await button.click({ timeout: 5_000 }).catch(() => undefined);
-      await sleep(2_000);
-      truthy(!seen("Page.javascriptDialogClosed"), "The person's answer reached the page.");
+      const { sessions } = await running.rpc.call(WS_METHODS.previewList, { threadId });
+      const { tabId } = sessions[0];
+      const viewer = await connectViewer(running.httpBaseUrl, running.token, { threadId, tabId });
+      try {
+        viewer.send({ type: "takeControl" });
+        // The control: the server accepts this viewer, and what it asks is carried out.
+        await until("the viewer to take control", () => viewer.control()?.controller === "you");
+        viewer.send({ type: "navigate", url: `${attacker.origin}/ok?by=viewer` });
+        await until("the viewer's address", async () =>
+          String((await guestTarget())?.url).endsWith("?by=viewer"),
+        );
+        page.events.length = 0;
+        const opening = () =>
+          page.events.find(({ method }) => method === "Page.javascriptDialogOpening");
+        await page.evaluate(`void setTimeout(() => confirm("Apagar?"), 50)`);
+        await until("the page's question", opening, 20_000);
+        await until("the viewer to see it", () => viewer.control()?.dialog?.message === "Apagar?");
+        for (const accept of [true, false]) viewer.send({ type: "dialog", accept });
+        await sleep(3_000);
+        same(viewer.control()?.dialog?.message, "Apagar?", "question after the answers");
+        truthy(
+          !page.events.some(({ method }) => method === "Page.javascriptDialogClosed"),
+          "An answer reached the page.",
+        );
+        return `the desktop shows its own question: ${opening()?.params.hasBrowserHandler}`;
+      } finally {
+        viewer.close();
+      }
+    });
+    await check("tab-with-a-question-closes", "T6-A5", async () => {
       const { sessions } = await running.rpc.call(WS_METHODS.previewList, { threadId });
       for (const { tabId } of sessions)
         await running.rpc.call(WS_METHODS.previewClose, { threadId, tabId });
@@ -1043,15 +1169,20 @@ async function proveRemoval() {
     same(result.status, 0, "uninstaller exit code");
     // NSIS continues from a copy of itself after the first process returns.
     await until("the program folder to go", () => !NodeFS.existsSync(directory), 120_000);
-    const left = powershellJson(
-      `@(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' | Where-Object { $_.DisplayName -like 'Hermes Code*' } | ForEach-Object { $_.DisplayName })`,
-    );
-    same([left].flat(), [], "uninstall entries");
-    const link = NodeChildProcess.spawnSync("reg.exe", [
-      "query",
-      "HKCU\\Software\\Classes\\hermes-code",
-    ]);
-    truthy(link.status !== 0, "The hermes-code link still points at the removed program.");
+    // It clears the registry after the files.
+    await until("the uninstall entry to go", () => {
+      const left = powershellList(
+        `@(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' | Where-Object { $_.DisplayName -like 'Hermes Code*' } | ForEach-Object { $_.DisplayName })`,
+      );
+      return left.length === 0;
+    });
+    await until("the hermes-code link to go", () => {
+      const link = NodeChildProcess.spawnSync("reg.exe", [
+        "query",
+        "HKCU\\Software\\Classes\\hermes-code",
+      ]);
+      return link.status !== 0;
+    });
   });
   await check("data-kept-after-uninstall", "T6-A2", () => {
     truthy(
@@ -1071,7 +1202,11 @@ async function proveOfficialUntouched() {
     );
   });
   await check("official-files-unchanged", "T6-A3", () => {
-    same(snapshot([...officialFolders, officialProgram]), before, "official files");
+    const after = snapshot([...officialFolders, officialProgram]);
+    const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])]
+      .filter((path) => before[path] !== after[path])
+      .map((path) => `${path}: ${before[path]} -> ${after[path]}`);
+    same(changed, [], "changed official files");
     return `${Object.keys(before).length} entries compared`;
   });
   await check("official-registry-unchanged", "T6-A2", () => {
@@ -1136,6 +1271,7 @@ try {
     await proveFirstStart();
     if (app) {
       await provePanel();
+      if (deliveries) await proveLocalOnly();
       await proveBackupNeedsPassphrase();
       await proveRestart();
     }
@@ -1166,6 +1302,7 @@ const REQUIRED = [
   "T6-A6",
   "T6-A7",
   "T6-A8",
+  "T6-A10",
   "T6-A13",
   "T6-A15",
 ];

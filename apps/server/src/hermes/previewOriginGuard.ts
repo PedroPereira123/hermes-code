@@ -137,6 +137,8 @@ const interceptedUrlPatterns = (target: ControlPlaneTarget): Array<string> =>
     ),
   );
 
+const MAX_EVICTIONS = 5;
+
 /**
  * Keeps a page away from the control plane, and fails closed. Not `page.route`: redirects pass it,
  * and it turns off the cache and sign-in prompts of every site. The `Fetch` session is its own,
@@ -149,10 +151,25 @@ export async function installPreviewOriginGuard(
 ): Promise<void> {
   const patterns = interceptedUrlPatterns(target);
   if (patterns.length === 0) return;
-  const leave = () => {
-    if (isControlPlanePreviewTarget(page.url(), target, { resourceType: "document" })) {
-      void page.goto("about:blank").catch(() => undefined);
+  const isInside = () =>
+    isControlPlanePreviewTarget(page.url(), target, { resourceType: "document" });
+  // A page found inside may ask for itself again while the guard starts. The guard fails that
+  // request, and Chromium shows an error page in its place, which must be left as well.
+  let foundInside = isInside();
+  const evict = async () => {
+    for (let attempt = 0; attempt < MAX_EVICTIONS; attempt += 1) {
+      const left = await page.goto("about:blank").then(
+        () => true,
+        // Another navigation of the page can interrupt this one, or the page may be gone.
+        () => false,
+      );
+      if (!left) continue;
+      foundInside = false;
+      return;
     }
+  };
+  const leave = () => {
+    if (isInside() || (foundInside && page.url().startsWith("chrome-error:"))) void evict();
   };
   page.on("framenavigated", (frame) => {
     if (frame === page.mainFrame()) leave();

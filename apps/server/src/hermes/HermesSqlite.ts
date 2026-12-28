@@ -17,6 +17,7 @@ import {
   sealingPassphrase,
 } from "./HermesBackupProtection.ts";
 import {
+  CURRENT_SCHEMA_VERSION,
   assertSupportedSchema,
   readSqliteUserVersion,
   readSqliteWalUserVersion,
@@ -669,49 +670,81 @@ function copyDatabase(from: string, to: string): void {
   }
 }
 
+type SavedCopyKind = "before-restore" | `before-migration-v${number}`;
+
 /** File names cannot hold a colon on Windows. */
-function savedCopyPath(paths: HermesPaths, nowIso: string): string {
-  const base = `${paths.database}.before-restore-${nowIso.replaceAll(":", "-")}`;
+function savedCopyPath(paths: HermesPaths, kind: SavedCopyKind, nowIso: string): string {
+  const base = `${paths.database}.${kind}-${nowIso.replaceAll(":", "-")}`;
   let path = base;
   const taken = () => ["", ".enc"].some((suffix) => NodeFS.existsSync(path + suffix));
   for (let copy = 1; taken(); copy += 1) path = `${base}-${copy}`;
   return path;
 }
 
-/** Keeps what a restore replaces, exactly as it is on disk, and returns how to put it back. */
-function saveBeforeRestore(
+interface SavedCopy {
+  readonly putBack: () => void;
+  readonly discard: () => void;
+}
+
+/** Keeps the closed database exactly as it is on disk, before something changes it. */
+function saveDatabase(
   paths: HermesPaths,
+  kind: SavedCopyKind,
   nowIso: string,
   passphrase: string | undefined,
-): () => void {
-  const saved = savedCopyPath(paths, nowIso);
+): SavedCopy {
+  const saved = savedCopyPath(paths, kind, nowIso);
   if (passphrase === undefined) {
     copyDatabase(paths.database, saved);
-    return () => copyDatabase(saved, paths.database);
+    return {
+      putBack: () => copyDatabase(saved, paths.database),
+      discard: () => removeDatabase(saved),
+    };
   }
-  const present = ["", ...SIDE_FILES].filter((suffix) =>
-    NodeFS.existsSync(paths.database + suffix),
-  );
-  // An empty log says nothing, and the shared index is rebuilt from the log.
-  const worthKeeping = present.filter(
+  // An empty log says nothing, and SQLite rebuilds the shared index from the log.
+  const kept = ["", "-wal"].filter(
     (suffix) =>
-      suffix === "" || (suffix === "-wal" && NodeFS.statSync(paths.database + suffix).size > 0),
+      NodeFS.existsSync(paths.database + suffix) &&
+      (suffix === "" || NodeFS.statSync(paths.database + suffix).size > 0),
   );
-  for (const suffix of worthKeeping) {
+  for (const suffix of kept) {
     encryptHermesBackupFile(paths.database + suffix, `${saved}${suffix}.enc`, passphrase);
     syncFile(`${saved}${suffix}.enc`);
   }
-  return () => {
-    removeDatabase(paths.database);
-    for (const suffix of worthKeeping) {
-      decryptHermesBackupFile(`${saved}${suffix}.enc`, paths.database + suffix, passphrase);
-    }
+  return {
+    putBack() {
+      removeDatabase(paths.database);
+      for (const suffix of kept) {
+        decryptHermesBackupFile(`${saved}${suffix}.enc`, paths.database + suffix, passphrase);
+      }
+    },
+    discard() {
+      for (const suffix of kept) NodeFS.rmSync(`${saved}${suffix}.enc`, { force: true });
+    },
   };
 }
 
-/** What a crash can leave in the clear. Only the owner of the writer lock may remove it. */
-function removeCrashLeftovers(paths: HermesPaths): void {
-  removeDatabase(`${paths.database}.restoring`);
+/** The schema that the closed database has once SQLite applies its log. 0 for one not made yet. */
+const schemaOnDisk = (database: string): number =>
+  readSqliteWalUserVersion(database) ?? readSqliteUserVersion(database) ?? 0;
+
+/** Migrates the live database. The copy that the earlier app can open exists before any change. */
+function openLive(paths: HermesPaths, options: HermesMigrationOptions): NodeSqlite.DatabaseSync {
+  const before = schemaOnDisk(paths.database);
+  if (before === 0 || before >= CURRENT_SCHEMA_VERSION) return openMigrated(paths, options);
+  const kind = `before-migration-v${before}` as const;
+  const copy = saveDatabase(paths, kind, options.nowIso, requireSealing(paths));
+  try {
+    return openMigrated(paths, options);
+  } catch (cause) {
+    // Each start would otherwise add a copy of a database that nothing has changed.
+    if (!isCloseError(cause) && schemaOnDisk(paths.database) === before) copy.discard();
+    throw cause;
+  }
+}
+
+/** What a crash can leave in the clear beside the backups. Only the lock's owner may remove it. */
+function removeBackupLeftovers(paths: HermesPaths): void {
   if (!NodeFS.existsSync(paths.backups)) return;
   const leftover = /\.sqlite\.(?:vacuum|decrypting)(?:-wal|-shm|-journal)?$|\.parcial$/;
   for (const name of NodeFS.readdirSync(paths.backups)) {
@@ -795,8 +828,8 @@ function swapInBackup(
       if (reconcileLinks) reconcileHermesLinks(db, reconcileLinks, nowIso);
       return restoreReport(db, manifest, lineageId, previousLineageId, nowIso);
     });
-    const putBack = NodeFS.existsSync(paths.database)
-      ? saveBeforeRestore(paths, nowIso, passphrase)
+    const previous = NodeFS.existsSync(paths.database)
+      ? saveDatabase(paths, "before-restore", nowIso, passphrase)
       : undefined;
     try {
       for (const suffix of SIDE_FILES) NodeFS.rmSync(paths.database + suffix, { force: true });
@@ -804,7 +837,7 @@ function swapInBackup(
       return { db: openMigrated(paths, { nowIso }), report };
     } catch (cause) {
       const stillOpen = isCloseError(cause);
-      if (putBack !== undefined && !stillOpen) putBack();
+      if (!stillOpen) previous?.putBack();
       throw cause;
     }
   } catch (cause) {
@@ -899,11 +932,13 @@ export function openHermesDatabase(
   const paths = pathsOf(stateDir);
   let db: NodeSqlite.DatabaseSync;
   try {
-    removeCrashLeftovers(paths);
+    // An aborted restore must not leave a plaintext staging copy beside the live database.
+    removeDatabase(`${paths.database}.restoring`);
+    removeBackupLeftovers(paths);
     assertSupportedSchema(readSqliteUserVersion(paths.database));
     // A crash can leave the newest header in the WAL, where the main file does not show it.
     assertSupportedSchema(readSqliteWalUserVersion(paths.database));
-    db = openMigrated(paths, options);
+    db = openLive(paths, options);
     recordInterruptedApprovals(db, options.nowIso);
   } catch (cause) {
     lock.release(!isCloseError(cause));
@@ -953,7 +988,7 @@ export function openHermesDatabase(
       const previous = projectSummary(db, projectId)?.lineageId ?? manifest.lineageId;
       closeLive();
       try {
-        saveBeforeRestore(paths, nowIso, sealing);
+        saveDatabase(paths, "before-restore", nowIso, sealing);
       } finally {
         reopen();
       }
@@ -1031,7 +1066,7 @@ export function restoreBackupOffline(
   const lock = acquireHermesWriterLock(stateDir);
   try {
     const paths = pathsOf(stateDir);
-    removeCrashLeftovers(paths);
+    removeBackupLeftovers(paths);
     const manifest = requireValidBackup(paths, undefined, backupId);
     const passphrase = requireSealing(paths);
     const previous = settleLiveDatabase(paths, manifest.projectId) ?? manifest.lineageId;
@@ -1046,6 +1081,81 @@ export function restoreBackupOffline(
     closeDatabase(db);
     lock.release(true);
     return report;
+  } catch (cause) {
+    lock.release(!isCloseError(cause));
+    throw cause;
+  }
+}
+
+const SAVED_COPY = /^hermes\.sqlite\.before-(?:restore|migration-v\d+)-[\w.-]+?(\.enc)?$/;
+
+/**
+ * Puts back a copy that a restore or a migration kept, while the server is stopped. It is not
+ * migrated, so the earlier app can open it again, and the database that it replaces is kept too.
+ */
+export function restoreSavedCopy(
+  stateDir: string,
+  name: string,
+  nowIso: string,
+): { readonly schemaVersion: number } {
+  const paths = pathsOf(stateDir);
+  const sealed = SAVED_COPY.exec(name)?.[1] !== undefined;
+  const source = NodePath.join(stateDir, sealed ? name.slice(0, -".enc".length) : name);
+  const file = (suffix: string) => source + suffix + (sealed ? ".enc" : "");
+  if (
+    !SAVED_COPY.test(name) ||
+    /-(?:wal|shm)(?:\.enc)?$/.test(name) ||
+    !NodeFS.existsSync(file(""))
+  )
+    throw new HermesBackupNotFoundError();
+  const lock = acquireHermesWriterLock(stateDir);
+  const staging = `${paths.database}.restoring`;
+  try {
+    removeBackupLeftovers(paths);
+    removeDatabase(staging);
+    const passphrase = requireSealing(paths);
+    try {
+      for (const suffix of ["", "-wal"]) {
+        if (!NodeFS.existsSync(file(suffix))) continue;
+        if (!sealed) {
+          NodeFS.copyFileSync(file(suffix), staging + suffix);
+          continue;
+        }
+        const opening = openingPassphrase();
+        if (opening === undefined) {
+          throw new HermesInvalidBackupError({ problems: ["passphrase_missing"] });
+        }
+        decryptHermesBackupFile(file(suffix), staging + suffix, opening);
+      }
+      const schemaVersion = schemaOnDisk(staging);
+      assertSupportedSchema(schemaVersion);
+      const db = new NodeSqlite.DatabaseSync(staging);
+      try {
+        if (schemaVersion === 0 || !isIntact(db)) {
+          throw new HermesInvalidBackupError({ problems: ["integrity"] });
+        }
+        rotateLineage(db, metaValue(db, "lineage_id") ?? "");
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      } finally {
+        closeDatabase(db);
+      }
+      syncFile(staging);
+      const previous = NodeFS.existsSync(paths.database)
+        ? saveDatabase(paths, "before-restore", nowIso, passphrase)
+        : undefined;
+      try {
+        for (const suffix of SIDE_FILES) NodeFS.rmSync(paths.database + suffix, { force: true });
+        NodeFS.renameSync(staging, paths.database);
+      } catch (cause) {
+        previous?.putBack();
+        throw cause;
+      }
+      lock.release(true);
+      return { schemaVersion };
+    } catch (failure) {
+      if (!isCloseError(failure)) removeDatabase(staging);
+      throw failure;
+    }
   } catch (cause) {
     lock.release(!isCloseError(cause));
     throw cause;

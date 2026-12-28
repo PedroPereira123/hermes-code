@@ -6,6 +6,11 @@ import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 
 import {
+  AuthAccessTokenType,
+  AuthEnvironmentBootstrapTokenType,
+  AuthTokenExchangeGrantType,
+} from "@t3tools/contracts/auth";
+import {
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_VERSION,
 } from "@t3tools/contracts/environment";
@@ -38,6 +43,9 @@ export const powershellJson = (script: string, values: Record<string, string> = 
   const output = powershell(`${script} | ConvertTo-Json -Compress -Depth 4`, values);
   return output === "" ? [] : JSON.parse(output);
 };
+/** PowerShell writes a list of one as the entry alone. */
+export const powershellList = (script: string, values: Record<string, string> = {}): Array<any> =>
+  [powershellJson(script, values)].flat();
 
 export const sha256 = (path: string) =>
   NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(path)).digest("hex");
@@ -104,7 +112,7 @@ export class ReadAudit {
 
   /** Accesses since `from`, one line per process, object, and kind of access. */
   since(from: Date): ReadonlyArray<{ process: string; path: string; mask: number; count: number }> {
-    const rows = powershellJson(
+    const rows = powershellList(
       `$folders = $env:AUDIT_FOLDERS -split '\\|'
        @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4663; StartTime = [datetime]::Parse($env:AUDIT_FROM).ToLocalTime() } -ErrorAction SilentlyContinue |
         ForEach-Object {
@@ -119,7 +127,7 @@ export class ReadAudit {
         })`,
       { AUDIT_FOLDERS: this.folders.join("|"), AUDIT_FROM: from.toISOString() },
     );
-    return [rows].flat().map((row: Json) => ({
+    return rows.map((row: Json) => ({
       process: String(row.process),
       path: String(row.path),
       mask: Number(row.mask),
@@ -145,19 +153,86 @@ export class ReadAudit {
   }
 }
 
+/** The visible title and texts of a program's top window, read as a screen reader reads them. */
+export const windowTexts = (processId: number): ReadonlyArray<string> => {
+  const found = powershellList(
+    `$null = Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+     $handle = (Get-Process -Id $env:APP_ID).MainWindowHandle
+     $texts = @()
+     if ($handle -ne 0) {
+       $window = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+       $texts = @($window.Current.Name)
+       foreach ($item in $window.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition)) { $texts += $item.Current.Name }
+     }
+     @($texts | Where-Object { $_ })`,
+    { APP_ID: String(processId) },
+  );
+  return found.map(String);
+};
+
+async function socketTicket(httpBaseUrl: string, bearerToken: string, use: "rpc" | "media") {
+  const response = await fetch(new URL(`/api/auth/websocket-ticket/${use}`, httpBaseUrl), {
+    method: "POST",
+    headers: { authorization: `Bearer ${bearerToken}` },
+  });
+  if (!response.ok) throw new Error(`The ticket request answered ${response.status}.`);
+  return ((await response.json()) as { ticket: string }).ticket;
+}
+
+/** Pairs a second client, as a phone or another browser does, and returns its bearer token. */
+export async function pairClient(httpBaseUrl: string, ownerToken: string): Promise<string> {
+  const created = await fetch(new URL("/api/auth/pairing-token", httpBaseUrl), {
+    method: "POST",
+    headers: { authorization: `Bearer ${ownerToken}`, "content-type": "application/json" },
+    body: "{}",
+  });
+  if (!created.ok) throw new Error(`The pairing code request answered ${created.status}.`);
+  const { credential } = (await created.json()) as { credential: string };
+  const exchanged = await fetch(new URL("/oauth/token", httpBaseUrl), {
+    method: "POST",
+    body: new URLSearchParams({
+      grant_type: AuthTokenExchangeGrantType,
+      subject_token: credential,
+      subject_token_type: AuthEnvironmentBootstrapTokenType,
+      requested_token_type: AuthAccessTokenType,
+    }),
+  });
+  if (!exchanged.ok) throw new Error(`The pairing answered ${exchanged.status}.`);
+  return ((await exchanged.json()) as { access_token: string }).access_token;
+}
+
+/** Watches and operates one browser tab through the server, as the panel of a person does. */
+export async function connectViewer(
+  httpBaseUrl: string,
+  bearerToken: string,
+  tab: { readonly threadId: string; readonly tabId: string },
+) {
+  const url = new URL("/api/preview-stream/ws", httpBaseUrl.replace(/^http/, "ws"));
+  for (const [name, value] of Object.entries(tab)) url.searchParams.set(name, value);
+  url.searchParams.set("wsTicket", await socketTicket(httpBaseUrl, bearerToken, "media"));
+  const socket = new WebSocket(url);
+  let control: Json | undefined;
+  socket.addEventListener("message", ({ data }) => {
+    if (typeof data !== "string") return;
+    const message = JSON.parse(data) as Json;
+    if (message.type === "control") control = message;
+  });
+  await new Promise<void>((resolve, reject) => {
+    socket.addEventListener("open", () => resolve());
+    socket.addEventListener("error", () => reject(new Error("The server refused the viewer.")));
+  });
+  return {
+    control: () => control,
+    send: (message: Json) => socket.send(JSON.stringify(message)),
+    close: () => socket.close(),
+  };
+}
+
 /** Calls the server the way the app's own window does: its bearer token buys a socket ticket. */
 export async function connectRpc(httpBaseUrl: string, bearerToken: string) {
-  const ticket = async () => {
-    const response = await fetch(new URL("/api/auth/websocket-ticket/rpc", httpBaseUrl), {
-      method: "POST",
-      headers: { authorization: `Bearer ${bearerToken}` },
-    });
-    if (!response.ok) throw new Error(`The ticket request answered ${response.status}.`);
-    return ((await response.json()) as { ticket: string }).ticket;
-  };
   const url = new URL("/ws", httpBaseUrl.replace(/^http/, "ws"));
   url.searchParams.set(ORCHESTRATION_PROTOCOL_QUERY_PARAM, `${ORCHESTRATION_PROTOCOL_VERSION}`);
-  url.searchParams.set("wsTicket", await ticket());
+  url.searchParams.set("wsTicket", await socketTicket(httpBaseUrl, bearerToken, "rpc"));
   const socket = new WebSocket(url);
   const waiting = new Map<string, (exit: Json) => void>();
   await new Promise<void>((resolve, reject) => {

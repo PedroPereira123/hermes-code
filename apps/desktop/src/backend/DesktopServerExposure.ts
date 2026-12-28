@@ -258,7 +258,18 @@ export class DesktopTailscaleServePersistenceError extends Schema.TaggedError<De
   }
 }
 
+/** Hermes Code only: its governance data has no gate for remote use yet. */
+export class DesktopServerExposureLocalOnlyError extends Schema.TaggedError<DesktopServerExposureLocalOnlyError>()(
+  "DesktopServerExposureLocalOnlyError",
+  {},
+) {
+  override get message(): string {
+    return "Hermes Code answers only on this computer.";
+  }
+}
+
 export const DesktopServerExposureSetModeError = Schema.Union([
+  DesktopServerExposureLocalOnlyError,
   DesktopServerExposureNoNetworkAddressError,
   DesktopServerExposureModePersistenceError,
 ]);
@@ -291,7 +302,10 @@ export class DesktopServerExposure extends Context.Service<
     readonly setTailscaleServeEnabled: (input: {
       readonly enabled: boolean;
       readonly port?: number;
-    }) => Effect.Effect<DesktopServerExposureChange, DesktopTailscaleServePersistenceError>;
+    }) => Effect.Effect<
+      DesktopServerExposureChange,
+      DesktopTailscaleServePersistenceError | DesktopServerExposureLocalOnlyError
+    >;
     readonly getAdvertisedEndpoints: Effect.Effect<readonly AdvertisedEndpoint[]>;
   }
 >()("@t3tools/desktop/backend/DesktopServerExposure") {}

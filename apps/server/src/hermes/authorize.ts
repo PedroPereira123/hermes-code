@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/auth";
 import { undeclaredPaths, valuePaths, type EnumValue } from "@t3tools/hermes-core/schema";
 
+import { isProtectedMode } from "./HermesBackupProtection.ts";
 import {
   HERMES_PERMISSIONS,
   type HermesCollection,
@@ -62,6 +63,8 @@ export const isRecordAuthorization = (
   authorization.allowed && authorization.stage === "record";
 
 const MCP_CLIENT_SUBJECT = "mcp-client";
+/** The window of the desktop app. Its token starts inside the app and no pairing can receive it. */
+const LOCAL_WINDOW_SUBJECT = "desktop-bootstrap";
 const PROTOTYPE_KEYS: ReadonlyArray<PropertyKey> = ["__proto__", "constructor", "prototype"];
 const IMPORTED_ORIGINS: ReadonlyArray<unknown> = ["GitHub", "GitHub Actions"];
 
@@ -127,6 +130,8 @@ function fieldDenial(
 export function authorizeHermesOperation(operation: HermesOperation): HermesAuthorization {
   const { session, collection, action, projectId, fields = {}, current } = operation;
   if (session.subject === MCP_CLIENT_SUBJECT) return deny("mcp_client");
+  // ADR-HC-002, item 10: a paired device, a tunnel, and the command line are all other subjects.
+  if (isProtectedMode() && session.subject !== LOCAL_WINDOW_SUBJECT) return deny("remote_session");
 
   if (!isCollection(collection)) return deny("undeclared_collection");
   const policy = HERMES_PERMISSIONS[collection];

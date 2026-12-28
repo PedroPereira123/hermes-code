@@ -1,5 +1,5 @@
 import type { CDPSession, Page } from "playwright-core";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   assertPreviewAutomationUrlAllowed,
@@ -227,10 +227,13 @@ type Listener = (event: never) => void;
 /** Records what the guard asks of the browser. The real browser is in the barrier suite. */
 function recordingBrowser(current: string) {
   const calls: Array<string> = [];
+  const failures: Array<Error> = [];
+  const hooks = { beforeSend: () => {} };
   const listeners = new Map<string, Listener>();
   const session = (name: string) => ({
     on: (event: string, listener: Listener) => listeners.set(`${name} ${event}`, listener),
     send: async (method: string, input: { readonly requestId?: string } = {}) => {
+      hooks.beforeSend();
       calls.push([name, method, input.requestId].filter(Boolean).join(" "));
     },
   });
@@ -242,6 +245,8 @@ function recordingBrowser(current: string) {
     url: () => state.url,
     goto: async (url: string) => {
       calls.push(`goto ${url}`);
+      const failure = failures.shift();
+      if (failure) throw failure;
       state.url = url;
     },
     context: () => ({ newCDPSession: async () => session("guard") }),
@@ -249,8 +254,9 @@ function recordingBrowser(current: string) {
       isRouted = matches;
     },
   };
-  return {
+  return Object.assign(hooks, {
     calls,
+    failures,
     state,
     install: (target: ControlPlaneTarget) =>
       installPreviewOriginGuard(
@@ -261,7 +267,7 @@ function recordingBrowser(current: string) {
     emit: (event: string, payload: unknown) => listeners.get(event)?.(payload as never),
     routes: (url: string) => isRouted(new URL(url)),
     page,
-  };
+  });
 }
 
 describe("BY-11 installation", () => {
@@ -307,6 +313,41 @@ describe("BY-11 installation", () => {
     browser.state.url = "http://localhost:5173/";
     browser.emit("page framenavigated", browser.page);
     expect(browser.calls).toEqual(["goto about:blank"]);
+  });
+
+  it("still leaves when the page it found loses its own navigation to the block", async () => {
+    // The page asks for itself again, the guard fails that request, and an error page remains.
+    const browser = recordingBrowser("http://localhost:3773/");
+    const send = browser.beforeSend;
+    browser.beforeSend = () => {
+      browser.state.url = "chrome-error://chromewebdata/";
+    };
+    await browser.install(SERVER);
+    browser.beforeSend = send;
+    expect(browser.calls.at(-1)).toBe("goto about:blank");
+    expect(browser.state.url).toBe("about:blank");
+    await new Promise((resolve) => setImmediate(resolve));
+    browser.calls.length = 0;
+    // A page that was sent away stays an ordinary page, so its later errors are its own.
+    browser.state.url = "chrome-error://chromewebdata/";
+    browser.emit("page framenavigated", browser.page);
+    expect(browser.calls).toEqual([]);
+  });
+
+  it("asks again when another navigation interrupts the first one", async () => {
+    const browser = recordingBrowser("http://localhost:3773/");
+    browser.failures.push(new Error("interrupted"), new Error("interrupted"));
+    await browser.install(SERVER);
+    await vi.waitFor(() => expect(browser.state.url).toBe("about:blank"));
+    expect(browser.calls.filter((call) => call.startsWith("goto"))).toHaveLength(3);
+  });
+
+  it("does not ask forever", async () => {
+    const browser = recordingBrowser("http://localhost:3773/");
+    browser.failures.push(...Array.from({ length: 50 }, () => new Error("closed")));
+    await browser.install(SERVER);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(browser.calls.filter((call) => call.startsWith("goto")).length).toBeLessThan(10);
   });
 
   it("asks nothing of the browser without a control plane", async () => {
