@@ -8,8 +8,16 @@ interface SecretSpan {
   readonly start: number;
   readonly end: number;
 }
-/** Every finder reads the text once, in time proportional to its length, whatever it holds. */
-type SecretFinder = (text: string, quotes: Quotes) => Iterable<SecretSpan>;
+/** Every one reads the text once, in time proportional to its length, whatever it holds. */
+type Find = (text: string, quotes: Quotes) => Iterable<SecretSpan>;
+/**
+ * No text without one of `needed` has what `find` looks for. Most texts are short and have none of
+ * them, and to know this is much faster than to look for the secrets.
+ */
+interface SecretFinder {
+  readonly needed: RegExp | ReadonlyArray<string>;
+  readonly find: Find;
+}
 /** Where the value after a quote with so many backslashes ends. */
 type QuoteReader = (start: number, quote: string, slashes: number) => number;
 interface Block {
@@ -28,23 +36,20 @@ interface Quotes {
   readonly blockAt: (at: number) => Block | null;
 }
 
-/**
- * The first group of a pattern, when it has one, is context that stays. Every match must have one
- * of `needed`, when given: looking for these is much faster than the pattern.
- */
+/** The first group of a pattern, when it has one, is context that stays. */
 const byPattern = (
   name: string,
   pattern: RegExp,
-  needed?: ReadonlyArray<string> | RegExp,
-): SecretFinder =>
-  function* (text) {
-    if (needed instanceof RegExp && !needed.test(text)) return;
-    if (Array.isArray(needed) && !needed.some((part) => text.includes(part))) return;
+  needed: SecretFinder["needed"],
+): SecretFinder => ({
+  needed,
+  *find(text) {
     for (const match of text.matchAll(pattern)) {
       const end = match.index + match[0].length;
       yield { name, start: match.index + (match[1]?.length ?? 0), end };
     }
-  };
+  },
+});
 
 /**
  * Tells where `pattern` next matches at or after a position, or the length of the text. While the
@@ -67,19 +72,21 @@ function forward(text: string, pattern: RegExp): (from: number) => number {
 const COOKIE_VALUE = /(?:=\\{0,7}"[^"\r\n]*"|(?!\\{1,7}["'`])[^\r\n"'`])+/y;
 
 /** The whole header goes, because any of its cookies can hold the session. */
-const cookieHeaders: SecretFinder = function* (text) {
-  if (!/cookie/i.test(text)) return;
-  const header = /(?:(?<!\w)|(?<=\\[nrt]))(?:Set-)?Cookie\\{0,7}["']?[ \t]*:[ \t]*\\{0,7}["']?/gi;
-  const nextPair = forward(text, /=["']?[^\s$<[{;"'`]/g);
-  const nextStop = forward(text, /[\r\n"'`]/g);
-  while (header.exec(text) !== null) {
-    const start = header.lastIndex;
-    if (nextPair(start) >= nextStop(start)) continue;
-    COOKIE_VALUE.lastIndex = start;
-    COOKIE_VALUE.test(text);
-    header.lastIndex = COOKIE_VALUE.lastIndex;
-    yield { name: "cookie_header", start, end: header.lastIndex };
-  }
+const cookieHeaders: SecretFinder = {
+  needed: /cookie/i,
+  *find(text) {
+    const header = /(?:(?<!\w)|(?<=\\[nrt]))(?:Set-)?Cookie\\{0,7}["']?[ \t]*:[ \t]*\\{0,7}["']?/gi;
+    const nextPair = forward(text, /=["']?[^\s$<[{;"'`]/g);
+    const nextStop = forward(text, /[\r\n"'`]/g);
+    while (header.exec(text) !== null) {
+      const start = header.lastIndex;
+      if (nextPair(start) >= nextStop(start)) continue;
+      COOKIE_VALUE.lastIndex = start;
+      COOKIE_VALUE.test(text);
+      header.lastIndex = COOKIE_VALUE.lastIndex;
+      yield { name: "cookie_header", start, end: header.lastIndex };
+    }
+  },
 };
 
 const SESSION_KEY = /(?:^|\W)(?:t3_session(?:_[A-Za-z0-9]{1,16}){0,2}|connect\.sid|session_id)$/;
@@ -463,76 +470,78 @@ const isPlaceholder = (text: string, start: number, slashes: number): boolean =>
  * value that starts with `$`, `<`, `[`, or `{` is a placeholder and survives, and so does code that
  * reads the secret from somewhere else.
  */
-const assignments: SecretFinder = function* (text, quotes) {
-  if (!/[:=]/.test(text)) return;
-  const assignment =
-    /(?<![\w$.-])([\w$.-]+)(\\{0,7}["'`]?([ \t]*)(:=|[:=])[ \t]*(?:(\\{0,7})(["'`]))?)/g;
-  const nextEnd = forward(text, /[\s"'`;]/g);
-  const nextSpace = forward(text, /\s/g);
-  const nextDigit = forward(text, /\d/g);
-  const nextSymbol = forward(text, /[-+/!@#%^&*~]/g);
-  const nextRandom = forward(text, /[A-Z0-9%+/-]/g);
+const assignments: SecretFinder = {
+  needed: /[:=]/,
+  *find(text, quotes) {
+    const assignment =
+      /(?<![\w$.-])([\w$.-]+)(\\{0,7}["'`]?([ \t]*)(:=|[:=])[ \t]*(?:(\\{0,7})(["'`]))?)/g;
+    const nextEnd = forward(text, /[\s"'`;]/g);
+    const nextSpace = forward(text, /\s/g);
+    const nextDigit = forward(text, /\d/g);
+    const nextSymbol = forward(text, /[-+/!@#%^&*~]/g);
+    const nextRandom = forward(text, /[A-Z0-9%+/-]/g);
 
-  const secretAt = (match: RegExpExecArray, start: number): Omit<SecretSpan, "start"> | null => {
-    const [, key = "", operator = "", space, sign, slashes = "", quote] = match;
-    const first = text.charAt(start);
-    if (isPlaceholder(text, start, slashes.length)) return null;
-    if (quote !== undefined && quotes.closesText(start)) return null;
-    let word = nextEnd(start);
-    // The escape of the quote that ends the text around the value is not a part of it.
-    if (/["'`]/.test(text.charAt(word))) while (text.charAt(word - 1) === "\\") word -= 1;
-    const announces = SECRET_KEY.test(key) || ENVIRONMENT_KEYWORD.test(key);
-    const closing =
-      quote === undefined || !announces ? undefined : quotes.endOf(start, quote, slashes.length);
-    // A quoted value without spaces is data up to its quote. One with spaces is a phrase.
-    const isWhole = closing !== undefined && nextSpace(start) >= closing;
-    const end = isWhole ? Math.max(word, closing) : word;
-    const long = end - start >= SHORTEST_VALUE;
-    const compared = first === "=" || first === ">";
-    const isCall = startsAt(text, CALL, start);
-    const readsEnvironment = quote === undefined && startsAt(text, ENVIRONMENT_READ, start);
-    const before = text.slice(Math.max(0, match.index - 14), match.index);
-    const declared = /^[\w$]+$/.test(key) && DECLARED.test(before);
+    const secretAt = (match: RegExpExecArray, start: number): Omit<SecretSpan, "start"> | null => {
+      const [, key = "", operator = "", space, sign, slashes = "", quote] = match;
+      const first = text.charAt(start);
+      if (isPlaceholder(text, start, slashes.length)) return null;
+      if (quote !== undefined && quotes.closesText(start)) return null;
+      let word = nextEnd(start);
+      // The escape of the quote that ends the text around the value is not a part of it.
+      if (/["'`]/.test(text.charAt(word))) while (text.charAt(word - 1) === "\\") word -= 1;
+      const announces = SECRET_KEY.test(key) || ENVIRONMENT_KEYWORD.test(key);
+      const closing =
+        quote === undefined || !announces ? undefined : quotes.endOf(start, quote, slashes.length);
+      // A quoted value without spaces is data up to its quote. One with spaces is a phrase.
+      const isWhole = closing !== undefined && nextSpace(start) >= closing;
+      const end = isWhole ? Math.max(word, closing) : word;
+      const long = end - start >= SHORTEST_VALUE;
+      const compared = first === "=" || first === ">";
+      const isCall = startsAt(text, CALL, start);
+      const readsEnvironment = quote === undefined && startsAt(text, ENVIRONMENT_READ, start);
+      const before = text.slice(Math.max(0, match.index - 14), match.index);
+      const declared = /^[\w$]+$/.test(key) && DECLARED.test(before);
 
-    if (SESSION_KEY.test(key) && (sign === "=" || quote !== undefined)) {
-      // `session_id` is also a common variable, so its value needs a sign of randomness.
-      const random = !key.endsWith("session_id") || nextRandom(start) < end;
-      if (long && random && first !== "=" && !isCall) return { name: "session_cookie", end };
+      if (SESSION_KEY.test(key) && (sign === "=" || quote !== undefined)) {
+        // `session_id` is also a common variable, so its value needs a sign of randomness.
+        const random = !key.endsWith("session_id") || nextRandom(start) < end;
+        if (long && random && first !== "=" && !isCall) return { name: "session_cookie", end };
+      }
+
+      const isEscape = text.charAt(match.index - 1) === "\\" && /^[nrt]/.test(key);
+      const variable = isEscape ? key.slice(1) : key;
+      const name = variable.slice(
+        Math.max(...[".", "-", "$"].map((at) => variable.lastIndexOf(at))) + 1,
+      );
+      if (sign !== ":" && /^[A-Z0-9_]+$/.test(name) && ENVIRONMENT_KEYWORD.test(name)) {
+        // An environment file puts no space before the sign, and there `a.b` is a plain value.
+        const code =
+          readsEnvironment ||
+          ((!!space || declared) && startsAt(text, MEMBER_READ, start)) ||
+          (declared && (isCall || startsAt(text, VARIABLE_READ, start)));
+        if (long && (quote !== undefined || !code)) return { name: "environment_secret", end };
+      }
+
+      if (!SECRET_KEY.test(key)) return null;
+      if (isWhole && closing - start >= SHORTEST_VALUE)
+        return { name: "quoted_secret", end: closing };
+      if (!long || compared || isCall || readsEnvironment) return null;
+      // Outside code the value needs a digit, because type names and variables rarely have one.
+      if (!declared && nextDigit(start) < end && !startsAt(text, NUMERIC_TYPE, start)) {
+        return { name: "assigned_secret", end };
+      }
+      // With no spaces, as in a query string, a symbol tells a passphrase from an identifier.
+      return operator === "=" && nextSymbol(start) < end ? { name: "compact_secret", end } : null;
+    };
+
+    for (let match = assignment.exec(text); match !== null; match = assignment.exec(text)) {
+      const start = assignment.lastIndex;
+      const secret = secretAt(match, start);
+      if (secret === null) continue;
+      assignment.lastIndex = secret.end;
+      yield { ...secret, start };
     }
-
-    const isEscape = text.charAt(match.index - 1) === "\\" && /^[nrt]/.test(key);
-    const variable = isEscape ? key.slice(1) : key;
-    const name = variable.slice(
-      Math.max(...[".", "-", "$"].map((at) => variable.lastIndexOf(at))) + 1,
-    );
-    if (sign !== ":" && /^[A-Z0-9_]+$/.test(name) && ENVIRONMENT_KEYWORD.test(name)) {
-      // An environment file puts no space before the sign, and there `a.b` is a plain value.
-      const code =
-        readsEnvironment ||
-        ((!!space || declared) && startsAt(text, MEMBER_READ, start)) ||
-        (declared && (isCall || startsAt(text, VARIABLE_READ, start)));
-      if (long && (quote !== undefined || !code)) return { name: "environment_secret", end };
-    }
-
-    if (!SECRET_KEY.test(key)) return null;
-    if (isWhole && closing - start >= SHORTEST_VALUE)
-      return { name: "quoted_secret", end: closing };
-    if (!long || compared || isCall || readsEnvironment) return null;
-    // Outside code the value needs a digit, because type names and variables rarely have one.
-    if (!declared && nextDigit(start) < end && !startsAt(text, NUMERIC_TYPE, start)) {
-      return { name: "assigned_secret", end };
-    }
-    // With no spaces, as in a query string, a symbol tells a passphrase from an identifier.
-    return operator === "=" && nextSymbol(start) < end ? { name: "compact_secret", end } : null;
-  };
-
-  for (let match = assignment.exec(text); match !== null; match = assignment.exec(text)) {
-    const start = assignment.lastIndex;
-    const secret = secretAt(match, start);
-    if (secret === null) continue;
-    assignment.lastIndex = secret.end;
-    yield { ...secret, start };
-  }
+  },
 };
 
 const OPENING = /(\\{0,7})(["'`“”„‘‚«»‹])/y;
@@ -541,9 +550,9 @@ const OPENING = /(\\{0,7})(["'`“”„‘‚«»‹])/y;
  * A value whose place announces it, up to the quote that closes it or, without quotes, as far as
  * `bare` goes. The quote can also be in the groups of `before`, when it opens earlier.
  */
-const argument = (name: string, needed: RegExp, before: RegExp, bare: RegExp): SecretFinder =>
-  function* (text, quotes) {
-    if (!needed.test(text)) return;
+const argument = (name: string, needed: RegExp, before: RegExp, bare: RegExp): SecretFinder => ({
+  needed,
+  *find(text, quotes) {
     const announced = new RegExp(before);
     for (let match = announced.exec(text); match !== null; match = announced.exec(text)) {
       const value = valueAfter(text, quotes, match, bare);
@@ -551,7 +560,8 @@ const argument = (name: string, needed: RegExp, before: RegExp, bare: RegExp): S
       if (value.isBare) announced.lastIndex = value.end;
       yield { name, start: value.start, end: value.end };
     }
-  };
+  },
+});
 
 function valueAfter(text: string, quotes: Quotes, match: RegExpExecArray, bare: RegExp) {
   let start = match.index + match[0].length;
@@ -573,15 +583,19 @@ function valueAfter(text: string, quotes: Quotes, match: RegExpExecArray, bare: 
 const WORD = /(?:(?!\\{0,7}["'`](?!\w))\S){1,128}/y;
 
 /** Only as many lines as the header announces, because any text can come next. */
-const puttyKey: SecretFinder = function* (text) {
-  const line = /[A-Za-z0-9+/=]{4,}(?:\r?\n|$)/y;
-  for (const match of text.matchAll(/\bPrivate-Lines: (\d{1,4})\r?\n/g)) {
-    const start = match.index + match[0].length;
-    let end = start;
-    line.lastIndex = start;
-    for (let left = Number(match[1]); left > 0 && line.test(text); left -= 1) end = line.lastIndex;
-    if (end > start) yield { name: "putty_private_key", start, end };
-  }
+const puttyKey: SecretFinder = {
+  needed: ["Private-Lines: "],
+  *find(text) {
+    const line = /[A-Za-z0-9+/=]{4,}(?:\r?\n|$)/y;
+    for (const match of text.matchAll(/\bPrivate-Lines: (\d{1,4})\r?\n/g)) {
+      const start = match.index + match[0].length;
+      let end = start;
+      line.lastIndex = start;
+      for (let left = Number(match[1]); left > 0 && line.test(text); left -= 1)
+        end = line.lastIndex;
+      if (end > start) yield { name: "putty_private_key", start, end };
+    }
+  },
 };
 
 /** A text that asks a person for a password, such as the label of a field. */
@@ -620,26 +634,28 @@ const PLAIN = new RegExp(
  * Only the quotes tell where a phrase ends. A name in capitals is a variable of the environment.
  * Under any other name, an instruction that asks for a password is a label.
  */
-const quotedValues: SecretFinder = function* (text, quotes) {
-  if (!SOME_NAME.test(text)) return;
-  const announced = new RegExp(ANNOUNCED);
-  const nextSpace = forward(text, /\s/g);
-  for (let match = announced.exec(text); match !== null; match = announced.exec(text)) {
-    const [before, slashes = "", quote = ""] = match;
-    const start = announced.lastIndex;
-    if (isPlaceholder(text, start, slashes.length)) continue;
-    if (quotes.closesText(start)) continue;
-    const end = quotes.endOf(start, quote, slashes.length);
-    if (end - start < SHORTEST_VALUE) continue;
-    // `assignments` tells code from data when the value is one word.
-    if (nextSpace(start) >= end && PLAIN.test(before)) continue;
-    const value = text.slice(start, end);
-    if (!/\S/.test(value)) continue;
-    // With a quote in it, the value may have ended before the word that makes it an instruction.
-    const isLabel = !value.includes(quote) && INSTRUCTION.test(value);
-    if (isLabel && /^[A-Z]?[a-z]/.test(before)) continue;
-    yield { name: "quoted_passphrase", start, end };
-  }
+const quotedValues: SecretFinder = {
+  needed: SOME_NAME,
+  *find(text, quotes) {
+    const announced = new RegExp(ANNOUNCED);
+    const nextSpace = forward(text, /\s/g);
+    for (let match = announced.exec(text); match !== null; match = announced.exec(text)) {
+      const [before, slashes = "", quote = ""] = match;
+      const start = announced.lastIndex;
+      if (isPlaceholder(text, start, slashes.length)) continue;
+      if (quotes.closesText(start)) continue;
+      const end = quotes.endOf(start, quote, slashes.length);
+      if (end - start < SHORTEST_VALUE) continue;
+      // `assignments` tells code from data when the value is one word.
+      if (nextSpace(start) >= end && PLAIN.test(before)) continue;
+      const value = text.slice(start, end);
+      if (!/\S/.test(value)) continue;
+      // With a quote in it, the value may have ended before the word that makes it an instruction.
+      const isLabel = !value.includes(quote) && INSTRUCTION.test(value);
+      if (isLabel && /^[A-Z]?[a-z]/.test(before)) continue;
+      yield { name: "quoted_passphrase", start, end };
+    }
+  },
 };
 
 /** One character as a text means it, inside `layers` of JSON. It is empty where one of these ends. */
@@ -726,46 +742,52 @@ function blockReader(text: string): (at: number) => Block | null {
   };
 }
 
-const powerShellBlocks: SecretFinder = function* (text, quotes) {
-  if (!text.includes("@") || !SOME_NAME.test(text)) return;
-  const header = new RegExp(`${NAMED}[ \\t]{0,8}=[ \\t]{0,8}(?=@\\\\{0,7}["'])`, "gi");
-  while (header.exec(text) !== null) {
-    const block = quotes.blockAt(header.lastIndex);
-    if (block === null) continue;
-    const { start, end } = block;
-    header.lastIndex = end;
-    if (end > start && !/[$<[{]/.test(text.charAt(start)))
-      yield { name: "quoted_passphrase", start, end };
-  }
+const powerShellBlocks: SecretFinder = {
+  needed: SOME_NAME,
+  *find(text, quotes) {
+    if (!text.includes("@")) return;
+    const header = new RegExp(`${NAMED}[ \\t]{0,8}=[ \\t]{0,8}(?=@\\\\{0,7}["'])`, "gi");
+    while (header.exec(text) !== null) {
+      const block = quotes.blockAt(header.lastIndex);
+      if (block === null) continue;
+      const { start, end } = block;
+      header.lastIndex = end;
+      if (end > start && !/[$<[{]/.test(text.charAt(start)))
+        yield { name: "quoted_passphrase", start, end };
+    }
+  },
 };
 
 /** A block of YAML has the empty lines and the ones that are as far in as its first one. */
-const yamlBlocks: SecretFinder = function* (text) {
-  if (!/[|>]/.test(text) || !SOME_NAME.test(text)) return;
-  const header = new RegExp(
-    `(?<![\\w$.-])[\\w-]{0,40}?${NAMED}${QUOTE_OF_NAME}:[ \\t]{1,8}(?:[!&][\\w!-]{1,40}[ \\t]{1,8})?` +
-      `[|>][-+]?(\\d?)[-+]?[ \\t]{0,8}(?:#[^\\r\\n\\\\]{0,200})?(${NEW_LINE})`,
-    "gi",
-  );
-  for (let match = header.exec(text); match !== null; match = header.exec(text)) {
-    const [, digit = "", lineEnd = ""] = match;
-    const before = text.slice(Math.max(0, match.index - 80), match.index);
-    const column = /([ \t-]*)(?:\\{0,7}["'])?$/.exec(before)?.[1]?.length ?? 0;
-    let indent = digit === "" ? undefined : column + Number(digit);
-    let start: number | undefined;
-    let end = header.lastIndex;
-    for (const line of linesFrom(text, end, lineEnd)) {
-      const spaces = text.slice(line.start, line.end).search(/[^ \t]/);
-      if (spaces < 0) continue;
-      if (spaces <= column || spaces < (indent ?? 0)) break;
-      indent ??= spaces;
-      start ??= line.start + spaces;
-      end = line.end;
+const yamlBlocks: SecretFinder = {
+  needed: SOME_NAME,
+  *find(text) {
+    if (!/[|>]/.test(text)) return;
+    const header = new RegExp(
+      `(?<![\\w$.-])[\\w-]{0,40}?${NAMED}${QUOTE_OF_NAME}:[ \\t]{1,8}(?:[!&][\\w!-]{1,40}[ \\t]{1,8})?` +
+        `[|>][-+]?(\\d?)[-+]?[ \\t]{0,8}(?:#[^\\r\\n\\\\]{0,200})?(${NEW_LINE})`,
+      "gi",
+    );
+    for (let match = header.exec(text); match !== null; match = header.exec(text)) {
+      const [, digit = "", lineEnd = ""] = match;
+      const before = text.slice(Math.max(0, match.index - 80), match.index);
+      const column = /([ \t-]*)(?:\\{0,7}["'])?$/.exec(before)?.[1]?.length ?? 0;
+      let indent = digit === "" ? undefined : column + Number(digit);
+      let start: number | undefined;
+      let end = header.lastIndex;
+      for (const line of linesFrom(text, end, lineEnd)) {
+        const spaces = text.slice(line.start, line.end).search(/[^ \t]/);
+        if (spaces < 0) continue;
+        if (spaces <= column || spaces < (indent ?? 0)) break;
+        indent ??= spaces;
+        start ??= line.start + spaces;
+        end = line.end;
+      }
+      header.lastIndex = end;
+      if (start === undefined || /[$<[{]/.test(text.charAt(start))) continue;
+      yield { name: "quoted_passphrase", start, end };
     }
-    header.lastIndex = end;
-    if (start === undefined || /[$<[{]/.test(text.charAt(start))) continue;
-    yield { name: "quoted_passphrase", start, end };
-  }
+  },
 };
 
 /** What separates the arguments of a command, which some characters take to a new line. */
@@ -823,9 +845,9 @@ const commandValues = (
   command: RegExp,
   bare: RegExp,
   target?: RegExp,
-): SecretFinder =>
-  function* (text, quotes) {
-    if (!needed.test(text)) return;
+): SecretFinder => ({
+  needed,
+  *find(text, quotes) {
     const isPowerShell = /-item|SecureString/i.test(command.source);
     const head = new RegExp(command);
     const another = new RegExp(command, "iy");
@@ -928,7 +950,8 @@ const commandValues = (
       }
       if (isTarget) yield* values;
     }
-  };
+  },
+});
 
 /** What belongs to a word outside its quotes: an apostrophe has a letter after it. */
 const WORD_PART = /(?:[^\s\\"'`]|\\(?![\\"'`nrt])|\\{0,7}["'`](?=\w))+/y;
@@ -958,9 +981,9 @@ const optionValues = (
   needed: RegExp,
   command: string,
   option: string,
-): SecretFinder =>
-  function* (text, quotes) {
-    if (!needed.test(text)) return;
+): SecretFinder => ({
+  needed,
+  *find(text, quotes) {
     const head = new RegExp(
       `${WORD_START}${command}(?:\\.exe)?(?:\\\\{0,7}["'])?(?=${CONTINUED})`,
       "gi",
@@ -981,7 +1004,8 @@ const optionValues = (
       }
       head.lastIndex = Math.max(head.lastIndex, at);
     }
-  };
+  },
+});
 
 /** The commands that take a value from a pipe, which can also have the lines around it. */
 const PIPED = new RegExp(
@@ -992,39 +1016,44 @@ const PIPED = new RegExp(
   "gi",
 );
 /** A value that goes to the command from before it, as in `"value" | ConvertTo-SecureString`. */
-const pipedValues: SecretFinder = function* (text, quotes) {
-  if (!text.includes("|") || !/ConvertTo-SecureString|env:/i.test(text)) return;
-  const piped = new Set<number>();
-  for (const { 1: closing = "", index } of text.matchAll(PIPED)) piped.add(index + closing.length);
-  if (piped.size === 0) return;
-  const opening = /@?(?:(?<!\w)|(?<=\\[nrt]))(\\{0,7})(["'“”„‘‚])/g;
-  for (let match = opening.exec(text); match !== null; match = opening.exec(text)) {
-    const [, slashes = "", quote = ""] = match;
-    const block = quotes.blockAt(match.index);
-    const start = block?.start ?? opening.lastIndex;
-    if (isPlaceholder(text, start, slashes.length)) continue;
-    if (block !== null) {
-      if (piped.has(block.next)) yield { name: "command_password", start, end: block.end };
-      continue;
+const pipedValues: SecretFinder = {
+  needed: /ConvertTo-SecureString|env:/i,
+  *find(text, quotes) {
+    if (!text.includes("|")) return;
+    const piped = new Set<number>();
+    for (const { 1: closing = "", index } of text.matchAll(PIPED))
+      piped.add(index + closing.length);
+    if (piped.size === 0) return;
+    const opening = /@?(?:(?<!\w)|(?<=\\[nrt]))(\\{0,7})(["'“”„‘‚])/g;
+    for (let match = opening.exec(text); match !== null; match = opening.exec(text)) {
+      const [, slashes = "", quote = ""] = match;
+      const block = quotes.blockAt(match.index);
+      const start = block?.start ?? opening.lastIndex;
+      if (isPlaceholder(text, start, slashes.length)) continue;
+      if (block !== null) {
+        if (piped.has(block.next)) yield { name: "command_password", start, end: block.end };
+        continue;
+      }
+      // A second quote right after the first one is only doubled in PowerShell.
+      const isDoubled = text.startsWith(quote, start);
+      for (const read of [quotes.endInPowerShell, quotes.endOf]) {
+        if (isDoubled && read === quotes.endOf) break;
+        const end = read(start, quote, slashes.length);
+        if (end <= start || !startsAt(text, CLOSING, end)) continue;
+        if (!piped.has(CLOSING.lastIndex)) continue;
+        yield { name: "command_password", start, end };
+        opening.lastIndex = CLOSING.lastIndex;
+        break;
+      }
     }
-    // A second quote right after the first one is only doubled in PowerShell.
-    const isDoubled = text.startsWith(quote, start);
-    for (const read of [quotes.endInPowerShell, quotes.endOf]) {
-      if (isDoubled && read === quotes.endOf) break;
-      const end = read(start, quote, slashes.length);
-      if (end <= start || !startsAt(text, CLOSING, end)) continue;
-      if (!piped.has(CLOSING.lastIndex)) continue;
-      yield { name: "command_password", start, end };
-      opening.lastIndex = CLOSING.lastIndex;
-      break;
-    }
-  }
+  },
 };
 
 const ENVIRONMENT_WORD = /(?![%(]|[;|&]{1,2}(?:\s|$))(?:(?!\\{0,7}["'`](?!\w))\S){1,128}/y;
 const NO_BARE_VALUE = /(?!)/y;
 const LIKE_A_PASSWORD = /(?=\S{0,127}\d)(?:(?!\\{0,7}["'`](?!\w))\S){8,128}/y;
 
+const VERACRYPT = /veracrypt/i;
 const VOLUME_PASSWORD = `(?:/p|/password|-p|--password)(?:(?:=|${CONTINUED}){1,12}|(?=\\\\{0,7}["']))`;
 const CURL_USER =
   `(?:-[a-z]{0,6}u|--(?:proxy-)?user)(?:=|${CONTINUED}){0,12}` +
@@ -1110,14 +1139,14 @@ const T6_FINDERS: ReadonlyArray<SecretFinder> = [
   // The first one that looks like the option also counts, in case the arguments cannot be told.
   argument(
     "volume_password",
-    /veracrypt/i,
+    VERACRYPT,
     new RegExp(
       `${WORD_START}veracrypt(?:\\.exe)?(?:\\\\{0,7}["'])?${ARGUMENTS}${VOLUME_PASSWORD}`,
       "gi",
     ),
     WORD,
   ),
-  optionValues("volume_password", /veracrypt/i, "veracrypt", VOLUME_PASSWORD),
+  optionValues("volume_password", VERACRYPT, "veracrypt", VOLUME_PASSWORD),
   argument(
     "command_password",
     /curl/i,
@@ -1180,8 +1209,9 @@ const FINDERS: ReadonlyArray<SecretFinder> = [
   byPattern(
     "provider_token",
     /gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z])sk-[A-Za-z0-9_-]{20,}|sk-(?:(?:proj|svcacct|admin|ant-[a-z0-9]+)-)?(?=[A-Za-z_]*\d)[A-Za-z0-9_]{20,}|secret_[A-Za-z0-9]{30,}|ntn_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}(?![0-9A-Za-z])/g,
+    ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk-", "secret_", "ntn_", "AKIA"],
   ),
-  byPattern("hermes_grant", /hag_[A-Za-z0-9_-]{16,}/g),
+  byPattern("hermes_grant", /hag_[A-Za-z0-9_-]{16,}/g, ["hag_"]),
   // A key that was cut before its END line is removed up to the end of the text.
   byPattern(
     "pem_private_key",
@@ -1194,21 +1224,43 @@ const FINDERS: ReadonlyArray<SecretFinder> = [
     /(?<![\w-])(?=([\w-]*?)(?:(?<![A-Za-z])eyJ|eyJ(?=hbGci|0eXAi|raWQi))[\w-]{8})\1eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g,
     ["eyJ"],
   ),
-  byPattern("slack_token", /xox[abposr]-[A-Za-z0-9-]{10,}/g),
-  byPattern("google_api_key", /AIza[A-Za-z0-9_-]{35}/g),
-  byPattern("stripe_key", /(?:sk|rk)_(?:live|test)_(?=[A-Za-z]*\d)[A-Za-z0-9]{16,}/g),
-  byPattern("npm_token", /npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])/g),
+  byPattern("slack_token", /xox[abposr]-[A-Za-z0-9-]{10,}/g, ["xox"]),
+  byPattern("google_api_key", /AIza[A-Za-z0-9_-]{35}/g, ["AIza"]),
+  byPattern("stripe_key", /(?:sk|rk)_(?:live|test)_(?=[A-Za-z]*\d)[A-Za-z0-9]{16,}/g, [
+    "_live_",
+    "_test_",
+  ]),
+  byPattern("npm_token", /npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])/g, ["npm_"]),
   // Only the last character of the scheme: scanning all of it is quadratic on long text.
-  byPattern("url_credentials", /([a-z0-9+.-]:\/\/[^\s/:@"'<>]+:)(?!\$|<|\[)[^\s/@"'<>]{3,}(?=@)/gi),
+  byPattern(
+    "url_credentials",
+    /([a-z0-9+.-]:\/\/[^\s/:@"'<>]+:)(?!\$|<|\[)[^\s/@"'<>]{3,}(?=@)/gi,
+    ["://"],
+  ),
   byPattern(
     "authorization_header",
     /(Authorization\\{0,7}["']?[ \t]*[:=][ \t]*\\{0,7}["']?(?:Basic|Bearer|Token)[ \t]+)[A-Za-z0-9._~+/=-]{8,}/gi,
+    /authorization/i,
   ),
-  byPattern("bearer_token", /(Bearer\s+)[A-Za-z0-9._~+/=-]{20,}/g),
+  byPattern("bearer_token", /(Bearer\s+)[A-Za-z0-9._~+/=-]{20,}/g, ["Bearer"]),
   ...T6_FINDERS,
   cookieHeaders,
   assignments,
 ];
+
+const isNeeded = ({ needed }: SecretFinder, text: string): boolean =>
+  needed instanceof RegExp ? needed.test(text) : needed.some((part) => text.includes(part));
+
+/** What one of `finders` needs, in one pattern that also accepts any mix of upper and lower case. */
+const anyNeeded = (finders: ReadonlyArray<SecretFinder>): RegExp => {
+  const sources = finders.flatMap(({ needed }) =>
+    needed instanceof RegExp
+      ? [needed.source]
+      : needed.map((part) => part.replaceAll(/[\\^$.*+?()[\]{}|/]/g, "\\$&")),
+  );
+  return new RegExp([...new Set(sources)].join("|"), "i");
+};
+const ANY_NEEDED = anyNeeded(FINDERS);
 
 export interface RedactionCounter {
   count: number;
@@ -1217,11 +1269,15 @@ export interface RedactionCounter {
 /** Detects known patterns: it lowers the risk but does not prove that no secret remains. */
 export function redact(text: string, counter?: RedactionCounter): string {
   const source = String(text);
+  if (!ANY_NEEDED.test(source)) return source;
   const quotes = quotesOf(source);
   // Every finder reads the text as it is, so what one of them hides never hides the name or the
   // command that another one looks for.
   const spans: Array<SecretSpan> = [];
-  for (const find of FINDERS) for (const span of find(source, quotes)) spans.push(span);
+  for (const finder of FINDERS) {
+    if (!isNeeded(finder, source)) continue;
+    for (const span of finder.find(source, quotes)) spans.push(span);
+  }
   if (spans.length === 0) return source;
   spans.sort((one, other) => one.start - other.start || other.end - one.end);
   let result = "";
@@ -1265,7 +1321,7 @@ export const redactDeep = <T>(value: T, counter?: RedactionCounter): T =>
 const DETECTORS: ReadonlyArray<SecretFinder> = [
   ...FINDERS,
   // The body of a key that lost its BEGIN line cannot be delimited, so `redact` cannot remove it.
-  byPattern("pem_private_key_fragment", /-----END [A-Z ]*PRIVATE KEY-----/g),
+  byPattern("pem_private_key_fragment", /-----END [A-Z ]*PRIVATE KEY-----/g, ["PRIVATE KEY"]),
 ];
 // Characters that show nothing on screen and can split a secret so that no pattern matches it.
 const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
@@ -1275,9 +1331,12 @@ export function findResidualSecrets(text: string): ReadonlyArray<string> {
   const names = new Set<string>();
   // Without the invisible characters two words can join, so the text is also read as it is.
   for (const reading of new Set([text.replace(INVISIBLE, ""), text])) {
+    // The last detector needs the same as one of the finders.
+    if (!ANY_NEEDED.test(reading)) continue;
     const quotes = quotesOf(reading);
-    for (const find of DETECTORS) {
-      for (const { name } of find(reading, quotes)) names.add(name);
+    for (const finder of DETECTORS) {
+      if (!isNeeded(finder, reading)) continue;
+      for (const { name } of finder.find(reading, quotes)) names.add(name);
     }
   }
   return [...names];

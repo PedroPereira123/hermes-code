@@ -410,8 +410,8 @@
       "id": "t6-redact-need-official-volume-name",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "    /veracrypt/i,\n",
-      "replace": "    /veracrypt/,\n"
+      "find": "const VERACRYPT = /veracrypt/i;",
+      "replace": "const VERACRYPT = /veracrypt/;"
     },
     {
       "id": "t6-restrict-preview-guard-skips-tunnel",
@@ -708,11 +708,18 @@
       "replace": "          STARTS_VALUE.test(second.char);"
     },
     {
+      "id": "t6-redact-any-needed-exact-case",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "].join(\"|\"), \"i\");",
+      "replace": "].join(\"|\"));"
+    },
+    {
       "id": "t6-redact-prompt-opens-a-value",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "    if (quotes.closesText(start)) continue;\n    const end",
-      "replace": "    const end"
+      "find": "      if (quotes.closesText(start)) continue;\n      const end",
+      "replace": "      const end"
     },
     {
       "id": "t6-redact-shell-quote-closes-the-value",
@@ -998,7 +1005,7 @@
       "id": "t6-redact-option-of-a-volume-in-quotes",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "  optionValues(\"volume_password\", /veracrypt/i, \"veracrypt\", VOLUME_PASSWORD),\n",
+      "find": "  optionValues(\"volume_password\", VERACRYPT, \"veracrypt\", VOLUME_PASSWORD),\n",
       "replace": ""
     },
     {
