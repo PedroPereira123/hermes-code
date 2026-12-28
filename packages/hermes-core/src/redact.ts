@@ -30,6 +30,8 @@ interface Quotes {
   readonly endOf: QuoteReader;
   /** The same by the rules of PowerShell alone, or -1 when nothing closes the value. */
   readonly endInPowerShell: QuoteReader;
+  /** As above, when the quotes of an editor count too. */
+  readonly endOfMixed: QuoteReader;
   /** Whether the quote before `start` closes a text, as in `read -p "Senha: " NAME`. */
   readonly closesText: (start: number) => boolean;
   /** The block of PowerShell that opens at a position. */
@@ -85,22 +87,19 @@ function forward(
   };
 }
 
-/** Like `forward`, for positions that come in any order. It also tells the match before each one. */
-function finderOf(
-  text: string,
-  pattern: RegExp,
-): (from: number) => { readonly before: number; readonly next: number } {
-  let positions: ReadonlyArray<number> | undefined;
+/** Like `forward`, for positions that come in any order. The text is read once, when needed. */
+function finderOf(text: string, pattern: RegExp): (from: number) => number {
+  let found: Uint32Array | undefined;
   return (from) => {
-    positions ??= Array.from(text.matchAll(pattern), (match) => match.index);
-    let low = 0;
-    let high = positions.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if ((positions[middle] ?? 0) < from) low = middle + 1;
-      else high = middle;
+    if (found === undefined) {
+      found = new Uint32Array(text.length + 1).fill(text.length);
+      let start = 0;
+      for (const { index } of text.matchAll(pattern)) {
+        found.fill(index, start, index + 1);
+        start = index + 1;
+      }
     }
-    return { before: positions[low - 1] ?? -1, next: positions[low] ?? text.length };
+    return found[from] ?? text.length;
   };
 }
 
@@ -393,7 +392,8 @@ const CURVED: Readonly<Record<string, string>> = {
   "“": "„",
   "”": "“„",
   "‘": "‚",
-  "’": "‘‚",
+  "’": "‘’‚‛",
+  "‛": "‛",
   "»": "«",
   "›": "‹",
 };
@@ -406,7 +406,7 @@ function curvedPairs(text: string): ReadonlyMap<number, number> {
   const pairs = new Map<number, number>();
   let open: Array<{ readonly at: number; readonly quote: string }> = [];
   // An apostrophe has a letter on both sides. An empty line ends every value.
-  const curved = /[“”„‘‚«»‹›]|(?<![\p{L}\p{N}](?=’\p{L}))’|\r?\n[ \t]*\r?\n/gu;
+  const curved = /[“”„‘‚‛«»‹›]|(?<![\p{L}\p{N}](?=’\p{L}))’|\r?\n[ \t]*\r?\n/gu;
   for (const { 0: quote, index: at } of text.matchAll(curved)) {
     if (/\n/.test(quote)) {
       open = [];
@@ -418,8 +418,10 @@ function curvedPairs(text: string): ReadonlyMap<number, number> {
     const start = open[last]?.at;
     if (start !== undefined) {
       pairs.set(start, at).set(at, at);
-      open = open.slice(0, last);
-    } else if (/[“„‘‚«‹]/.test(quote)) open = [...open.slice(-8), { at, quote }];
+      // One that can also be an apostrophe tells nothing of the ones after it.
+      open = /[’‛]/.test(open[last]?.quote ?? "") ? open.toSpliced(last, 1) : open.slice(0, last);
+    } else if (/[“„‘‚‛«‹]/.test(quote) || /^[^\p{L}\p{N}]?’/u.test(text.slice(at - 1, at + 1)))
+      open = [...open.slice(-8), { at, quote }];
   }
   return pairs;
 }
@@ -463,6 +465,45 @@ function powerShellReader(text: string): QuoteReader {
   };
 }
 
+/**
+ * PowerShell also takes a quote of an editor as a straight one, and any quote of the same kind ends
+ * what another one opens. So this end is only right where nothing but PowerShell can be.
+ */
+function mixedReader(text: string): QuoteReader {
+  const ways = ['"“”„', "'‘’‚‛"].map((kind) => ({
+    kind,
+    next: forward(text, new RegExp(`[${kind}]`, "g")),
+    second: new RegExp(`\\\\{0,7}[${kind}]`, "y"),
+    ends: new Map<string, Map<number, number>>(),
+  }));
+  return (start, quote, slashes) => {
+    const way = ways.find(({ kind }) => kind.includes(quote));
+    if (way === undefined) return -1;
+    // Nothing tells how deep a quote of an editor is, so any straight one can end its value.
+    const written = /["']/.test(quote) ? "\\".repeat(slashes) + quote : "";
+    const ends = way.ends.get(written) ?? new Map<number, number>();
+    way.ends.set(written, ends);
+    const passed: Array<number> = [];
+    let at = start;
+    let end = ends.get(at);
+    while (end === undefined) {
+      passed.push(at);
+      const found = way.next(at);
+      const isStraight = /["']/.test(text.charAt(found));
+      let closing = found;
+      while (isStraight && closing > at && text.charAt(closing - 1) === "\\") closing -= 1;
+      const isElsewhere = isStraight && written !== "" && found - closing !== slashes;
+      if (found === text.length || isElsewhere) end = -1;
+      else if (way.kind.includes('"') && isAfterGrave(text, at, closing)) at = found + 1;
+      else if (startsAt(text, way.second, found + 1)) at = way.second.lastIndex;
+      else end = closing;
+      end ??= ends.get(at);
+    }
+    for (const position of passed) ends.set(position, end);
+    return end;
+  };
+}
+
 /** Whether a grave accent, which none before it escapes, is right before a position. */
 function isAfterGrave(text: string, from: number, at: number): boolean {
   let graves = 0;
@@ -487,6 +528,7 @@ function quotesOf(text: string): Quotes {
     endOf: (start, quote, slashes) =>
       /["'`]/.test(quote) ? endOfStraight(start, quote, slashes) : endOfCurved(start, quote),
     endInPowerShell: powerShellReader(text),
+    endOfMixed: mixedReader(text),
     blockAt: blockReader(text),
     closesText: (start) => (closing ??= closingQuotes(text)).has(start),
     endOfBare: bareReader(text),
@@ -583,7 +625,7 @@ const assignments: SecretFinder = {
   },
 };
 
-const OPENING = /(\\{0,7})(["'`“”„‘‚«»‹])/y;
+const OPENING = /(\\{0,7})(["'`“”„‘’‚‛«»‹])/y;
 
 /**
  * A value whose place announces it, up to the quote that closes it or, without quotes, as far as
@@ -659,14 +701,21 @@ function bareReader(text: string): Quotes["endOfBare"] {
     );
     return closing.has(at);
   };
-  const lineEnds = finderOf(text, /[\r\n]/g);
-  const strings = finderOf(text, /"/g);
+  let strings: Uint8Array | undefined;
+  /** Whether a quote comes before a position on its line. */
+  const isInString = (at: number): boolean => {
+    if (strings === undefined) {
+      strings = new Uint8Array(text.length + 1);
+      for (const { 0: line, index } of text.matchAll(/"[^\r\n]*/g))
+        strings.fill(1, index + 1, index + line.length + 1);
+    }
+    return strings[at] === 1;
+  };
   /** In a string of JSON a backslash is two, so there one that escapes looks like one that does not. */
   const isEscaped = (at: number): boolean => {
     let slashes = 0;
-    while (slashes < 8 && text.charAt(at - slashes - 1) === "\\") slashes += 1;
-    if (slashes % 2 === 1) return true;
-    return slashes > 0 && strings(at).before > lineEnds(at).before;
+    while (text.charAt(at - slashes - 1) === "\\") slashes += 1;
+    return slashes % 2 === 1 || (slashes > 0 && isInString(at));
   };
   const skipSpace = (at: number): number =>
     startsAt(text, ESCAPED_SPACE, at) && isEscaped(at) ? at + 1 : skipEscape(at);
@@ -675,9 +724,7 @@ function bareReader(text: string): Quotes["endOfBare"] {
     const escaped = closesCode(at) ? ESCAPED_SIGN : ESCAPED_PART;
     return startsAt(text, escaped, at) ? escaped.lastIndex : at;
   };
-  // After a tab in a string, a quote opens the next argument, and only these are surely options.
-  const end =
-    /\s|\\{0,7}["'`](?!\w)|\\{1,7}t(?=\\{0,7}["'`“”„‘‚«»‹]|-(?:AsPlainText|Force|String|(?:Literal)?Path|Value|-(?:proxy-)?user)(?![\w-]))/gi;
+  const end = /\s|\\{0,7}["'`](?!\w)/g;
   const nextEnd = forward(text, end, skipSpace);
   const nextEndInPowerShell = forward(text, end, skipEscape);
   const nextDigit = forward(text, /\d/g);
@@ -731,7 +778,7 @@ const ANNOUNCED = new RegExp(
     `(?:${NEW_LINE}${SPACES}{0,16}(?:-${SPACES})?)?(?:[!&][\\w!-]{1,40}${SPACES}{1,8}){0,2}(?:[([*_]${GAP}{0,16}|[rbfu$](?=\\\\{0,7}["'])){0,3}` +
     // `SetEnvironmentVariable("SENHA", "`.
     `|(?<=\\w\\(\\\\{0,7}["'][\\w-]{0,40})${NAMED}\\\\{0,7}["']${SPACES}{0,8},${SPACES}{0,8}` +
-    ")(\\\\{0,7})([\"'`“”„‘‚«»‹])",
+    ")(\\\\{0,7})([\"'`“”„‘’‚‛«»‹])",
   "gi",
 );
 /** A plain assignment, which `assignments` also reads. */
@@ -910,7 +957,7 @@ const NEXT_LINE =
  * In a string, a tab is a backslash and a letter. Only the argument after it, or a word right before
  * it, tells it from a value or a path that has them.
  */
-const ESCAPED_TAB = "\\\\{1,7}t(?=\\\\{0,7}[\"'`“”„‘‚«»‹]|[-(@]|/[a-z](?![\\w/])|[Ee][Nn][Vv]:)";
+const ESCAPED_TAB = "\\\\{1,7}t(?=\\\\{0,7}[\"'`“”„‘’‚‛«»‹]|[-(@]|/[a-z](?![\\w/])|[Ee][Nn][Vv]:)";
 const BLOCK_COMMENT = "<#(?:(?!#>)[^]){0,200}#>";
 const SEPARATION = `${SPACES}|(?<!${SPACES})\\\\{1,7}t|(?<=${SPACES})${ESCAPED_TAB}|${NEXT_LINE}`;
 const CONTINUED = `(?:${SEPARATION}|${BLOCK_COMMENT})`;
@@ -939,9 +986,9 @@ function gapReader(text: string, blank: RegExp, hasLines: boolean): (from: numbe
       }
       passed.push(at);
       if (startsAt(text, blank, at)) at = blank.lastIndex;
-      else if (hasLines && text.charAt(at) === "#") at = lineEnds(at).next;
-      else if (text.startsWith("<#", at) && blockEnds(at + 2).next < text.length)
-        at = blockEnds(at + 2).next + 2;
+      else if (hasLines && text.charAt(at) === "#") at = lineEnds(at);
+      else if (text.startsWith("<#", at) && blockEnds(at + 2) < text.length)
+        at = blockEnds(at + 2) + 2;
       else break;
     }
     for (const position of passed) known[position] = at;
@@ -951,8 +998,8 @@ function gapReader(text: string, blank: RegExp, hasLines: boolean): (from: numbe
 /** `-Force`, `-Value:`, `/M`. */
 const OPTION =
   /--?[a-z][a-z-]*(?::|(?![^\s"'`;|)\\])|(?=\\{1,7}[nrt]))|\/[a-z](?:(?![^\s"'`;|)\\])|(?=\\{1,7}[nrt]))/iy;
-const CLOSING_QUOTE = /\\{0,7}["'`“”‘’»›]/y;
-const CLOSING = /\\{0,7}["'`“”‘’»›]\)?/y;
+const CLOSING_QUOTE = /\\{0,7}["'`“”„‘’‚‛»›]/y;
+const CLOSING = /\\{0,7}["'`“”„‘’‚‛»›]\)?/y;
 const PARENTHESIS = new RegExp(`(?:\\(${GAP}{0,40}){1,8}(?=@?${OPENING.source})`, "y");
 /** What PowerShell reads from somewhere else, as in `(Read-Host "Senha")`. */
 const EXPRESSION = /\((?:[^()]|\([^()]{0,200}\)){0,200}\)/y;
@@ -974,28 +1021,40 @@ const isSwitch = (option: string): boolean =>
 const PLAIN_TEXT = /^-a/i;
 /** What tells that a value of PowerShell ended, and not only a part of it. */
 const NEXT_ARGUMENT = new RegExp(
-  `\\\\{0,7}["'](?:(?:${GAP}{0,8}\\)){0,8}${CONTINUED}{1,40}(?:-[a-z]|<?#|[\\d*]?>)|${BLANK}{0,8}(?:([;|)}])|(\\\\{0,7})"|${NEW_LINE}|$))`,
+  `\\\\{0,7}["'“”„‘’‚‛](?:(?:${GAP}{0,8}\\)){0,8}${CONTINUED}{1,40}(?:-[a-z]|<?#|[\\d*]?>)|${BLANK}{0,8}(?:([;|)}])|(\\\\{0,7})"|${NEW_LINE}|$))`,
   "iy",
 );
 const PATH_OPTION = /^-(?:\w*Path|Filter|Include|Exclude)$/i;
 const VALUE_OPTION = /^-(?:s|str\w*|v|val\w*)$/i;
 
-/** In doubt, as when a quote after a backslash comes before a semicolon, the longest value counts. */
+/**
+ * In doubt, as when a quote after a backslash comes before a semicolon, the longest value counts,
+ * but `closing` is where the next argument can start.
+ */
 function endOfArgument(
   text: string,
   quotes: Quotes,
   start: number,
   quote: string,
   slashes: number,
-): number {
+): { readonly end: number; readonly closing: number } {
   const end = quotes.endInPowerShell(start, quote, slashes);
   NEXT_ARGUMENT.lastIndex = Math.max(end, 0);
   const next = end < 0 ? null : NEXT_ARGUMENT.exec(text);
   // The quotes of the text around the command have fewer backslashes than its own.
   const isInside = quote === '"' && next?.[2] !== undefined && next[2].length >= slashes;
-  if (next === null || isInside) return quotes.endOf(start, quote, slashes);
+  if (next === null || isInside) {
+    const longest = quotes.endOf(start, quote, slashes);
+    // A quote of an editor can end what a straight one opens.
+    const mixed = quotes.endOfMixed(start, quote, slashes);
+    const closing = mixed > start && startsAt(text, NEXT_ARGUMENT, mixed) ? mixed : longest;
+    // A grave accent there takes the command to the next line.
+    const isClosed = startsAt(text, CLOSING, longest) && text.charAt(longest) !== "`";
+    return { end: isClosed ? Math.max(longest, closing) : closing, closing };
+  }
   const isInDoubt = next[1] !== undefined && text.charAt(end - 1) === "\\";
-  return isInDoubt ? Math.max(end, quotes.endOf(start, quote, slashes)) : end;
+  const longest = isInDoubt ? Math.max(end, quotes.endOf(start, quote, slashes)) : end;
+  return { end: longest, closing: longest };
 }
 
 interface Argument extends SecretSpan {
@@ -1085,12 +1144,14 @@ function commandReader(
           at = block.next;
         } else if (quote !== undefined) {
           const start = OPENING.lastIndex;
-          const end = isPowerShell
+          const bounds = isPowerShell
             ? endOfArgument(text, quotes, start, quote, slashes.length)
-            : quotes.endOf(start, quote, slashes.length);
+            : undefined;
+          const end = bounds?.end ?? quotes.endOf(start, quote, slashes.length);
+          const closing = bounds?.closing ?? end;
           value = { name, start, end };
-          const isClosed = startsAt(text, CLOSING, end);
-          at = isClosed ? CLOSING.lastIndex : Math.max(start, end);
+          const isClosed = startsAt(text, CLOSING, closing);
+          at = isClosed ? CLOSING.lastIndex : Math.max(start, closing);
           // A value whose end is in doubt can have the target in it.
           const isSure =
             isClosed &&
@@ -1114,11 +1175,10 @@ function commandReader(
             isOperand = true;
           } else if (isSecureString && word === undefined && option === "") {
             const wordEnd = quotes.endOfBare(at, WORD, true);
-            // The word goes as a whole, but after a tab in it there can be an option.
-            const next = Math.min(wordEnd, nextTab(at));
-            if (next - at < SHORTEST_VALUE) break;
+            if (wordEnd - at < SHORTEST_VALUE) break;
             word = { name, start: at, end: wordEnd, isBare: true };
-            at = next;
+            // The word goes as a whole, but after a tab in it there can be an option.
+            at = Math.min(wordEnd, nextTab(at));
             hasValue = true;
             isOperand = true;
           } else break;
@@ -1283,7 +1343,7 @@ const pipedValues: SecretFinder = {
     const valuesAt = commandReader(text, quotes, SET_ITEM);
     const beforePipe = gapReader(text, BEFORE_PIPE, false);
     const afterPipe = gapReader(text, AFTER_PIPE, true);
-    for (const { 0: closing, index } of text.matchAll(/\\{0,7}["'`“”‘’»›]@?/g)) {
+    for (const { 0: closing, index } of text.matchAll(/\\{0,7}["'`“”„‘’‚‛»›]@?/g)) {
       const end = index + closing.length;
       const pipe = beforePipe(end);
       if (text.charAt(pipe) !== "|") continue;
@@ -1296,7 +1356,7 @@ const pipedValues: SecretFinder = {
       if (isSecret) piped.add(end);
     }
     if (piped.size === 0) return;
-    const opening = /@?(?:(?<!\w)|(?<=\\[nrt]))(\\{0,7})(["'“”„‘‚])/g;
+    const opening = /@?(?:(?<!\w)|(?<=\\[nrt]))(\\{0,7})(["'“”„‘’‚‛])/g;
     for (let match = opening.exec(text); match !== null; match = opening.exec(text)) {
       const [, slashes = "", quote = ""] = match;
       const block = quotes.blockAt(match.index);
@@ -1308,13 +1368,20 @@ const pipedValues: SecretFinder = {
       }
       // A second quote right after the first one is only doubled in PowerShell.
       const isDoubled = text.startsWith(quote, start);
-      for (const read of [quotes.endInPowerShell, quotes.endOf]) {
-        if (isDoubled && read === quotes.endOf) break;
+      for (const read of [quotes.endInPowerShell, quotes.endOf, quotes.endOfMixed]) {
+        if (isDoubled && read === quotes.endOf) continue;
         const end = read(start, quote, slashes.length);
         if (end <= start || !startsAt(text, CLOSING_QUOTE, end)) continue;
-        if (!piped.has(CLOSING_QUOTE.lastIndex)) continue;
+        // `"“value\" | …"` in JSON, where the value starts after the second quote.
+        if (/[“”„‘’‚‛]/.test(text.charAt(start)) && text.charAt(end - 1) === "\\") continue;
+        const piping = CLOSING_QUOTE.lastIndex;
+        if (!piped.has(piping)) continue;
+        // Between two straight ones, the readings above tell more.
+        const isStraight = /["']/.test(quote) && /["']$/.test(text.slice(end, piping));
+        if (read === quotes.endOfMixed && isStraight) continue;
         yield { name: "command_password", start, end };
-        opening.lastIndex = CLOSING_QUOTE.lastIndex;
+        // This one can also start at a quote that ends another value, before the one that counts.
+        if (read !== quotes.endOfMixed) opening.lastIndex = piping;
         break;
       }
     }
@@ -1342,7 +1409,7 @@ const VERACRYPT = /veracrypt/i;
 const VOLUME_PASSWORD = `(?:/p|/password|-p|--password)(?:(?:=|${CONTINUED}){1,12}|(?=\\\\{0,7}["']))`;
 const CURL_USER =
   `(?:-[a-z]{0,6}u|--(?:proxy-)?user)(?:=|${CONTINUED}){0,12}` +
-  `(?:["'][^\\s:"'$<[{]{1,128}["']|(\\\\{0,7})(["'\`“”„‘‚«»‹])(?![\\s,;)}\\]])[^:"'$<[{\\r\\n]{0,128}|[^\\s:"'$<[{]{0,128}):`;
+  `(?:["'][^\\s:"'$<[{]{1,128}["']|(\\\\{0,7})(["'\`“”„‘’‚‛«»‹])(?![\\s,;)}\\]])[^:"'$<[{\\r\\n]{0,128}|[^\\s:"'$<[{]{0,128}):`;
 
 // T6, BY-10. Each repetition is bounded or stops at a character that starts the next match, so these
 // also read the text once. A value that starts with `$`, `<`, `[`, or `{` is a placeholder.
