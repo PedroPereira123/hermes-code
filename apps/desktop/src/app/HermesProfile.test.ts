@@ -367,6 +367,27 @@ describe("protected mode", () => {
     }
   });
 
+  it("refuses a data folder that it cannot look into", () => {
+    open();
+    prepare(protectedEnv());
+    const logs = NodePath.join(vault(), "userdata", "logs");
+    NodeFS.mkdirSync(NodePath.join(logs, "provider"), { recursive: true });
+    const nodeFs = NodeModule.createRequire(import.meta.url)("node:fs");
+    const { readdirSync } = nodeFs;
+    const reading = vi.spyOn(nodeFs, "readdirSync").mockImplementation((path, ...rest) => {
+      if (path === logs) throw Object.assign(new Error("denied"), { code: "EACCES" });
+      return readdirSync(path, ...rest);
+    });
+    NodeModule.syncBuiltinESMExports();
+    try {
+      expect(closedVolume(home, volumes)?.reason).toBe("unavailable-folder");
+    } finally {
+      reading.mockRestore();
+      NodeModule.syncBuiltinESMExports();
+    }
+    expect(closedVolume(home, volumes)).toBeUndefined();
+  });
+
   it("accepts a link only to a folder that was checked as well", () => {
     open();
     prepare(protectedEnv());

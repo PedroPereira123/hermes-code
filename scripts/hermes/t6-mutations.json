@@ -396,8 +396,8 @@
       "id": "t6-redact-label-as-passphrase",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "  anyCase(\"(?:senha|frase|pass(?:word|phrase))\"),",
-      "replace": "  \"(?:nothing)\","
+      "find": "if (isLabel && name",
+      "replace": "if (false && name"
     },
     {
       "id": "t6-redact-keep-connection-ticket",
@@ -438,8 +438,8 @@
       "id": "t6-redact-label-inside-a-word",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "  \"(?![A-Za-zÀ-ÿ])\",\n",
-      "replace": ""
+      "find": "(?![a-zà-ÿ])/i",
+      "replace": "/i"
     },
     {
       "id": "t6-volume-check-first-levels-only",
@@ -466,8 +466,8 @@
       "id": "t6-saved-copy-main-file-first",
       "target": "apps/server/src/hermes/HermesSqlite.ts",
       "suite": "data-at-rest",
-      "find": "const kept = [\"-wal\", \"\"].filter(",
-      "replace": "const kept = [\"\", \"-wal\"].filter("
+      "find": "? [\"-wal\", \"\"] : [\"\"]",
+      "replace": "? [\"\", \"-wal\"] : [\"\"]"
     },
     {
       "id": "t6-restore-unchecked-copy",
@@ -501,8 +501,8 @@
       "id": "t6-recover-offer-an-interrupted-copy",
       "target": "apps/server/src/hermes/HermesSqlite.ts",
       "suite": "recover",
-      "find": "migration-v\\d+)-[\\dTZ.-]+?",
-      "replace": "migration-v\\d+)-[\\w.-]+?"
+      "find": "(-with-log)?-[\\dTZ.-]+?",
+      "replace": "(-with-log)?-[\\w.-]+?"
     },
     {
       "id": "t6-restore-read-the-file-again",
@@ -515,8 +515,36 @@
       "id": "t6-redact-label-past-the-quote",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(?:(?!\\2)[^\\r\\n]){0,256}?",
-      "replace": "[^\\r\\n]{0,256}?"
+      "find": "!value.includes(quote) && INSTRUCTION",
+      "replace": "INSTRUCTION"
+    },
+    {
+      "id": "t6-redact-stop-at-an-inner-quote",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (slashes % 2 === 0 && !isShell && !isDoubled && !isGrave) return at;",
+      "replace": "return at;"
+    },
+    {
+      "id": "t6-volume-skip-what-it-cannot-list",
+      "target": "apps/desktop/src/app/HermesProfile.ts",
+      "suite": "profile",
+      "find": "if ((error as NodeJS.ErrnoException).code === \"ENOENT\") return [];\n    throw",
+      "replace": "if (error !== undefined) return [];\n    throw"
+    },
+    {
+      "id": "t6-saved-copy-named-while-written",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "data-at-rest",
+      "find": "const staged = `${to}.parcial`;",
+      "replace": "const staged = to;"
+    },
+    {
+      "id": "t6-return-without-the-log",
+      "target": "apps/server/src/hermes/HermesSqlite.ts",
+      "suite": "data-at-rest",
+      "find": "  if (lacksItsLog(stateDir, name))",
+      "replace": "  if (false)"
     }
   ]
 }

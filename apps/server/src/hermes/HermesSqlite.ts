@@ -196,6 +196,7 @@ const REPLACED_TABLES = [
 const APPENDED_TABLES = ["hermes_events", "hermes_source_observations"];
 /** What SQLite keeps next to a database, and applies to it when it opens the file. */
 const SIDE_FILES = ["-wal", "-shm"];
+const WITH_LOG = "-with-log";
 const SAFE_BACKUP_ID = /^[A-Za-z0-9._-]{1,200}$/;
 
 const decodeManifest = Schema.decodeUnknownOption(
@@ -723,19 +724,37 @@ function rotateLineage(db: NodeSqlite.DatabaseSync, previousLineageId: string): 
   return lineageId;
 }
 
-/** The main file comes last, so a copy that stopped halfway never looks like a whole one. */
+/**
+ * The main file comes last and gets its name once it is whole, so a copy that stopped halfway never
+ * looks like a complete one.
+ */
 function copyDatabase(from: string, to: string): void {
-  for (const suffix of [...SIDE_FILES, ""]) {
+  for (const suffix of SIDE_FILES) {
     if (NodeFS.existsSync(from + suffix)) NodeFS.copyFileSync(from + suffix, to + suffix);
     else NodeFS.rmSync(to + suffix, { force: true });
+  }
+  const staged = `${to}.parcial`;
+  try {
+    NodeFS.copyFileSync(from, staged);
+    NodeFS.renameSync(staged, to);
+  } finally {
+    NodeFS.rmSync(staged, { force: true });
   }
 }
 
 type SavedCopyKind = "before-restore" | `before-migration-v${number}`;
 
-/** File names cannot hold a colon on Windows. */
+/** Whether the log holds anything. SQLite would apply it to the file when it opens it. */
+const hasLog = (database: string): boolean =>
+  (NodeFS.statSync(`${database}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0;
+
+/**
+ * The name says whether a log belongs to the copy. Without the log, the main file would open well
+ * and lack the newest changes, and nothing else would tell. A name cannot hold a colon on Windows.
+ */
 function savedCopyPath(paths: HermesPaths, kind: SavedCopyKind, nowIso: string): string {
-  const base = `${paths.database}.${kind}-${nowIso.replaceAll(":", "-")}`;
+  const parts = hasLog(paths.database) ? `${kind}${WITH_LOG}` : kind;
+  const base = `${paths.database}.${parts}-${nowIso.replaceAll(":", "-")}`;
   let path = base;
   const taken = () =>
     ["", ".enc", "-wal", "-wal.enc"].some((suffix) => NodeFS.existsSync(path + suffix));
@@ -772,13 +791,8 @@ function saveDatabase(
       discard,
     };
   }
-  // An empty log says nothing, and SQLite rebuilds the shared index from the log. The main file
-  // comes last here too: without its log it would open well and lack the newest changes.
-  const kept = ["-wal", ""].filter(
-    (suffix) =>
-      NodeFS.existsSync(paths.database + suffix) &&
-      (suffix === "" || NodeFS.statSync(paths.database + suffix).size > 0),
-  );
+  // SQLite rebuilds the shared index from the log. The main file comes last here too.
+  const kept = hasLog(paths.database) ? ["-wal", ""] : [""];
   const discard = () => {
     for (const suffix of kept) NodeFS.rmSync(`${saved}${suffix}.enc`, { force: true });
   };
@@ -1150,9 +1164,22 @@ export function restoreBackupOffline(
 }
 
 // Neither the log of a copy nor what a crash left of one: both have letters after the date.
-const SAVED_COPY = /^hermes\.sqlite\.before-(?:restore|migration-v\d+)-[\dTZ.-]+?(\.enc)?$/;
-/** Whether a file is a whole copy, which `restoreSavedCopy` can put back. */
+const SAVED_COPY =
+  /^hermes\.sqlite\.before-(?:restore|migration-v\d+)(-with-log)?-[\dTZ.-]+?(\.enc)?$/;
+/** Whether a file is the main one of a copy that `restoreSavedCopy` can put back. */
 export const isSavedCopy = (name: string): boolean => SAVED_COPY.test(name);
+const lacksItsLog = (stateDir: string, name: string): boolean => {
+  const [, withLog, sealed = ""] = SAVED_COPY.exec(name) ?? [];
+  const main = NodePath.join(stateDir, name.slice(0, name.length - sealed.length));
+  return withLog !== undefined && !NodeFS.existsSync(`${main}-wal${sealed}`);
+};
+/** The copies that are complete. */
+export const listSavedCopies = (stateDir: string): ReadonlyArray<string> =>
+  NodeFS.existsSync(stateDir)
+    ? NodeFS.readdirSync(stateDir)
+        .filter((name) => isSavedCopy(name) && !lacksItsLog(stateDir, name))
+        .toSorted()
+    : [];
 
 /**
  * Puts back a copy that a restore or a migration kept, while the server is stopped. It is not
@@ -1164,10 +1191,12 @@ export function restoreSavedCopy(
   nowIso: string,
 ): { readonly schemaVersion: number } {
   const paths = pathsOf(stateDir);
-  const sealed = SAVED_COPY.exec(name)?.[1] !== undefined;
+  const sealed = SAVED_COPY.exec(name)?.[2] !== undefined;
   const source = NodePath.join(stateDir, sealed ? name.slice(0, -".enc".length) : name);
   const file = (suffix: string) => source + suffix + (sealed ? ".enc" : "");
   if (!isSavedCopy(name) || !NodeFS.existsSync(file(""))) throw new HermesBackupNotFoundError();
+  if (lacksItsLog(stateDir, name))
+    throw new HermesInvalidBackupError({ problems: ["missing_log"] });
   const lock = acquireHermesWriterLock(stateDir);
   const staging = `${paths.database}.restoring`;
   try {

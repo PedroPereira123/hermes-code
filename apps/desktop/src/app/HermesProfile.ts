@@ -180,13 +180,15 @@ function knownVolume(homeDirectory: string): VolumeRecord | undefined {
   }
 }
 
+/** Throws for a folder that exists and cannot be listed: a disk below it would go unseen. */
 const foldersIn = (folder: string) => {
   try {
     return NodeFS.readdirSync(folder, { withFileTypes: true }).filter(
       (entry) => entry.isDirectory() || entry.isSymbolicLink(),
     );
-  } catch {
-    return [];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw new HermesProfileRefusedError("unavailable-folder", error);
   }
 };
 

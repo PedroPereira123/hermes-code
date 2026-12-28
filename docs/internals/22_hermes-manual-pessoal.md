@@ -84,7 +84,7 @@ node scripts/hermes/t6-recover.ts restore --home V:\Hermes --backup <identificad
 Remove-Item Env:HERMES_BACKUP_PASSPHRASE
 ```
 
-O estado substituído fica guardado, cifrado, e aparece em `copies` na lista. Para voltar a ele, ou à versão anterior do aplicativo depois de uma migração, use `return --home V:\Hermes --copy <nome>`.
+O estado substituído fica guardado, cifrado, e aparece em `copies` na lista. A cópia pode ter dois arquivos, e o segundo termina em `-wal.enc`. Guarde os dois juntos. Para voltar a ele, ou à versão anterior do aplicativo depois de uma migração, use `return --home V:\Hermes --copy <nome>`.
 
 **Volume perdido.** Se houver cópia do contêiner, abra a cópia com a mesma letra. Se só houver os backups:
 

@@ -160,35 +160,61 @@ const puttyKey: SecretFinder = function* (text) {
   }
 };
 
-const anyCase = (words: string) =>
-  words.replace(/[a-z]/g, (letter) => `[${letter.toUpperCase()}${letter}]`);
 /**
- * A quoted text that asks a person for a password, such as the label of a field. Its quote is the
- * second group of the pattern, and nothing past the end of that quote counts.
+ * Where a quoted value ends, on its own line. A quote inside it is written as `\"`, `""`, `'\''`,
+ * or `` `" ``, and any of these can also be the end, when no other quote follows. An escaped value,
+ * as in JSON inside a text, ends at the next quote that is escaped as much as its first one.
  */
-const INSTRUCTION = [
-  String.raw`(["'\x60])`,
-  anyCase(
-    "(?:informe|digite|insira|escolha|crie|confirme|repita|type|enter|choose|create|confirm|repeat)",
-  ),
-  String.raw`[ \t](?:(?!\2)[^\r\n]){0,256}?(?<![A-Za-zÀ-ÿ])`,
-  anyCase("(?:senha|frase|pass(?:word|phrase))"),
-  "(?![A-Za-zÀ-ÿ])",
-].join("");
+function endOfQuoted(text: string, start: number, quote: string, isEscaped: boolean) {
+  let last: number | undefined;
+  for (let at = start; at < text.length && !"\r\n".includes(text.charAt(at)); at += 1) {
+    if (text.charAt(at) !== quote) continue;
+    let slashes = 0;
+    while (at - slashes > start && text.charAt(at - slashes - 1) === "\\") slashes += 1;
+    if (isEscaped) {
+      if (slashes < 3) return at - Math.min(slashes, 1);
+      continue;
+    }
+    const isShell = text.startsWith(`${quote}\\${quote}${quote}`, at);
+    const isDoubled = text.charAt(at + 1) === quote;
+    const isGrave = quote === '"' && at > start && text.charAt(at - 1) === "`";
+    if (slashes % 2 === 0 && !isShell && !isDoubled && !isGrave) return at;
+    last = at;
+    at += isShell ? 3 : isDoubled ? 1 : 0;
+  }
+  return last;
+}
+
+/** A text that asks a person for a password, such as the label of a field. */
+const INSTRUCTION =
+  /^\s*(?:informe|digite|insira|escolha|crie|confirme|repita|type|enter|choose|create|confirm|repeat)[ \t].*?(?<![a-zà-ÿ])(?:senha|frase|pass(?:word|phrase))(?![a-zà-ÿ])/i;
+
+/**
+ * A phrase has spaces, so only its quotes tell where it ends. A name in capitals is a variable of
+ * the environment. Under any other name, an instruction that asks for a password is a label.
+ */
+const quotedPhrases: SecretFinder = function* (text) {
+  const announced =
+    /(PASSPHRASE|PASSWORD|PASSWD|SENHA|[Pp]ass(?:word|wd|[Pp]hrase)|[Ss]enha)\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}(\\?)(["'`])/g;
+  for (let match = announced.exec(text); match !== null; match = announced.exec(text)) {
+    const [, name = "", slash, quote = ""] = match;
+    const start = announced.lastIndex;
+    const end = endOfQuoted(text, start, quote, slash !== "");
+    if (end === undefined || end - start < SHORTEST_VALUE) continue;
+    const value = text.slice(start, end);
+    if (!/\S/.test(value) || !/\s/.test(value) || /^\s*[$<[{]/.test(value)) continue;
+    // With a quote in it, the value may have ended before the word that makes it an instruction.
+    const isLabel = !value.includes(quote) && INSTRUCTION.test(value);
+    if (isLabel && name !== name.toUpperCase()) continue;
+    announced.lastIndex = end;
+    yield { name: "quoted_passphrase", start, end };
+  }
+};
 
 // T6, BY-10. Each repetition is bounded or stops at a character that starts the next match, so these
 // also read the text once. A value that starts with `$`, `<`, `[`, or `{` is a placeholder.
 const T6_FINDERS: ReadonlyArray<SecretFinder> = [
-  // A phrase has spaces, so only its quotes tell where it ends. A name in capitals is a variable of
-  // the environment. Under any other name, an instruction that asks for a password is a label.
-  byPattern(
-    "quoted_passphrase",
-    new RegExp(
-      String.raw`((?:PASSPHRASE|PASSWORD|SENHA|(?:[Pp]ass(?:word|wd|[Pp]hrase)|[Ss]enha)(?!\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?${INSTRUCTION}))\\?["']?[ \t]{0,8}(?::=|[:=])[ \t]{0,8}\\?(["'\x60]))(?![$<[{])(?=(?:(?!\3)[^\\\s]){1,256}[ \t])(?:(?!\3)[^\\\r\n]){8,256}(?=\\?\3)`,
-      "g",
-    ),
-    ["PASSPHRASE", "PASSWORD", "SENHA", "ass", "enha"],
-  ),
+  quotedPhrases,
   byPattern(
     "volume_password",
     /(\b(?:veracrypt|VeraCrypt|VERACRYPT)(?:\.exe)?["']?[ \t][^\r\n]{0,300}?(?<=[ \t])(?:\/p|\/password|-p|--password)[ \t=]{1,8})(?!["']?[$<[{])(?:"[^"\r\n]{1,128}"|'[^'\r\n]{1,128}'|[^\s"']{1,128})/g,

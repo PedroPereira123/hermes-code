@@ -9,9 +9,14 @@ import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { vi } from "vite-plus/test";
 
-import { decryptHermesBackup } from "./HermesBackupCrypto.ts";
+import { decryptHermesBackup, encryptHermesBackup } from "./HermesBackupCrypto.ts";
 import { passphraseProblem } from "./HermesBackupProtection.ts";
-import { restoreBackupOffline } from "./HermesSqlite.ts";
+import {
+  isSavedCopy,
+  listSavedCopies,
+  restoreBackupOffline,
+  restoreSavedCopy,
+} from "./HermesSqlite.ts";
 import {
   fingerprint,
   makeClient,
@@ -106,7 +111,10 @@ function titlesOf(path: string): ReadonlyArray<string> {
 }
 
 /** Runs `work` and calls `before` ahead of every change that it makes to the disk. */
-function watchingDisk<T>(before: (step: string) => void, work: () => T): T {
+function watchingDisk<T>(
+  before: (step: string, args: ReadonlyArray<unknown>) => void,
+  work: () => T,
+): T {
   const nodeFs: Record<string, any> = NodeModule.createRequire(import.meta.url)("node:fs");
   const names = ["writeFileSync", "copyFileSync", "renameSync", "linkSync", "rmSync"];
   const originals = names.map((name) => [name, nodeFs[name]] as const);
@@ -116,7 +124,7 @@ function watchingDisk<T>(before: (step: string) => void, work: () => T): T {
       if (!inside) {
         inside = true;
         try {
-          before(name);
+          before(name, args);
         } finally {
           inside = false;
         }
@@ -285,6 +293,62 @@ describe("protected mode", () => {
       expect(halfway).toEqual([expect.stringMatching(/-wal\.enc$/)]);
       expect(savedCopies(stateDir)).toEqual([]);
       expect(fingerprint(stateDir)).toEqual(before);
+    }),
+  );
+
+  it.effect("does not put back a copy that lost its log", () =>
+    Effect.gen(function* () {
+      const { stateDir, backupId } = yield* closedWithBackup();
+      const live = databasePath(stateDir);
+      // A stopped process: the newest step is only in the log. The damage keeps a restore from
+      // folding the log into the file, so the copy has both.
+      const db = new NodeSqlite.DatabaseSync(live);
+      db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0");
+      db.exec("UPDATE hermes_nodes SET revision = revision + 1");
+      const pair = ["", "-wal"].map((suffix) => NodeFS.readFileSync(live + suffix));
+      db.close();
+      NodeFS.writeFileSync(live, "banco sintetico danificado");
+      NodeFS.writeFileSync(`${live}-wal`, pair[1]!);
+      restoreBackupOffline(stateDir, backupId, LATER);
+      const [name, ...others] = listSavedCopies(stateDir);
+      expect(name).toMatch(/-with-log-.*\.enc$/);
+      expect(others).toEqual([]);
+      // The same copy, with the file that the log belongs to.
+      const main = NodePath.join(stateDir, name!);
+      NodeFS.writeFileSync(main, encryptHermesBackup(pair[0]!, PASSPHRASE));
+      const log = main.replace(/\.enc$/, "-wal.enc");
+      const sealedLog = NodeFS.readFileSync(log);
+      NodeFS.rmSync(log);
+      expect(listSavedCopies(stateDir)).toEqual([]);
+      const before = fingerprint(stateDir);
+      expect(problemsOf(() => restoreSavedCopy(stateDir, name!, LATER))).toEqual(["missing_log"]);
+      expect(fingerprint(stateDir)).toEqual(before);
+      NodeFS.writeFileSync(log, sealedLog);
+      expect(listSavedCopies(stateDir)).toEqual([name]);
+      restoreSavedCopy(stateDir, name!, LATER);
+      expect([...titlesOf(live)].toSorted()).toEqual(["Antes", NEWEST]);
+    }),
+  );
+
+  it.effect("gives a copy in the clear its name only once it is whole", () =>
+    Effect.gen(function* () {
+      delete process.env.HERMES_CODE_PACKAGED;
+      delete process.env.HERMES_BACKUP_PASSPHRASE;
+      const { stateDir, backupId } = yield* closedWithBackup();
+      const previous = NodeFS.readFileSync(databasePath(stateDir));
+      const written: Array<string> = [];
+      watchingDisk(
+        (step, args) => {
+          if (step === "copyFileSync") written.push(NodePath.basename(String(args[1])));
+        },
+        () => restoreBackupOffline(stateDir, backupId, LATER),
+      );
+      expect(written.filter((name) => name.includes("before-restore"))).toHaveLength(1);
+      expect(written.filter(isSavedCopy)).toEqual([]);
+      const saved = savedCopies(stateDir);
+      expect(saved.filter(isSavedCopy)).toEqual(saved);
+      expect(saved).toHaveLength(1);
+      expect(NodeFS.readFileSync(NodePath.join(stateDir, saved[0]!)).equals(previous)).toBe(true);
     }),
   );
 
