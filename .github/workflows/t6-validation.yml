@@ -3,6 +3,9 @@
 name: T6 Validation
 
 on:
+  push:
+    branches:
+      - t6/hermes-operational-readiness
   workflow_dispatch:
 
 permissions:
