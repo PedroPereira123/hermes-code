@@ -941,6 +941,13 @@
       "replace": "/\\\\{1,4}[nrt]/y"
     },
     {
+      "id": "t6-redact-string-that-only-has-another",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "[}\\\\]](?:[\\\\s,}\\\\]\"\\\\\\\\]|$)|${around}$)`",
+      "replace": "[}\\\\]](?:[\\\\s,}\\\\]\"\\\\\\\\]|$)|$)`"
+    },
+    {
       "id": "t6-redact-json-inside-json-without-proof",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
@@ -951,64 +958,92 @@
       "id": "t6-redact-json-inside-json-not-read",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "fill(known, start, end - 1 - own, layer + 1);",
-      "replace": ""
+      "find": "if (!/^\\s*[\"[{]/.test(value) || !isJson(value)) return;",
+      "replace": "return;"
     },
     {
-      "id": "t6-redact-json-after-any-word",
+      "id": "t6-redact-json-inside-json-only-as-an-object",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "if (isFirst || /[[{,:]/.test(sign)) start = end;",
-      "replace": "start = end;"
+      "find": "/^\\s*[\"[{]/.test(value)",
+      "replace": "/^\\s*[[{]/.test(value)"
     },
     {
-      "id": "t6-redact-json-first-in-a-list",
+      "id": "t6-redact-json-inside-json-with-escapes-of-one-size",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "isNext || /[[{]/.test(sign) ||",
-      "replace": "isNext ||"
+      "find": "at += written.charAt(at + 1) === \"u\" ? 6 : 2;",
+      "replace": "at += 2;"
     },
     {
-      "id": "t6-redact-json-name-after-a-number",
+      "id": "t6-redact-json-inside-json-without-escapes",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(after === \":\" && (isFirst || sign === \",\"))",
-      "replace": "(after === \":\" && isFirst)"
+      "find": "if (written.charAt(at) !== \"\\\\\") at += 1;",
+      "replace": "if (at >= 0) at += 1;"
     },
     {
-      "id": "t6-redact-json-name-after-anything",
+      "id": "t6-redact-json-in-a-list-after-a-sign-only",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(after === \":\" && (isFirst || sign === \",\"))",
-      "replace": "after === \":\""
+      "find": "(around === \"[\" && /[[,]/.test(last))",
+      "replace": "(around === \"[\" && last === \"[\")"
+    },
+    {
+      "id": "t6-redact-json-in-a-field-without-its-name",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(around === \"{\" && last === \":\")",
+      "replace": "(around === \"{\" && last !== \"\")"
+    },
+    {
+      "id": "t6-redact-json-name-after-a-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "around === \"{\" ? /[{,]/.test(last) :",
+      "replace": "around === \"{\" ? true :"
+    },
+    {
+      "id": "t6-redact-json-name-after-a-part-of-the-object",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "around === \"\" && (isFirst || last === \",\")",
+      "replace": "around === \"\" && isFirst"
     },
     {
       "id": "t6-redact-json-as-a-whole-line",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "const isWhole = isLine || ",
-      "replace": "const isWhole = "
+      "find": "else if (isLine || (takesValue",
+      "replace": "else if ((takesValue"
     },
     {
       "id": "t6-redact-json-as-a-part-of-a-line",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": " && /^[\\r\\n]?$/.test(text.charAt(nextMark(end)));",
+      "find": " && /^[\\r\\n]?$/.test(text.charAt(nextMark(end + 1)));",
       "replace": ";"
     },
     {
       "id": "t6-redact-json-before-any-word",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": " && /^[,:}\\]]?$/.test(after));",
-      "replace": ");"
+      "find": " && /^[,}\\]]?$/.test(after)))",
+      "replace": "))"
     },
     {
-      "id": "t6-redact-json-as-the-first-line-only",
+      "id": "t6-redact-json-that-was-cut",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "        lineStart = end;\n",
+      "find": "if (isJson(`\"${cut}\"`)) fill(found, cut, place, 1);",
       "replace": ""
+    },
+    {
+      "id": "t6-redact-json-that-was-cut-at-the-start-of-a-list",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "takesValue && before !== \"[\"",
+      "replace": "takesValue"
     },
     {
       "id": "t6-redact-json-that-was-cut-in-an-escape",
@@ -1018,53 +1053,81 @@
       "replace": ""
     },
     {
-      "id": "t6-redact-string-that-only-has-another",
+      "id": "t6-redact-json-in-a-list-in-a-field",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "[}\\\\]](?:[\\\\s,}\\\\]\"\\\\\\\\]|$)|${around}$)`",
-      "replace": "[}\\\\]](?:[\\\\s,}\\\\]\"\\\\\\\\]|$)|$)`"
+      "find": "        if (!takesValue) open.length = 0;\n        open.push(word);",
+      "replace": "        open.length = 0;\n        open.push(word);"
+    },
+    {
+      "id": "t6-redact-json-that-closes-another-sign",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "around === opening && (before",
+      "replace": "(before"
+    },
+    {
+      "id": "t6-redact-json-after-a-list",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "          open.pop();\n",
+      "replace": ""
     },
     {
       "id": "t6-redact-json-after-any-field",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "/[,:]/.test(sign) && endBefore(signEnd - 1) === proven",
-      "replace": "/[,:]/.test(sign)"
+      "find": "if (around === \"\" || before === \"value\") last = word;",
+      "replace": "last = word;"
     },
     {
-      "id": "t6-redact-json-that-was-cut",
+      "id": "t6-redact-json-after-any-name",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "if (start >= 0 && isNext && isJson(`\"${cut}\"`)) fill(known, start, start + cut.length, 1);",
-      "replace": ""
+      "find": "if (before === \"name\") last = word;",
+      "replace": "last = word;"
     },
     {
-      "id": "t6-redact-json-that-was-cut-after-any-sign",
+      "id": "t6-redact-json-after-any-word",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "if (start >= 0 && isNext && isJson",
-      "replace": "if (start >= 0 && isJson"
+      "find": "} else if (takesValue && JSON_SCALAR.test(word)) last",
+      "replace": "} else if (takesValue) last"
     },
     {
-      "id": "t6-redact-json-that-goes-on-in-the-next-line",
+      "id": "t6-redact-json-after-only-strings",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "        start = -1;\n        lineStart = end;",
-      "replace": "        lineStart = end;"
+      "find": "} else if (takesValue && JSON_SCALAR.test(word)) last",
+      "replace": "} else if (word === last) last"
+    },
+    {
+      "id": "t6-redact-json-after-what-is-not-json",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "        open.length = 0;\n        words.lastIndex",
+      "replace": "        words.lastIndex"
+    },
+    {
+      "id": "t6-redact-json-only-at-the-start",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "        words.lastIndex = nextStart(words.lastIndex);\n",
+      "replace": "        break;\n"
     },
     {
       "id": "t6-redact-json-with-a-quote-inside",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": " || found.length % 2 === 0) continue;",
-      "replace": ") continue;"
+      "find": "if (found[0].length % 2 === 1 && text.charAt(stop.lastIndex) === '\"') stop.lastIndex += 1;",
+      "replace": ""
     },
     {
-      "id": "t6-redact-json-with-blanks-before-the-sign",
+      "id": "t6-redact-end-of-a-value-in-doubt-by-quotes",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "while (/\\s/.test(text.charAt(end - 1))) end -= 1;\n    return end;",
-      "replace": "return end;"
+      "find": "    if (known > 0) return known;\n",
+      "replace": ""
     },
     {
       "id": "t6-redact-depth-of-a-quote-by-its-backslashes",

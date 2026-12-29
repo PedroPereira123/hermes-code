@@ -312,6 +312,36 @@ describe("secret patterns added in T6", () => {
         wrapped(JSON.stringify(`API_KEY="${MARK}`)),
       ];
     }),
+    ...['API_KEY="ventoA47 "brando" azul"', "SENHA='vento 'brando azul'"].flatMap((line) =>
+      ['5"', '"', '5"{"a":"b"}'].map((note): [string, string, string] => {
+        const text = (last: string): string => JSON.stringify([note, JSON.stringify(last), "fim"]);
+        const hidden = line.replace(/(["']).*/, `$1${MARK}`);
+        return [
+          `a phrase cut by quotes in two strings after the text ${note}: ${line}`,
+          text(line),
+          text(hidden),
+        ];
+      }),
+    ),
+    // The arguments of a function are not JSON, although each of them is.
+    ...((): Array<[string, string, string]> => {
+      const text = JSON.stringify;
+      const calls: ReadonlyArray<(line: string) => string> = [
+        ...[',\n  "fim"', ", 5, 1", ", true, 1", ", {a: 1}"].map(
+          (next) => (line: string) => `f(${text(line)}${next})`,
+        ),
+        (line) => `f(${text(text({ l: line, fim: 1 }, null, 2))}, 1)`,
+        (line) => `f(${text(text(text({ l: line, fim: 1 }, null, 2)))}, 1)`,
+        (line) => `f(${text(text(text({ l: `5" ${line}`, fim: 1 })))}, 1)`,
+        (line) => `f(${text(text(line))}, 1)`,
+        (line) => `f(${text(text(text(line)))}, 1)`,
+      ];
+      return calls.map((call) => [
+        `a phrase cut by quotes in an argument: ${call("...")}`,
+        call("SENHA='vento 'brando azul'"),
+        call(`SENHA='${MARK}`),
+      ]);
+    })(),
     [
       "a phrase after a cut phrase",
       'senha: "vento brando az\nveracrypt /p "laranja firme" /q',
@@ -1266,11 +1296,22 @@ describe("secret patterns added in T6", () => {
     ['Aspas: "TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '"'],
     ['{"nota":"5\\"","linha":"TOKEN_ENV: ', "HQ9_VENTO_2026\\\\nfoo", ""],
     ['{"linha":"\\"TOKEN_ENV: ', "HQ9_VENTO_2026\\\\nfoo", '\\" x"}'],
-    ['{"l":"{\\"a\\":\\"5\\u005c\\" TOKEN_ENV: ', "HQ9_VENTO_2026\\\\nfoo", '\\"}"}'],
+    ['{"l":"{\\"a\\":\\"5\\u005c\\" TOKEN_ENV: ', "HQ9_VENTO_2026\\\\\\\\nfoo", '\\"}"}'],
     ['["C:\\vento TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '"]'],
     ['"TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '", x'],
     ['{"TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '" x'],
     ['nota: "b": "TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '"'],
+    ['Medida 5, "TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '"'],
+    ['[nota, "TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '"]'],
+    ['{"a" "TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '"}'],
+    ['{"a":1 "TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '"}'],
+    ['[1}, "TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '"]'],
+    ['[[1}, "TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '"]'],
+    ['[, "TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '"]'],
+    ['{"a":1 "b":"TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '"}'],
+    ['[1, "TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '" x]'],
+    ['["TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", ""],
+    ['{"a":1:"TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '"}'],
   ])("removes after %j what only looks like the name of a variable", (before, secret, after) => {
     NodeAssert.equal(redact(before + secret + after), before + MARK + after);
   });
@@ -1388,6 +1429,14 @@ describe("secret patterns added in T6", () => {
     JSON.stringify({ n: 1, linhas: ["a", "TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1"] }),
     '{"nota":"5\\"","linha":"TOKEN_ENV: T3_MCP_BEARER_ENV\\nMODO: 1\\',
     JSON.stringify({ n: 1, linha: "TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1" }),
+    ...[0, -1.5e-7, false, null, [], {}, "a", ["b"], { c: 1 }].flatMap((item) => [
+      JSON.stringify([item, "TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1", item, "fim"]),
+      JSON.stringify({ item, linha: "A senha vence em: 28/12/2026\nMODO: 1" }),
+    ]),
+    `Resposta: ${JSON.stringify([1, "TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1"])} e fim`,
+    '{"nota":[1,"TOKEN_ENV: T3_MCP_BEARER_ENV\\nMODO: 1',
+    '1, "linha": "TOKEN_ENV: T3_MCP_BEARER_ENV\\nMODO: 1"',
+    '{"a" x, "linha": "TOKEN_ENV: T3_MCP_BEARER_ENV\\nMODO: 1"}',
     '{"nota":"cortada\n{"linha":"TOKEN_ENV: T3_MCP_BEARER_ENV\\nMODO: 1"}',
     '"exemplo"\n"TOKEN_ENV: T3_MCP_BEARER_ENV\\nMODO: 1"\r\n"fim"',
     '```json\n"TOKEN_ENV: T3_MCP_BEARER_ENV\\nMODO: 1"\n```',
@@ -1402,6 +1451,13 @@ describe("secret patterns added in T6", () => {
     ),
     JSON.stringify({ nota: 'Monitor de 5"', linha: "A senha vence em: 28/12/2026\nMODO: 1" }),
     JSON.stringify(JSON.stringify({ nota: "passo 1\nsenha: ", nome: "Ana Lima" })),
+    JSON.stringify(
+      JSON.stringify({ nota: "\\u0022", linha: "TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1" }),
+    ),
+    ...["22", "5c\\u005c", "5c\\u0022", `e9${"\\u00e9".repeat(20)}`].map((code) =>
+      JSON.stringify({ l: `{"\\u006eota":"\\u00${code}","linha":"TOKEN_ENV: T3_ENV\\nMODO: 1"}` }),
+    ),
+    '{"l":"{\\u0022linha\\u0022:\\u0022ok TOKEN_ENV: T3_MCP_BEARER_ENV\\\\nMODO: 1\\u0022}"}',
     JSON.stringify(JSON.stringify(JSON.stringify({ nota: "passo 1\nsenha: ", nome: "Ana" }))),
     JSON.stringify(JSON.stringify({ linha: "TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1" })),
     "Regras de senha da empresa: https://x.test/v2/regras",
@@ -1662,6 +1718,20 @@ describe("secret patterns added in T6", () => {
     (unit) => {
       readsInTime(unit, "", "Senha do cofre: ventoazul47\n");
       readsInTime(unit, "", `{"linha":"SENHA='vento 'brando `);
+    },
+  );
+
+  it.each(["\\", '"', "[", '{"a":', '"a",', "0,", "\\u0061", "\n"])(
+    "reads once a run of %j in JSON inside JSON",
+    (unit) => {
+      const line = JSON.stringify("TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1");
+      readsInTime(unit, "", `{"linha":${line},"a":`);
+      readsInTime(unit, 'X\\"}"}', `{"linha":${line},"a":"{\\"b\\":\\"`);
+      readsInTime(
+        unit,
+        'X\\\\\\"}\\"}"}',
+        `{"linha":${line},"a":"{\\"b\\":\\"{\\\\\\"c\\\\\\":\\\\\\"`,
+      );
     },
   );
 

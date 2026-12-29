@@ -706,8 +706,8 @@
       "id": "t6-redact-json-goes-on-with-a-word",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "|true|false|null)",
-      "replace": "|zero)"
+      "find": "|true|false|null)${blanks}",
+      "replace": "|zero)${blanks}"
     },
     {
       "id": "t6-redact-json-around-any-single-quote",

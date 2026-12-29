@@ -44,6 +44,8 @@ interface Quotes {
   readonly stringsAt: (at: number) => number;
   /** How many strings of JSON a position is in, where the text proves it. */
   readonly layersAt: (at: number) => number;
+  /** Where the deepest one of them ends, or 0 when there is none. */
+  readonly endOfLayer: (at: number) => number;
 }
 /**
  * A pattern, or a word that starts as told. A word has no limit, so only a reader that goes once
@@ -216,7 +218,11 @@ const LAST_QUOTE = /\\{0,7}["'`][ \t]*(?:[,;:)}\]\r\n]|$)/y;
  * `` `" ``. When a value was cut, the next quote opens another one: it comes after a space or a
  * sign, and before a word.
  */
-function quoteReader(text: string, stringsAt: Quotes["stringsAt"]): QuoteReader {
+function quoteReader(
+  text: string,
+  stringsAt: Quotes["stringsAt"],
+  endOfLayer: Quotes["endOfLayer"],
+): QuoteReader {
   // Reading goes on in the same way after the same quote, wherever it began. So what one reading
   // finds answers the ones that reach any of its quotes, and none of them reads a part again.
   const known: Array<Map<number, Ending>> = [];
@@ -344,6 +350,8 @@ function quoteReader(text: string, stringsAt: Quotes["stringsAt"]): QuoteReader 
   });
   /** Where a value ends when nothing tells it, so that what comes after the text around it stays. */
   const endInDoubt = (start: number, quote: string, layers: number): number => {
+    const known = endOfLayer(start);
+    if (known > 0) return known;
     let end = nextLineEnd(start);
     // JSON does not escape the other quotes, so the text around these can be at any depth.
     for (const [depth, nextEnd] of nextFieldEnds.entries())
@@ -552,7 +560,8 @@ function isAfterGrave(text: string, from: number, at: number): boolean {
 function quotesOf(text: string): Quotes {
   const isInString = stringReader(text);
   const stringsAt = depthReader(text);
-  const endOfStraight = quoteReader(text, stringsAt);
+  const { layersAt, endOfLayer } = layerReader(text);
+  const endOfStraight = quoteReader(text, stringsAt, endOfLayer);
   const nextLineEnd = forward(text, /[\r\n]/g);
   let closing: ReadonlySet<number> | undefined;
   let pairs: ReadonlyMap<number, number> | undefined;
@@ -567,7 +576,8 @@ function quotesOf(text: string): Quotes {
   return {
     isInString,
     stringsAt,
-    layersAt: layerReader(text),
+    layersAt,
+    endOfLayer,
     endOf: (start, quote, slashes) =>
       /["'`]/.test(quote) ? endOfStraight(start, quote, slashes) : endOfCurved(start, quote),
     endInPowerShell: powerShellReader(text),
@@ -809,13 +819,40 @@ function depthReader(text: string): Quotes["stringsAt"] {
   };
 }
 
+const JSON_WORD = /\\+"?|["{}[\],:\r\n]|[^\s"{}[\],:\\]+/g;
+const JSON_SCALAR = /^(?:-?\d[\d.eE+-]*|true|false|null)$/;
+
+/** The quote that closes a string of JSON, or the end of its line. */
+function endOfString(text: string, from: number): number {
+  const stop = /\\+|["\r\n]|$/g;
+  stop.lastIndex = from;
+  for (;;) {
+    const found = stop.exec(text);
+    if (!found?.[0].startsWith("\\")) return found?.index ?? text.length;
+    if (found[0].length % 2 === 1 && text.charAt(stop.lastIndex) === '"') stop.lastIndex += 1;
+  }
+}
+
+/** Where a string of JSON writes each character of its value, and where it ends. */
+function placesIn(written: string, length: number): Uint32Array {
+  const places = new Uint32Array(length + 1);
+  let at = 0;
+  for (let index = 0; index < length; index += 1) {
+    places[index] = at;
+    if (written.charAt(at) !== "\\") at += 1;
+    else at += written.charAt(at + 1) === "u" ? 6 : 2;
+  }
+  places[length] = at;
+  return places;
+}
+
 /**
  * How many strings of JSON a position is in, but only where the text proves it: each of them can be
- * read, and is a field, a part of a list, or the whole text. Quotes alone prove nothing, because a
+ * read, and is where JSON has a string, or is a whole line. Quotes alone prove nothing, because a
  * person writes them too.
  */
-function layerReader(text: string): Quotes["layersAt"] {
-  let layers: Uint8Array | undefined;
+function layerReader(text: string): Pick<Quotes, "layersAt" | "endOfLayer"> {
+  let known: { readonly layers: Uint8Array; readonly ends: Uint32Array } | undefined;
   const isJson = (value: string): boolean => {
     try {
       JSON.parse(value);
@@ -824,72 +861,106 @@ function layerReader(text: string): Quotes["layersAt"] {
       return false;
     }
   };
-  const fill = (known: Uint8Array, from: number, to: number, layer: number): void => {
-    known.fill(layer, from, to);
-    const written = text.slice(from, to);
-    // A quote written by its number would not be seen here.
-    if (layer === LINE_ENDS.length - 1 || /\\u00(?:22|5c)/i.test(written)) return;
-    let value = written;
-    for (let read = 0; read < layer; read += 1) value = JSON.parse(`"${value}"`);
+  /** Marks a string, and the ones in it when it holds JSON. `placeOf` tells where each part is. */
+  const fill = (
+    { layers, ends }: NonNullable<typeof known>,
+    written: string,
+    placeOf: (at: number) => number,
+    layer: number,
+  ): void => {
+    const last = placeOf(written.length);
+    layers.fill(layer, placeOf(0), last);
+    ends.fill(last, placeOf(0), last);
+    if (layer === LINE_ENDS.length - 1) return;
+    const value: string = JSON.parse(`"${written}"`);
     if (!/^\s*["[{]/.test(value) || !isJson(value)) return;
-    let start = -1;
-    for (const { 0: quote, index } of written.matchAll(/\\*"/g)) {
-      const own = 2 ** layer - 1;
-      if ((quote.length - 1) % (2 * own + 2) !== own) continue;
-      const end = from + index + quote.length;
-      if (start < 0) start = end;
-      else {
-        fill(known, start, end - 1 - own, layer + 1);
-        start = -1;
-      }
+    const places = placesIn(written, value.length);
+    for (let from = value.indexOf('"'); from >= 0;) {
+      const start = from + 1;
+      const end = endOfString(value, start);
+      fill(
+        { layers, ends },
+        value.slice(start, end),
+        (at) => placeOf(places[start + at] ?? 0),
+        layer + 1,
+      );
+      from = value.indexOf('"', end + 1);
     }
-  };
-  const endBefore = (at: number): number => {
-    let end = at;
-    while (/\s/.test(text.charAt(end - 1))) end -= 1;
-    return end;
   };
   const nextWord = forward(text, /\S/g);
   const nextMark = forward(text, /[^ \t]/g);
-  const read = (known: Uint8Array): Uint8Array => {
-    let start = -1;
-    let sign = "";
-    let isNext = false;
-    let proven = -1;
-    let lineStart = 0;
-    let isFirst = false;
-    for (const { 0: found, index } of text.matchAll(/\\+"?|["\r\n]|$/g)) {
-      const end = index + found.length;
-      if (/^[\r\n]?$/.test(found)) {
-        // A text that was cut may lack the end of its last field.
-        const cut = text.slice(start, index).replace(/\\(?:u[\da-f]{0,3})?$/i, "");
-        if (start >= 0 && isNext && isJson(`"${cut}"`)) fill(known, start, start + cut.length, 1);
-        start = -1;
-        lineStart = end;
-      }
-      if (!found.endsWith('"') || found.length % 2 === 0) continue;
-      if (start < 0) {
-        const signEnd = endBefore(index);
-        sign = text.charAt(signEnd - 1);
-        isNext = /[,:]/.test(sign) && endBefore(signEnd - 1) === proven;
-        isFirst = signEnd <= lineStart;
-        if (isFirst || /[[{,:]/.test(sign)) start = end;
+  const nextStart = forward(text, /[[{,\r\n]/g);
+  const read = (): NonNullable<typeof known> => {
+    const found = {
+      layers: new Uint8Array(text.length + 1),
+      ends: new Uint32Array(text.length + 1),
+    };
+    const words = new RegExp(JSON_WORD);
+    const open: Array<string> = [];
+    // A sign, the name or the value of a field, or nothing when JSON does not have there what came.
+    let last = "";
+    let isFirst = true;
+    for (let match = words.exec(text); match !== null; match = words.exec(text)) {
+      const { 0: word, index } = match;
+      if (/[\r\n]/.test(word)) {
+        isFirst = true;
         continue;
       }
-      const after = text.charAt(nextWord(end));
-      const isField = isNext || /[[{]/.test(sign) || (after === ":" && (isFirst || sign === ","));
-      // In a file with a value on each line, a line can be only a string.
-      const isLine = isFirst && /^[\r\n]?$/.test(text.charAt(nextMark(end)));
-      const isWhole = isLine || (isField && /^[,:}\]]?$/.test(after));
-      if (isWhole && isJson(text.slice(start - 1, end))) {
-        fill(known, start, end - 1, 1);
-        proven = end;
+      const around = open.at(-1) ?? "";
+      const takesValue = (around === "[" && /[[,]/.test(last)) || (around === "{" && last === ":");
+      // A part of a text may lack the start of the object.
+      const takesName =
+        around === "{" ? /[{,]/.test(last) : around === "" && (isFirst || last === ",");
+      const before = last;
+      last = "";
+      if (word === '"' && (takesValue || takesName || isFirst)) {
+        const end = endOfString(text, index + 1);
+        const place = (at: number): number => index + 1 + at;
+        words.lastIndex = end;
+        if (text.charAt(end) === '"') {
+          words.lastIndex = end + 1;
+          const after = text.charAt(nextWord(end + 1));
+          // In a file with a value on each line, a line can be only a string.
+          const isLine = isFirst && /^[\r\n]?$/.test(text.charAt(nextMark(end + 1)));
+          if (takesName && after === ":") last = "name";
+          else if (isLine || (takesValue && /^[,}\]]?$/.test(after))) last = "value";
+          if (last !== "" && isJson(text.slice(index, end + 1)))
+            fill(found, text.slice(index + 1, end), place, 1);
+          else last = "";
+          if (last === "name" && around === "") open.push("{");
+          if (last === "value" && !takesValue) open.length = 0;
+        } else if (takesValue && before !== "[") {
+          // A text that was cut may lack the end of its last field.
+          const cut = text.slice(index + 1, end).replace(/\\(?:u[\da-f]{0,3})?$/i, "");
+          if (isJson(`"${cut}"`)) fill(found, cut, place, 1);
+        }
+      } else if (word === "{" || word === "[") {
+        if (!takesValue) open.length = 0;
+        open.push(word);
+        last = word;
+      } else if (word === "}" || word === "]") {
+        const opening = word === "}" ? "{" : "[";
+        if (around === opening && (before === "value" || before === opening)) {
+          open.pop();
+          last = "value";
+        }
+      } else if (word === ",") {
+        if (around === "" || before === "value") last = word;
+      } else if (word === ":") {
+        if (before === "name") last = word;
+      } else if (takesValue && JSON_SCALAR.test(word)) last = "value";
+      if (last === "") {
+        open.length = 0;
+        words.lastIndex = nextStart(words.lastIndex);
       }
-      start = -1;
+      isFirst = false;
     }
-    return known;
+    return found;
   };
-  return (at) => (layers ??= read(new Uint8Array(text.length + 1)))[at] ?? 0;
+  return {
+    layersAt: (at) => (known ??= read()).layers[at] ?? 0,
+    endOfLayer: (at) => (known ??= read()).ends[at] ?? 0,
+  };
 }
 
 /** A quote inside a word is part of it, and the one that ends the text around it is not. */
