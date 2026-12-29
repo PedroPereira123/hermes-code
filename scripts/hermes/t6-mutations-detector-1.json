@@ -391,29 +391,22 @@
       "id": "t6-redact-escape-of-a-quote-in-json-as-a-part-of-the-value",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "if (layers > 0) return after === '\"' ? last - 2 ** layers + 1 : last;",
+      "find": "if (layers > 0) return last - 2 ** layers + 1;",
       "replace": "if (layers > 0) return last;"
     },
     {
       "id": "t6-redact-escape-of-a-quote-in-json-as-one-backslash",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "if (layers > 0) return after === '\"' ? last - 2 ** layers + 1 : last;",
-      "replace": "if (layers > 0) return after === '\"' ? last - 1 : last;"
+      "find": "if (layers > 0) return last - 2 ** layers + 1;",
+      "replace": "if (layers > 0) return last - 1;"
     },
     {
       "id": "t6-redact-escape-of-a-quote-in-json-not-known",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "if (layers > 0) return after === '\"' ? last - 2 ** layers + 1 : last;",
+      "find": "if (layers > 0) return last - 2 ** layers + 1;",
       "replace": ""
-    },
-    {
-      "id": "t6-redact-escape-before-another-quote-in-json",
-      "target": "packages/hermes-core/src/redact.ts",
-      "suite": "detector",
-      "find": "if (layers > 0) return after === '\"' ? last - 2 ** layers + 1 : last;",
-      "replace": "if (layers > 0) return last - 2 ** layers + 1;"
     },
     {
       "id": "t6-redact-escapes-out-of-a-string",
@@ -489,15 +482,22 @@
       "id": "t6-redact-string-in-code-after-a-name",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "/(?:[[{,]|\":)(?:",
+      "find": "/(?:[[{,]|\"(?:\\s|\\\\{1,7}[nrt])*:)(?:",
       "replace": "/(?:[[{,])(?:"
+    },
+    {
+      "id": "t6-redact-string-in-code-after-a-name-with-a-blank",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "/(?:[[{,]|\"(?:\\s|\\\\{1,7}[nrt])*:)(?:",
+      "replace": "/(?:[[{,]|\":)(?:"
     },
     {
       "id": "t6-redact-string-in-code-on-its-own-line",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "const BEFORE_STRING = /(?:[[{,]|\":)(?:\\s|\\\\{1,7}[nrt])*",
-      "replace": "const BEFORE_STRING = /(?:[[{,]|\":)\\s*"
+      "find": "const BEFORE_STRING = /(?:[[{,]|\"(?:\\s|\\\\{1,7}[nrt])*:)(?:\\s|\\\\{1,7}[nrt])*",
+      "replace": "const BEFORE_STRING = /(?:[[{,]|\"(?:\\s|\\\\{1,7}[nrt])*:)\\s*"
     },
     {
       "id": "t6-redact-word-in-json-whose-quote-has-an-escape",
@@ -540,6 +540,34 @@
       "suite": "detector",
       "find": "blanks !== undefined && startsAt(text, blanks, start) ? blanks.lastIndex : start;",
       "replace": "start;"
+    },
+    {
+      "id": "t6-redact-value-in-curved-quotes-without-its-first-blanks",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "isQuoted = /[\"'`“”„‘’‚‛«»‹]/.test(text.charAt(start - 1))",
+      "replace": "isQuoted = /[\"'`]/.test(text.charAt(start - 1))"
+    },
+    {
+      "id": "t6-redact-quoted-value-without-its-first-blanks",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const blanks = isQuoted ? undefined :",
+      "replace": "const blanks ="
+    },
+    {
+      "id": "t6-redact-read-what-comes-before-each-value-again",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const opening = lastQuote(start);",
+      "replace": "const opening = text.lastIndexOf('\"', start - 1);"
+    },
+    {
+      "id": "t6-redact-quote-before-a-value-as-the-first-one",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "next = nextStraight(next + 1))\n        straight = next;",
+      "replace": "next = at) straight = next;"
     },
     {
       "id": "t6-redact-short-value-with-the-code-of-a-blank-before-it",

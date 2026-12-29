@@ -1507,6 +1507,23 @@ describe("secret patterns added in T6", () => {
         NodeAssert.equal(redact(write(text)), write(text));
   });
 
+  it("counts in JSON the tab that a quoted value starts with", () => {
+    for (const name of ["password=", "senha: ", "x SENHA = ", "x app --password ", "t3_session="])
+      for (const [open, close] of ['""', "''", "“”", "«»"])
+        for (const write of FIELDS) {
+          const text = write(`Nota. ${name}${open}\tvento47${close} fim`, "Ana Lima");
+          NodeAssert.ok(!redact(text).includes("vento47"), text);
+        }
+    for (const phrase of ['"\tven to4"', "“\tven to4”", "«\tven to4»"])
+      for (const write of FIELDS)
+        NodeAssert.ok(!redact(write(`Nota. senha: ${phrase}`, "Ana Lima")).includes("to4"));
+  });
+
+  it("reads only once what comes before the values of one string", () => {
+    for (const unit of ["token=abc123' ", "senha: abc12` ", "a:1'", "senha:1\\\\'"])
+      for (const first of ['x "', 'f("[\\"', '["']) readsInTime(unit, '"', first);
+  });
+
   // In code, nothing proves how the backslashes before what is not a quote are written.
   it.each([
     ["token=vento1\\\\", " --x"],
@@ -1540,6 +1557,7 @@ describe("secret patterns added in T6", () => {
       ...inJson.map((text) => JSON.stringify(["Ana", text], null, 2)),
       ...inJson.map((nota) => JSON.stringify({ nota })),
       "x senha: 123456\\' y",
+      ...['{"a" : "senha: 1234567\\""}', '{"a"\n: "senha: 123456\\\\"}'],
     ];
     for (const text of texts) {
       const code = `f(${JSON.stringify(text)}, 5)`;

@@ -632,8 +632,9 @@ function quotesOf(text: string): Quotes {
     let end = wordEnd;
     while (end < limit && text.charAt(end) === "\\") end += 1;
     if (end < limit) end = wordEnd;
-    // What JSON writes for a blank before the value is not a part of it.
-    const blanks = ESCAPED_BLANKS[layers];
+    // What JSON writes for a blank before the value is not a part of it, unless a quote opens it.
+    const isQuoted = /["'`“”„‘’‚‛«»‹]/.test(text.charAt(start - 1));
+    const blanks = isQuoted ? undefined : ESCAPED_BLANKS[layers];
     const first = blanks !== undefined && startsAt(text, blanks, start) ? blanks.lastIndex : start;
     let length = 0;
     for (let at = first; at < end && length < SHORTEST_VALUE; at += 1) if (isWhole(at)) length += 1;
@@ -672,7 +673,7 @@ const isPlaceholder = (text: string, start: number, slashes: number): boolean =>
   startsAt(text, PLACEHOLDERS[layersOf(slashes)] ?? /$/y, start);
 
 /** What JSON has before a string, when it is inside other strings. */
-const BEFORE_STRING = /(?:[[{,]|":)(?:\s|\\{1,7}[nrt])*\\{0,7}$/;
+const BEFORE_STRING = /(?:[[{,]|"(?:\s|\\{1,7}[nrt])*:)(?:\s|\\{1,7}[nrt])*\\{0,7}$/;
 /**
  * Values given to a name that announces a secret, as in `password: value` or `API_KEY=value`. A
  * value that starts with `$`, `<`, `[`, or `{` is a placeholder and survives, and so does code that
@@ -698,6 +699,14 @@ const assignments: SecretFinder = {
       escapes.set(at, start);
       return start;
     };
+    // The values come in order, so what is before them is read only once.
+    const nextStraight = forward(text, /"/g);
+    let straight = -1;
+    const lastQuote = (at: number): number => {
+      for (let next = nextStraight(straight + 1); next < at; next = nextStraight(next + 1))
+        straight = next;
+      return straight;
+    };
     const nextDigit = forward(text, /\d/g);
     const nextSymbol = forward(text, /[-+/!@#%^&*~]/g);
     const nextRandom = forward(text, /[A-Z0-9%+/-]/g);
@@ -715,8 +724,10 @@ const assignments: SecretFinder = {
       const endOfValue = (): number => {
         const last = Math.min(wordEnd, limit);
         const run = last - withoutEscape(last);
+        if (run === 0) return last;
         const layers = quotes.layersAt(start);
-        if (layers > 0) return after === '"' ? last - 2 ** layers + 1 : last;
+        // What is left of the last escape still counts as one, unless a quote needs it whole.
+        if (layers > 0) return last - 2 ** layers + 1;
         if (after === quote)
           return last - run + Math.ceil((run - slashes.length) / (slashes.length + 1));
         if (!/["'`]/.test(after) || !quotes.isInString(start)) return last;
@@ -724,7 +735,7 @@ const assignments: SecretFinder = {
         let depth = 1;
         while ((quotes.stringsAt(start) >> depth) % 2 === 1) depth += 1;
         // The last of them can be a quote of the text, and not one that JSON needs.
-        const opening = text.lastIndexOf('"', start - 1);
+        const opening = lastQuote(start);
         const isText = !BEFORE_STRING.test(text.slice(Math.max(0, opening - 24), opening));
         if (depth > 1 && isText) depth -= 1;
         return last - run + Math.floor(run / 2 ** depth);

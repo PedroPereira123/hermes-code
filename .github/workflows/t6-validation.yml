@@ -1096,7 +1096,7 @@ jobs:
             "t4-mutations-on-v6": 14,
             "t5-mutations": 55,
             "t6-mutations": 62,
-            "t6-mutations-detector-1": 245,
+            "t6-mutations-detector-1": 249,
             "t6-mutations-detector-2": 124,
           };
           const inactive = [];
