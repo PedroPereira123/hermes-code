@@ -1331,6 +1331,177 @@ describe("secret patterns added in T6", () => {
     }
   });
 
+  // Each field of JSON is a text of its own, so no value goes on in the next one.
+  const FIELDS = [
+    (...fields: Array<string>) => JSON.stringify(fields),
+    (...fields: Array<string>) => JSON.stringify(fields, null, 2),
+    (...fields: Array<string>) => JSON.stringify({ ...fields, n: 5 }),
+    (...fields: Array<string>) => JSON.stringify({ campos: { ...fields }, nome: "Ana" }, null, 2),
+    (...fields: Array<string>) => JSON.stringify([JSON.stringify(fields), "fim"]),
+    (...fields: Array<string>) =>
+      JSON.stringify({ a: JSON.stringify([JSON.stringify({ ...fields, nome: "Ana" })]) }),
+  ];
+
+  it.each([
+    ["senha: 'segredo cortado", "copo d'água", `senha: '${MARK}`],
+    ["senha: `segredo cortado", "fim`", `senha: \`${MARK}`],
+    ['senha: "segredo cortado', 'Medida de 5" x', `senha: "${MARK}`],
+    ["senha: “segredo cortado", "outro campo", `senha: “${MARK}`],
+    ["senha: “segredo cortado", "ele disse fim”", `senha: “${MARK}`],
+    ["senha: «segredo cortado", "fim»", `senha: «${MARK}`],
+    ["API_KEY='segredo cortado", "copo d'água", `API_KEY='${MARK}`],
+    ["veracrypt /p 'segredo cortado", "copo d'água", `veracrypt /p '${MARK}`],
+    ["curl -u 'ana:segredo cortado", "copo d'água", `curl -u 'ana:${MARK}`],
+    ["Set-Item Env:SENHA 'segredo cortado", "copo d'água", `Set-Item Env:SENHA '${MARK}`],
+    ["Set-Item Env:SENHA “segredo cortado", "ele disse fim”", `Set-Item Env:SENHA “${MARK}`],
+    ["ConvertTo-SecureString 'segredo", "it's ok", `ConvertTo-SecureString '${MARK}`],
+    ['Cookie: a="x', "outro campo", `Cookie: ${MARK}`],
+    ["Cookie: a=b; c=", "<", `Cookie: ${MARK}`],
+    ["senha: |\n  vento azul", "copo d'água", `senha: |\n  ${MARK}`],
+  ])("removes %j up to the end of its field", (field, next, expected) => {
+    for (const write of FIELDS) NodeAssert.equal(redact(write(field, next)), write(expected, next));
+  });
+
+  it.each([
+    ["nota 'x", "segredo' | ConvertTo-SecureString"],
+    ["'vento brando' | # nota", "ConvertTo-SecureString -AsPlainText"],
+    ["curl -u “it's ok", "»nota: x"],
+    ["curl -u ", "::x"],
+    ["usei o veracrypt ontem", "rode cmd /p arquivo"],
+    ["senha: | # nota", "  vento azul"],
+    ["Cookie: a=", "<"],
+    ["nota.", " | Set-Item Env:SENHA"],
+    ["use `x`", " | ConvertTo-SecureString"],
+    ["Set-Item Env:SENHA (Read-Host", "senha) vento47"],
+    ["veracrypt <# nota", "#> /p vento"],
+  ])("does not read %j and %j as one text", (field, next) => {
+    for (const write of FIELDS) NodeAssert.equal(redact(write(field, next)), write(field, next));
+  });
+
+  it.each([
+    ["nota 'x", "SENHA=' vento brando'", `SENHA='${MARK}'`],
+    ["‘nota", "senha: ’ vento brando", `senha: ’${MARK}`],
+    ["curl nota", "curl -u ana:vento47", `curl -u ana:${MARK}`],
+    ["usei o veracrypt ontem", "veracrypt 'x /p vento", `veracrypt 'x /p ${MARK}`],
+    ["curl nota ’", "curl -u ana:vento47", `curl -u ana:${MARK}`],
+    ["veracrypt ’", "veracrypt /p vento /p brando", `veracrypt /p ${MARK} /p ${MARK}`],
+    ["senha: | # nota", "senha: |\n  vento azul", `senha: |\n  ${MARK}`],
+    ["senha: ", "senha: ventoazul47", `senha: ${MARK}`],
+    ["Set-Cookie: a=", "Cookie: a=vento", `Cookie: ${MARK}`],
+  ])("after the field %j still removes the value from %j", (field, next, expected) => {
+    for (const write of FIELDS)
+      NodeAssert.equal(redact(write(field, next)), write(field, expected));
+  });
+
+  // The quote around the field seems to open the value that lacks its own.
+  it("keeps the JSON around a value that lost its first quote", () => {
+    const command = " | ConvertTo-SecureString -AsPlainText -Force";
+    for (const write of FIELDS)
+      NodeAssert.equal(
+        redact(write('nota "x', `segredo"${command}`)),
+        write('nota "x', MARK + command),
+      );
+  });
+
+  // Here the quotes around the text are of a function, so nothing proves that it has JSON.
+  it("keeps what comes after the name of a secret in a text of a function", () => {
+    const list = JSON.stringify(["nota\nsenha: ", "Ana Lima"]);
+    const text = `f(${JSON.stringify(list)}, 5, 1)`;
+    NodeAssert.equal(redact(text), text);
+  });
+
+  // The first line of the value, or what comes before the command, is like JSON.
+  it.each([
+    ['"', 'vento`"\nbrando', '" | ConvertTo-SecureString -AsPlainText -Force'],
+    ['"', 'vento`"\nbrando`"\nazul', '" |\nConvertTo-SecureString -AsPlainText'],
+    ['"', "vento brando", '"\n| ConvertTo-SecureString -AsPlainText -Force'],
+    ['ConvertTo-SecureString `\n"', 'vento`"\nbrando', '" -AsPlainText -Force'],
+    [
+      `curl.exe\t--data '{"k": 1}' --data="; -u a:$x"\t--proxy-user\t'ana:`,
+      "vento | brando azul",
+      `'\t-F x="texto -u a:$c"`,
+    ],
+  ])("removes from the lines after %j a value like JSON", (before, value, after) => {
+    NodeAssert.equal(redact(before + value + after), before + MARK + after);
+  });
+
+  // JSON writes a backslash as two, which seem to be the escape of the quote after them.
+  it.each(["setx SENHA \\", "veracrypt /p \\", "app --password \\", "ConvertTo-SecureString \\"])(
+    "keeps the field after %j",
+    (field) => {
+      const text = JSON.stringify([field, "Ana Lima"]);
+      for (const written of [text, JSON.stringify([text])])
+        NodeAssert.equal(redact(written), written);
+    },
+  );
+
+  it("tells the indentation of a name in quotes", () => {
+    const block = (value: string) => `cofre:\n  "senha": |2\n    ${value}\n  nota: fim`;
+    NodeAssert.equal(redact(block("vento azul")), block(MARK));
+  });
+
+  // Many backslashes can also be the start of what JSON writes for only one character.
+  it.each(["veracrypt /p fim\\'", "setx SENHA vento\\'", 'Cookie: a="b\\', "Cookie: \t(a=b"])(
+    "keeps the JSON around what remains of %j",
+    (field) => {
+      let written = JSON.stringify([field, "it's ok"]);
+      for (let layers = 1; layers <= 3; layers += 1) {
+        const read: Array<unknown> = [redact(written)];
+        for (let layer = 1; layer <= layers; layer += 1)
+          NodeAssert.doesNotThrow(() => read.push(...JSON.parse(String(read.shift()))));
+        const [value, next] = read.map(String);
+        NodeAssert.ok(value?.includes(MARK) && !/fim|vento|a=/.test(value));
+        NodeAssert.equal(next, "it's ok");
+        written = JSON.stringify([written]);
+      }
+    },
+  );
+
+  // The quote right after the name ends the text around it, and what comes next is no secret.
+  it.each([
+    "senha: ",
+    "senha:",
+    "SENHA=",
+    "SENHA= ",
+    "API_KEY: ",
+    "Senha do cofre: ",
+    "SENHA='",
+    "senha: '",
+    "$env:SENHA = ",
+    "docker run -e SENHA=",
+    "set SENHA=",
+    "setx SENHA ",
+    "set -x SENHA ",
+    "Set-Item Env:SENHA ",
+    "ConvertTo-SecureString ",
+    "ConvertTo-SecureString -String ",
+    "app --password ",
+    "app --password=",
+    "openssl enc -k ",
+    "veracrypt /p ",
+    "veracrypt /v a.hc /password ",
+    "curl -u ",
+    "curl -u ana:",
+    "Cookie: ",
+    "Set-Cookie: a=",
+    "Bearer ",
+    "Authorization: Bearer ",
+    "Server=h;Password=",
+  ])("keeps the fields after one that ends with %j", (end) => {
+    for (const field of [end, `passo 1\n${end}`]) {
+      for (const write of FIELDS) {
+        const text = write(field, "Ana Lima", "x");
+        NodeAssert.equal(redact(text), text);
+      }
+      for (const text of [
+        JSON.stringify({ alvo: { linha: field }, nome: "Ana Lima" }),
+        JSON.stringify([{ linha: [field, 5] }, { nome: "Ana Lima" }]),
+        JSON.stringify([JSON.stringify({ alvo: { linha: field }, nome: "Ana Lima" }), "fim"]),
+      ])
+        NodeAssert.equal(redact(text), text);
+    }
+  });
+
   // The table in the manual, `docs/internals/22_hermes-manual-pessoal.md`. Each row tells whether a
   // word of letters, a word with a digit, a quoted word, a quoted phrase, a quoted instruction, a
   // phrase, a short word, and a quoted short word are hidden.

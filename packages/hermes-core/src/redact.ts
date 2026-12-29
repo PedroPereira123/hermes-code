@@ -44,8 +44,16 @@ interface Quotes {
   readonly stringsAt: (at: number) => number;
   /** How many strings of JSON a position is in, where the text proves it. */
   readonly layersAt: (at: number) => number;
-  /** Where the deepest one of them ends, or 0 when there is none. */
-  readonly endOfLayer: (at: number) => number;
+  /** Where the deepest one that a value is in ends, because no value goes on after it. */
+  readonly limitOf: (start: number) => number;
+  /** The same for any position, even when it is the quote that ends one of them. */
+  readonly endAround: (at: number) => number;
+  /** Whether what comes right before a position closes one of them. */
+  readonly closesLayer: (at: number) => boolean;
+  /** Whether one of them starts at a position, with nothing else on its line to tell that it is. */
+  readonly opensLine: (at: number) => boolean;
+  /** Whether a position is not in the middle of what one of them writes for a character. */
+  readonly isWhole: (at: number) => boolean;
 }
 /**
  * A pattern, or a word that starts as told. A word has no limit, so only a reader that goes once
@@ -116,16 +124,17 @@ const COOKIE_VALUE = /(?:=\\{0,7}"[^"\r\n]*"|(?!\\{1,7}["'`])[^\r\n"'`])+/y;
 /** The whole header goes, because any of its cookies can hold the session. */
 const cookieHeaders: SecretFinder = {
   needed: /cookie/i,
-  *find(text) {
+  *find(text, quotes) {
     const header = /(?:(?<!\w)|(?<=\\[nrt]))(?:Set-)?Cookie\\{0,7}["']?[ \t]*:[ \t]*\\{0,7}["']?/gi;
     const nextPair = forward(text, /=["']?[^\s$<[{;"'`]/g);
     const nextStop = forward(text, /[\r\n"'`]/g);
     while (header.exec(text) !== null) {
       const start = header.lastIndex;
-      if (nextPair(start) >= nextStop(start)) continue;
+      // The quote after `=` can be the one that ends the text around the header.
+      if (nextPair(start) >= Math.min(nextStop(start), quotes.limitOf(start) - 1)) continue;
       COOKIE_VALUE.lastIndex = start;
       COOKIE_VALUE.test(text);
-      header.lastIndex = COOKIE_VALUE.lastIndex;
+      header.lastIndex = Math.min(COOKIE_VALUE.lastIndex, quotes.limitOf(start));
       yield { name: "cookie_header", start, end: header.lastIndex };
     }
   },
@@ -221,11 +230,12 @@ const LAST_QUOTE = /\\{0,7}["'`][ \t]*(?:[,;:)}\]\r\n]|$)/y;
 function quoteReader(
   text: string,
   stringsAt: Quotes["stringsAt"],
-  endOfLayer: Quotes["endOfLayer"],
+  limitOf: Quotes["limitOf"],
 ): QuoteReader {
   // Reading goes on in the same way after the same quote, wherever it began. So what one reading
   // finds answers the ones that reach any of its quotes, and none of them reads a part again.
-  const known: Array<Map<number, Ending>> = [];
+  // The limits differ, but not inside the same string.
+  const inStrings = new Map<number, Array<Map<number, Ending>>>();
 
   const readTo = (
     reach: Reach,
@@ -235,8 +245,12 @@ function quoteReader(
     holder: string,
   ): Ending => {
     const held = "\"'`".indexOf(quote) * 2 + (holder === quote ? 1 : 0);
+    const limit = limitOf(start);
+    let known = inStrings.get(limit);
+    if (known === undefined) inStrings.set(limit, (known = []));
     const endings = (known[held * 8 + layers * 2 + (reach === "line" ? 1 : 0)] ??= new Map());
-    const read = (at: number) => characterAt(text, at, layers, holder, reach);
+    const read = (at: number) =>
+      at < limit ? characterAt(text, at, layers, holder, reach) : { char: "", next: limit };
     let ending = endings.get(start);
     if (ending !== undefined) return ending;
     const passed = [start];
@@ -255,8 +269,10 @@ function quoteReader(
       }
       const { char, next } = read(at);
       if (char === "") {
-        const isHeld = holder === quote && at < text.length && !"\r\n".includes(text.charAt(at));
-        ending = { isClosed: isHeld, at: isHeld ? at : -1, opening: -1, before: -1 };
+        const stop = Math.min(at, limit);
+        const isHeld =
+          holder === quote && stop < text.length && !"\r\n".includes(text.charAt(stop));
+        ending = { isClosed: isHeld, at: isHeld ? stop : -1, opening: -1, before: -1 };
         break;
       }
       if (char !== quote) {
@@ -350,8 +366,8 @@ function quoteReader(
   });
   /** Where a value ends when nothing tells it, so that what comes after the text around it stays. */
   const endInDoubt = (start: number, quote: string, layers: number): number => {
-    const known = endOfLayer(start);
-    if (known > 0) return known;
+    const limit = limitOf(start);
+    if (limit < Infinity) return limit;
     let end = nextLineEnd(start);
     // JSON does not escape the other quotes, so the text around these can be at any depth.
     for (const [depth, nextEnd] of nextFieldEnds.entries())
@@ -398,17 +414,21 @@ const PROMPT = /(?:-p|-Prompt|Read-Host|(?:input|prompt)\()[ \t]*$/i;
  * Where the text after each closing quote starts, on lines where the quotes come in pairs. The
  * first of a pair comes after a space or a sign, and the second one before one.
  */
-function closingQuotes(text: string): ReadonlySet<number> {
+function closingQuotes(text: string, endAround: Quotes["endAround"]): ReadonlySet<number> {
   const closing = new Set<number>();
-  // Whether the first quote of a pair opens a text, by the way it is written.
-  const open = new Map<string, boolean>();
+  // Whether the first quote of a pair opens a text, by the way it is written. No pair starts in a
+  // string of JSON and ends in another one.
+  const inStrings = new Map<number, Map<string, boolean>>();
   let lineStart = 0;
   let isPrompt = false;
   for (const match of text.matchAll(/\\+(?:["'`]|n)?|["'`\r\n]/g)) {
     const [found] = match;
     const end = match.index + found.length;
+    const limit = endAround(match.index);
+    const open = inStrings.get(limit) ?? new Map<string, boolean>();
+    inStrings.set(limit, open);
     if (/[\r\n]/.test(found)) {
-      open.clear();
+      inStrings.clear();
       isPrompt = false;
       lineStart = end;
     } else if (found.endsWith("n") && !isPrompt) {
@@ -448,16 +468,19 @@ const CURVED: Readonly<Record<string, string>> = {
  * Where each curved quote closes. They come in pairs, and a value can have pairs inside it. One
  * that closes a pair maps to itself, because no value starts there.
  */
-function curvedPairs(text: string): ReadonlyMap<number, number> {
+function curvedPairs(text: string, endAround: Quotes["endAround"]): ReadonlyMap<number, number> {
   const pairs = new Map<number, number>();
-  let open: Array<{ readonly at: number; readonly quote: string }> = [];
+  // As above, no pair starts in a string of JSON and ends in another one.
+  const inStrings = new Map<number, Array<{ readonly at: number; readonly quote: string }>>();
   // An apostrophe has a letter on both sides. An empty line ends every value.
   const curved = /[“”„‘‚‛«»‹›]|(?<![\p{L}\p{N}](?=’\p{L}))’|\r?\n[ \t]*\r?\n/gu;
   for (const { 0: quote, index: at } of text.matchAll(curved)) {
     if (/\n/.test(quote)) {
-      open = [];
+      inStrings.clear();
       continue;
     }
+    const limit = endAround(at);
+    let open = inStrings.get(limit) ?? [];
     const opens =
       /[“‘]/.test(quote) && /^(?:^|[\s([{:=])[“‘][\p{L}\p{N}[]/u.test(text.slice(at - 1, at + 2));
     const last = opens ? -1 : open.findLastIndex((other) => CURVED[quote]?.includes(other.quote));
@@ -468,6 +491,7 @@ function curvedPairs(text: string): ReadonlyMap<number, number> {
       open = /[’‛]/.test(open[last]?.quote ?? "") ? open.toSpliced(last, 1) : open.slice(0, last);
     } else if (/[“„‘‚‛«‹]/.test(quote) || /^[^\p{L}\p{N}]?’/u.test(text.slice(at - 1, at + 1)))
       open = [...open.slice(-8), { at, quote }];
+    inStrings.set(limit, open);
   }
   return pairs;
 }
@@ -560,30 +584,46 @@ function isAfterGrave(text: string, from: number, at: number): boolean {
 function quotesOf(text: string): Quotes {
   const isInString = stringReader(text);
   const stringsAt = depthReader(text);
-  const { layersAt, endOfLayer } = layerReader(text);
-  const endOfStraight = quoteReader(text, stringsAt, endOfLayer);
+  const { layersAt, limitOf, endAround, closesLayer, opensLine, isWhole } = layerReader(text);
+  const endOfStraight = quoteReader(text, stringsAt, limitOf);
   const nextLineEnd = forward(text, /[\r\n]/g);
   let closing: ReadonlySet<number> | undefined;
   let pairs: ReadonlyMap<number, number> | undefined;
   const endOfCurved = (start: number, quote: string) => {
     const at = text.lastIndexOf(quote, start - 1);
-    const end = (pairs ??= curvedPairs(text)).get(at) ?? nextLineEnd(start);
+    const limit = limitOf(start);
+    const end = (pairs ??= curvedPairs(text, endAround)).get(at) ?? limit;
     // One that closes a pair can only open a value when the value is right after it.
-    return end === at && /\S/.test(text.charAt(start)) && !/[),;.\]]/.test(text.charAt(start))
-      ? nextLineEnd(start)
-      : end;
+    const isOpening =
+      end === at && /\S/.test(text.charAt(start)) && !/[),;.\]]/.test(text.charAt(start));
+    return isOpening || end >= limit ? Math.min(nextLineEnd(start), limit) : end;
   };
+  /**
+   * Nothing closes a value when only a quote after the text around it does. The first line of a
+   * value of PowerShell can also be like a string of JSON.
+   */
+  const within =
+    (read: QuoteReader): QuoteReader =>
+    (start, quote, slashes) => {
+      const end = read(start, quote, slashes);
+      return end > limitOf(start) && !opensLine(start) ? -1 : end;
+    };
   return {
     isInString,
     stringsAt,
     layersAt,
-    endOfLayer,
+    limitOf,
+    endAround,
     endOf: (start, quote, slashes) =>
       /["'`]/.test(quote) ? endOfStraight(start, quote, slashes) : endOfCurved(start, quote),
-    endInPowerShell: powerShellReader(text),
-    endOfMixed: mixedReader(text),
+    endInPowerShell: within(powerShellReader(text)),
+    endOfMixed: within(mixedReader(text)),
     blockAt: blockReader(text),
-    closesText: (start) => (closing ??= closingQuotes(text)).has(start),
+    closesLayer,
+    opensLine,
+    isWhole,
+    closesText: (start) =>
+      closesLayer(start) || (closing ??= closingQuotes(text, endAround)).has(start),
     endOfBare: bareReader(text, isInString),
   };
 }
@@ -701,6 +741,7 @@ const argument = (
   before: RegExp,
   bare: Bare,
   shortest = 1,
+  isInOneText = false,
 ): SecretFinder => ({
   needed,
   *find(text, quotes) {
@@ -709,6 +750,11 @@ const argument = (
     const nextSpace = forward(text, /\s/g);
     let hidden = 0;
     for (let match = announced.exec(text); match !== null; match = announced.exec(text)) {
+      const limit = isInOneText ? quotes.limitOf(match.index) : Infinity;
+      if (limit < announced.lastIndex) {
+        announced.lastIndex = limit;
+        continue;
+      }
       const value = valueAfter(text, quotes, match, bare);
       if (value === null) continue;
       const { start, end } = value;
@@ -737,13 +783,17 @@ function valueAfter(text: string, quotes: Quotes, match: RegExpExecArray, bare: 
     if (quotes.closesText(start)) return null;
   }
   if (isPlaceholder(text, start, slashes.length)) return null;
+  // The quote opened before the name, so there can be only blanks after it.
+  const isOpen = opening === null && quote !== undefined;
   const isBare = quote === undefined;
   const end =
     quote === undefined
       ? quotes.endOfBare(start, bare)
       : quotes.endOf(start, quote, slashes.length);
+  if (isOpen && startsAt(text, BLANKS, start) && BLANKS.lastIndex >= end) return null;
   return end > start ? { start, end, isBare } : null;
 }
+const BLANKS = /[ \t]*/y;
 const WORD: Bare = { starts: /\S/y, needsDigit: false };
 
 /** In a string, a tab and the quote after it, with as many backslashes as the string needs. */
@@ -851,8 +901,18 @@ function placesIn(written: string, length: number): Uint32Array {
  * read, and is where JSON has a string, or is a whole line. Quotes alone prove nothing, because a
  * person writes them too.
  */
-function layerReader(text: string): Pick<Quotes, "layersAt" | "endOfLayer"> {
-  let known: { readonly layers: Uint8Array; readonly ends: Uint32Array } | undefined;
+function layerReader(
+  text: string,
+): Pick<Quotes, "layersAt" | "limitOf" | "endAround" | "closesLayer" | "opensLine" | "isWhole"> {
+  let known:
+    | {
+        readonly layers: Uint8Array;
+        readonly ends: Uint32Array;
+        readonly closing: Set<number>;
+        readonly lines: Set<number>;
+        readonly parts: Uint8Array;
+      }
+    | undefined;
   const isJson = (value: string): boolean => {
     try {
       JSON.parse(value);
@@ -863,27 +923,25 @@ function layerReader(text: string): Pick<Quotes, "layersAt" | "endOfLayer"> {
   };
   /** Marks a string, and the ones in it when it holds JSON. `placeOf` tells where each part is. */
   const fill = (
-    { layers, ends }: NonNullable<typeof known>,
+    found: NonNullable<typeof known>,
     written: string,
     placeOf: (at: number) => number,
     layer: number,
   ): void => {
     const last = placeOf(written.length);
-    layers.fill(layer, placeOf(0), last);
-    ends.fill(last, placeOf(0), last);
-    if (layer === LINE_ENDS.length - 1) return;
+    found.layers.fill(layer, placeOf(0), last);
+    found.ends.fill(last, placeOf(0), last);
     const value: string = JSON.parse(`"${written}"`);
-    if (!/^\s*["[{]/.test(value) || !isJson(value)) return;
     const places = placesIn(written, value.length);
+    found.parts.fill(1, placeOf(0), last);
+    for (const place of places) found.parts[placeOf(place)] = 0;
+    if (layer === LINE_ENDS.length - 1 || !/^\s*["[{]/.test(value) || !isJson(value)) return;
     for (let from = value.indexOf('"'); from >= 0;) {
       const start = from + 1;
       const end = endOfString(value, start);
-      fill(
-        { layers, ends },
-        value.slice(start, end),
-        (at) => placeOf(places[start + at] ?? 0),
-        layer + 1,
-      );
+      const place = (at: number): number => placeOf(places[start + at] ?? 0);
+      fill(found, value.slice(start, end), place, layer + 1);
+      found.closing.add(place(end + 1 - start));
       from = value.indexOf('"', end + 1);
     }
   };
@@ -894,6 +952,9 @@ function layerReader(text: string): Pick<Quotes, "layersAt" | "endOfLayer"> {
     const found = {
       layers: new Uint8Array(text.length + 1),
       ends: new Uint32Array(text.length + 1),
+      closing: new Set<number>(),
+      lines: new Set<number>(),
+      parts: new Uint8Array(text.length + 1),
     };
     const words = new RegExp(JSON_WORD);
     const open: Array<string> = [];
@@ -924,9 +985,11 @@ function layerReader(text: string): Pick<Quotes, "layersAt" | "endOfLayer"> {
           const isLine = isFirst && /^[\r\n]?$/.test(text.charAt(nextMark(end + 1)));
           if (takesName && after === ":") last = "name";
           else if (isLine || (takesValue && /^[,}\]]?$/.test(after))) last = "value";
-          if (last !== "" && isJson(text.slice(index, end + 1)))
+          if (last !== "" && isJson(text.slice(index, end + 1))) {
             fill(found, text.slice(index + 1, end), place, 1);
-          else last = "";
+            found.closing.add(end + 1);
+            if (last === "value" && !takesValue) found.lines.add(index + 1);
+          } else last = "";
           if (last === "name" && around === "") open.push("{");
           if (last === "value" && !takesValue) open.length = 0;
         } else if (takesValue && before !== "[") {
@@ -959,7 +1022,15 @@ function layerReader(text: string): Pick<Quotes, "layersAt" | "endOfLayer"> {
   };
   return {
     layersAt: (at) => (known ??= read()).layers[at] ?? 0,
-    endOfLayer: (at) => (known ??= read()).ends[at] ?? 0,
+    limitOf: (start) => {
+      const { ends } = (known ??= read());
+      // A quote that opens a value can be the last character of the text around it.
+      return ends[start - 1] === start ? start : ends[start] || Infinity;
+    },
+    endAround: (at) => (known ??= read()).ends[at] || Infinity,
+    closesLayer: (at) => (known ??= read()).closing.has(at),
+    opensLine: (at) => (known ??= read()).lines.has(at),
+    isWhole: (at) => (known ??= read()).parts[at] !== 1,
   };
 }
 
@@ -1230,7 +1301,7 @@ const powerShellBlocks: SecretFinder = {
 /** A block of YAML has the empty lines and the ones that are as far in as its first one. */
 const yamlBlocks: SecretFinder = {
   needed: SOME_SECRET,
-  *find(text) {
+  *find(text, quotes) {
     if (!/[|>]/.test(text)) return;
     const header = new RegExp(
       `(?<![\\w$.-])${VARIABLE}${QUOTE_OF_NAME}:[ \\t]{1,8}(?:[!&][\\w!-]{1,40}[ \\t]{1,8}){0,2}` +
@@ -1238,9 +1309,19 @@ const yamlBlocks: SecretFinder = {
       "gi",
     );
     for (let match = header.exec(text); match !== null; match = header.exec(text)) {
+      const limit = quotes.limitOf(match.index);
+      const isInOneText = limit >= header.lastIndex;
+      // The comment can have the quote that ends the text around it. The name can have its own.
+      if (!isInOneText && match.index + match[0].search(/[|>]/) < limit) {
+        header.lastIndex = limit;
+        continue;
+      }
       const [, digit = "", lineEnd = ""] = match;
       const before = text.slice(Math.max(0, match.index - 80), match.index);
-      const column = /([ \t-]*)(?:\\{0,7}["'])?$/.exec(before)?.[1]?.length ?? 0;
+      // What comes before a string of JSON is not a part of the first line in it.
+      const isFirst = isInOneText && limit !== quotes.endAround(match.index - 1);
+      const indentation = isFirst ? null : /([ \t-]*)(?:\\{0,7}["'])?$/.exec(before);
+      const column = indentation?.[1]?.length ?? 0;
       let indent = digit === "" ? undefined : column + Number(digit);
       let start: number | undefined;
       let end = header.lastIndex;
@@ -1413,7 +1494,8 @@ function commandReader(
     let word: Argument | undefined;
     let isPlainText = false;
     // No command has so many arguments, and the bound keeps a line of commands from being read again.
-    for (let count = 0; count < 40 && !startsAt(text, another, at); count += 1) {
+    const limit = quotes.limitOf(from);
+    for (let count = 0; count < 40 && at < limit && !startsAt(text, another, at); count += 1) {
       if (startsAt(text, PARENTHESIS, at)) {
         at = PARENTHESIS.lastIndex;
         isInParentheses = true;
@@ -1424,7 +1506,9 @@ function commandReader(
       const block = quotes.blockAt(at);
       OPENING.lastIndex = at;
       const [, slashes = "", quote] = OPENING.exec(text) ?? [];
-      // After the value, this can be the quote that ends the text around the command.
+      // A backslash before the quote that ends the text around the command is a word.
+      if (quote !== undefined && quotes.closesLayer(OPENING.lastIndex)) break;
+      // After the value, this can be that quote too.
       const isLast = hasValue && quote !== undefined;
       if (isLast && (quotes.closesText(OPENING.lastIndex) || startsAt(text, NEXT_FIELD, at))) break;
       if (startsAt(text, OPTION, at)) {
@@ -1604,12 +1688,14 @@ const optionValues = (
     let hidden = 0;
     while (head.exec(text) !== null) {
       let at = head.lastIndex;
+      const limit = quotes.limitOf(at);
       for (let next = gap(at); next > at; next = gap(at)) {
         at = next;
         if (startsAt(text, NEXT_COMMAND, at)) break;
         announced.lastIndex = at;
         const match = announced.exec(text);
-        const value = match === null ? null : valueAfter(text, quotes, match, WORD);
+        const isInOneText = announced.lastIndex <= limit;
+        const value = match === null || !isInOneText ? null : valueAfter(text, quotes, match, WORD);
         if (value !== null) {
           if (!value.isBare) yield { name, start: value.start, end: value.end };
           // As above.
@@ -1633,7 +1719,7 @@ const optionValues = (
         }
         at = endOfWord(text, quotes, at);
       }
-      head.lastIndex = Math.max(head.lastIndex, at);
+      head.lastIndex = Math.max(head.lastIndex, Math.min(at, limit));
     }
   },
 });
@@ -1660,7 +1746,7 @@ function* pipedSpans(
     const [, slashes = "", quote = ""] = match;
     const block = quotes.blockAt(match.index);
     const start = block?.start ?? opening.lastIndex;
-    if (isPlaceholder(text, start, slashes.length)) continue;
+    if (isPlaceholder(text, start, slashes.length) || quotes.closesLayer(start)) continue;
     if (block !== null) {
       if (piped.has(block.next)) yield { name: "command_password", start, end: block.end };
       continue;
@@ -1708,7 +1794,7 @@ const pipedValues: SecretFinder = {
       // `& "ConvertTo-SecureString"`
       PIPED_COMMAND.lastIndex = /[&.]/.test(text.charAt(first)) ? afterPipe(first + 1) : first;
       const command = PIPED_COMMAND.exec(text);
-      if (command === null) continue;
+      if (command === null || command.index > quotes.endAround(index)) continue;
       const isSecret = command[1] === undefined || valuesAt(PIPED_COMMAND.lastIndex) !== null;
       if (isSecret) (isSure ? piped : doubtful).add(end);
     }
@@ -1860,6 +1946,8 @@ const COMMANDS: ReadonlyArray<SecretFinder> = [
       "gi",
     ),
     WORD,
+    1,
+    true,
   ),
   optionValues("volume_password", VERACRYPT, "veracrypt", VOLUME_PASSWORD),
   argument(
@@ -1870,6 +1958,8 @@ const COMMANDS: ReadonlyArray<SecretFinder> = [
       "gi",
     ),
     WORD,
+    1,
+    true,
   ),
   optionValues("command_password", /curl/i, "curl", CURL_OPTION + CURL_USER),
 ];
@@ -2040,7 +2130,13 @@ function* spansIn(text: string, finders: ReadonlyArray<SecretFinder>): Iterable<
   for (const finder of finders) {
     const isCommand = COMMAND_FINDERS.has(finder);
     const reading = isCommand ? typed : text;
-    if (isNeeded(finder, reading)) yield* finder.find(reading, isCommand ? typedQuotes : quotes);
+    if (!isNeeded(finder, reading)) continue;
+    for (const { name, start, end } of finder.find(reading, isCommand ? typedQuotes : quotes)) {
+      let [from, to] = [start, end];
+      while (!quotes.isWhole(from)) from -= 1;
+      while (!quotes.isWhole(to)) to += 1;
+      yield { name, start: from, end: to };
+    }
   }
 }
 

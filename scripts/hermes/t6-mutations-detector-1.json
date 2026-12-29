@@ -314,8 +314,246 @@
       "id": "t6-redact-curved-quotes-without-pairs",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(pairs ??= curvedPairs(text)).get(at) ?? nextLineEnd(start)",
-      "replace": "nextLineEnd(start)"
+      "find": "(pairs ??= curvedPairs(text, endAround)).get(at) ?? limit;",
+      "replace": "Math.min(nextLineEnd(start), limit);"
+    },
+    {
+      "id": "t6-redact-json-inside-json-not-read",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (layer === LINE_ENDS.length - 1 || !/^\\s*[\"[{]/.test(value) || !isJson(value)) return;",
+      "replace": "return;"
+    },
+    {
+      "id": "t6-redact-end-of-a-value-in-doubt-by-quotes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "    if (limit < Infinity) return limit;\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-field-that-the-next-one-closes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "at < limit ? characterAt(text, at, layers, holder, reach) : { char: \"\", next: limit };",
+      "replace": "characterAt(text, at, layers, holder, reach);"
+    },
+    {
+      "id": "t6-redact-field-that-the-next-one-closes-in-powershell",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "return end > limitOf(start) && !opensLine(start) ? -1 : end;",
+      "replace": "return end;"
+    },
+    {
+      "id": "t6-redact-field-with-a-curved-quote-to-the-end-of-the-line",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "Math.min(nextLineEnd(start), limit) : end;",
+      "replace": "nextLineEnd(start) : end;"
+    },
+    {
+      "id": "t6-redact-field-with-a-curved-quote-closed-by-the-next-one",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "isOpening || end >= limit ?",
+      "replace": "isOpening ?"
+    },
+    {
+      "id": "t6-redact-field-with-the-quotes-of-the-one-before",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const limit = endAround(match.index);\n    const open",
+      "replace": "const limit = 0;\n    const open"
+    },
+    {
+      "id": "t6-redact-field-with-the-quote-that-ends-it",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "closingQuotes(text, endAround)",
+      "replace": "closingQuotes(text, limitOf)"
+    },
+    {
+      "id": "t6-redact-field-piped-from-the-line-before",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "command.index > quotes.endAround(index)",
+      "replace": "command.index > quotes.limitOf(index)"
+    },
+    {
+      "id": "t6-redact-value-whose-first-line-is-like-json",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "end > limitOf(start) && !opensLine(start) ?",
+      "replace": "end > limitOf(start) ?"
+    },
+    {
+      "id": "t6-redact-value-of-a-list-like-a-line",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (last === \"value\" && !takesValue) found.lines",
+      "replace": "if (last === \"value\") found.lines"
+    },
+    {
+      "id": "t6-redact-field-with-the-curved-quotes-of-the-one-before",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const limit = endAround(at);\n    let open",
+      "replace": "const limit = 0;\n    let open"
+    },
+    {
+      "id": "t6-redact-field-that-ends-at-the-quote-of-the-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "return ends[start - 1] === start ? start : ends[start] || Infinity;",
+      "replace": "return ends[start] || Infinity;"
+    },
+    {
+      "id": "t6-redact-field-whose-end-opens-a-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "closesLayer(start) || (closing",
+      "replace": "(closing"
+    },
+    {
+      "id": "t6-redact-field-with-a-cookie-that-goes-on",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "Math.min(COOKIE_VALUE.lastIndex, quotes.limitOf(start));",
+      "replace": "COOKIE_VALUE.lastIndex;"
+    },
+    {
+      "id": "t6-redact-field-with-a-cookie-without-a-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "Math.min(nextStop(start), quotes.limitOf(start) - 1)",
+      "replace": "nextStop(start)"
+    },
+    {
+      "id": "t6-redact-field-with-only-the-command",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const limit = isInOneText ? quotes.limitOf(match.index) : Infinity;",
+      "replace": "const limit = Infinity;"
+    },
+    {
+      "id": "t6-redact-field-after-one-with-only-the-command",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "        announced.lastIndex = limit;\n        continue;",
+      "replace": "        continue;"
+    },
+    {
+      "id": "t6-redact-field-with-only-the-command-and-its-option",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "match === null || !isInOneText ? null",
+      "replace": "match === null ? null"
+    },
+    {
+      "id": "t6-redact-field-with-blanks-as-the-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "  if (isOpen && startsAt(text, BLANKS, start) && BLANKS.lastIndex >= end) return null;\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-field-with-a-part-of-an-escape",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "    found.parts.fill(1, placeOf(0), last);\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-field-with-the-start-of-an-escape",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "      while (!quotes.isWhole(from)) from -= 1;\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-field-with-the-end-of-an-escape",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "      while (!quotes.isWhole(to)) to += 1;\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-field-inside-json-without-its-end",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "      found.closing.add(place(end + 1 - start));\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-field-without-its-end",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "            found.closing.add(end + 1);\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-field-with-a-comment-that-goes-on",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (!isInOneText && match.index + match[0].search(/[|>]/) < limit) {",
+      "replace": "if (match.index < 0) {"
+    },
+    {
+      "id": "t6-redact-field-after-one-with-a-comment",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "        header.lastIndex = limit;\n        continue;",
+      "replace": "        continue;"
+    },
+    {
+      "id": "t6-redact-field-with-the-indentation-of-json",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const isFirst = isInOneText && limit !== quotes.endAround(match.index - 1);",
+      "replace": "const isFirst = false;"
+    },
+    {
+      "id": "t6-redact-field-with-the-indentation-of-a-name",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "isFirst = isInOneText && limit !==",
+      "replace": "isFirst = limit !=="
+    },
+    {
+      "id": "t6-redact-field-whose-end-is-an-argument",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "count < 40 && at < limit && !startsAt",
+      "replace": "count < 40 && !startsAt"
+    },
+    {
+      "id": "t6-redact-field-whose-end-comes-after-a-backslash",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "      if (quote !== undefined && quotes.closesLayer(OPENING.lastIndex)) break;\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-field-after-one-with-an-open-quote",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "Math.max(head.lastIndex, Math.min(at, limit));",
+      "replace": "Math.max(head.lastIndex, at);"
+    },
+    {
+      "id": "t6-redact-field-whose-end-opens-what-is-piped",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": " || quotes.closesLayer(start)) continue;",
+      "replace": ") continue;"
+    },
+    {
+      "id": "t6-redact-field-piped-to-the-next-one",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": " || command.index > quotes.endAround(index)) continue;",
+      "replace": ") continue;"
     },
     {
       "id": "t6-redact-command-with-curved-quotes",
@@ -948,20 +1186,6 @@
       "replace": "[}\\\\]](?:[\\\\s,}\\\\]\"\\\\\\\\]|$)|$)`"
     },
     {
-      "id": "t6-redact-json-inside-json-without-proof",
-      "target": "packages/hermes-core/src/redact.ts",
-      "suite": "detector",
-      "find": " || !isJson(value)) return;",
-      "replace": ") return;"
-    },
-    {
-      "id": "t6-redact-json-inside-json-not-read",
-      "target": "packages/hermes-core/src/redact.ts",
-      "suite": "detector",
-      "find": "if (!/^\\s*[\"[{]/.test(value) || !isJson(value)) return;",
-      "replace": "return;"
-    },
-    {
       "id": "t6-redact-json-inside-json-only-as-an-object",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
@@ -1120,13 +1344,6 @@
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
       "find": "if (found[0].length % 2 === 1 && text.charAt(stop.lastIndex) === '\"') stop.lastIndex += 1;",
-      "replace": ""
-    },
-    {
-      "id": "t6-redact-end-of-a-value-in-doubt-by-quotes",
-      "target": "packages/hermes-core/src/redact.ts",
-      "suite": "detector",
-      "find": "    if (known > 0) return known;\n",
       "replace": ""
     },
     {
