@@ -1557,7 +1557,8 @@ describe("secret patterns added in T6", () => {
       ...inJson.map((text) => JSON.stringify(["Ana", text], null, 2)),
       ...inJson.map((nota) => JSON.stringify({ nota })),
       "x senha: 123456\\' y",
-      ...['{"a" : "senha: 1234567\\""}', '{"a"\n: "senha: 123456\\\\"}'],
+      '{"a" : "senha: 1234567\\""}',
+      '{"a"\n: "senha: 123456\\\\"}',
     ];
     for (const text of texts) {
       const code = `f(${JSON.stringify(text)}, 5)`;
