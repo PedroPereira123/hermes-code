@@ -1408,6 +1408,48 @@ describe("secret patterns added in T6", () => {
     },
   );
 
+  // The backslashes that JSON needs for a quote are not a part of the value, so they do not count.
+  it.each([
+    "senha: 1234567",
+    'senha: "1234567"',
+    'rode "senha: 1234567" ok',
+    'token="1234567"',
+    '"senha":"1234567"',
+    "'senha: 12345\\'",
+    'x "senha: 12345\\" y',
+    "app --password=1234567",
+    "t3_session=1234567",
+    "senha: 12345\\",
+  ])("keeps in JSON the short value of %j", (field) => {
+    NodeAssert.equal(redact(field), field);
+    for (const write of FIELDS)
+      NodeAssert.equal(redact(write(field, "Ana Lima")), write(field, "Ana Lima"));
+    const code = `f(${JSON.stringify(field)}, 5)`;
+    NodeAssert.equal(redact(code), code);
+  });
+
+  // In code, nothing proves how many strings the value is in.
+  it.each([
+    ["senha: vento47\\", "senha: 1234567"],
+    ["senha: vento47\\", "senha: abc12\\"],
+    ['token="vento47\\"', 'token="1234567"'],
+    ["token='vento47\\'", "token='1234567'"],
+  ])("tells in code the length of %j from the one of %j", (long, short) => {
+    const inCode = [
+      (value: string) => `f(${JSON.stringify(value)}, 5)`,
+      (value: string) => `f(${JSON.stringify(JSON.stringify([value, "Ana Lima"]))}, 5)`,
+    ];
+    for (const write of inCode) {
+      NodeAssert.ok(!redact(write(long)).includes("vento47"), write(long));
+      NodeAssert.equal(redact(write(short)), write(short));
+    }
+  });
+
+  it("tells the length of a quoted value from its last quote", () => {
+    NodeAssert.equal(redact('API_KEY += "ab;cdefg"'), `API_KEY += "${MARK}"`);
+    NodeAssert.equal(redact('API_KEY += "ab;cde"'), 'API_KEY += "ab;cde"');
+  });
+
   // The quote around the field seems to open the value that lacks its own.
   it("keeps the JSON around a value that lost its first quote", () => {
     const command = " | ConvertTo-SecureString -AsPlainText -Force";
@@ -1460,8 +1502,11 @@ describe("secret patterns added in T6", () => {
   it("removes a password in quotes before a colon, which is no name of a field", () => {
     const text = (value: string) => `rode app --password "${value}": depois veja, "nome" : 5`;
     NodeAssert.equal(redact(text("laranja47")), text(MARK));
-    const object = '{"comando":"app --password" , "nome" : "Ana Lima"}';
-    NodeAssert.equal(redact(object), object);
+    for (const blank of ["", " ", "\t", "\n", "\r\n  "]) {
+      const object = `{"comando":"app --password",${blank}"nome"${blank}:${blank}"Ana Lima"}`;
+      for (const text of [object, JSON.stringify(object), JSON.stringify([JSON.stringify(object)])])
+        NodeAssert.equal(redact(text), text);
+    }
   });
 
   it("removes a whole password that has a sign after what looks like a tab", () => {

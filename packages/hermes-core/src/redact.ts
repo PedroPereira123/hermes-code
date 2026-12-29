@@ -678,10 +678,22 @@ const assignments: SecretFinder = {
       if (quote !== undefined && quotes.closesText(start)) return null;
       const wordEnd = nextEnd(start);
       const limit = quotes.limitOf(start);
-      // The escape of the quote that ends the text around the value is not a part of it, but nothing
-      // tells it from a value that ends with a backslash, so it counts in the length.
-      const isQuote = wordEnd < limit && /["'`]/.test(text.charAt(wordEnd));
-      const word = isQuote ? withoutEscape(wordEnd) : Math.min(wordEnd, limit);
+      const after = wordEnd < limit ? text.charAt(wordEnd) : "";
+      const word = /["'`]/.test(after) ? withoutEscape(wordEnd) : Math.min(wordEnd, limit);
+      // The value can end with a backslash. The ones that the quote after it needs do not count.
+      const lengthOfWord = (): number => {
+        const last = Math.min(wordEnd, limit);
+        const first = withoutEscape(last);
+        const run = last - first;
+        const layers = quotes.layersAt(start);
+        let own = run;
+        if (layers > 0) own = (after === '"' ? run - 2 ** layers + 1 : run) / 2 ** layers;
+        else if (after === quote) own = (run - slashes.length) / (slashes.length + 1);
+        // Nothing tells how deep this string is, but only a quote has one, three, or seven of them.
+        else if (quotes.isInString(start))
+          own = after === '"' && [1, 3, 7].includes(run) ? 0 : Math.min(run, 1);
+        return first - start + Math.max(0, Math.ceil(own));
+      };
       const announces = SECRET_KEY.test(key) || ENVIRONMENT_KEYWORD.test(key);
       const quoted =
         quote === undefined || !announces ? undefined : quotes.endOf(start, quote, slashes.length);
@@ -693,7 +705,7 @@ const assignments: SecretFinder = {
       // A quoted value without spaces is data up to its quote. One with spaces is a phrase.
       const isWhole = closing !== undefined && blank >= closing;
       const end = isWhole ? Math.max(word, closing) : word;
-      const long = end > start && Math.max(end, wordEnd) - start >= SHORTEST_VALUE;
+      const long = end > start && lengthOfWord() >= SHORTEST_VALUE;
       const compared = first === "=" || first === ">";
       const isCall = startsAt(text, CALL, start);
       const readsEnvironment = quote === undefined && startsAt(text, ENVIRONMENT_READ, start);
@@ -801,7 +813,7 @@ const argument = (
 
 /** What comes between two items of a list, such as an option and its value. */
 const AFTER_COMMA = /["'][^"']*,[^"']*$/;
-const END_OF_NAME = /\\{0,7}["'][ \t]*:/y;
+const END_OF_NAME = /\\{0,7}["'](?:\s|\\{1,7}[nrt])*:/y;
 
 function valueAfter(text: string, quotes: Quotes, match: RegExpExecArray, bare: Bare) {
   let start = match.index + match[0].length;
@@ -944,7 +956,6 @@ function layerReader(
   };
   /** The value of a string of JSON. Most of them are written as they are, so few need the parser. */
   const valueOf = (written: string): string | undefined => {
-    // oxlint-disable-next-line no-control-regex -- JSON has no such character in a string.
     if (!/[\\\u0000-\u001f]/.test(written)) return written;
     const value = parse(`"${written}"`);
     return typeof value === "string" ? value : undefined;
