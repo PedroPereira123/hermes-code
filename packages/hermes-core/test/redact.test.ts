@@ -293,6 +293,16 @@ describe("secret patterns added in T6", () => {
       `senha: "a\nsenha: "${MARK}"`,
     ],
     [
+      "a phrase in JSON after a line with one quote",
+      JSON.stringify({ l: 'senha: “violeta "firme vento”\nsenha: ";azul firme"\nfim' }),
+      JSON.stringify({ l: `senha: “${MARK}”\nsenha: "${MARK}"\nfim` }),
+    ],
+    [
+      "a phrase in JSON inside JSON after a line with one quote",
+      JSON.stringify(JSON.stringify('senha: “violeta "firme vento”\nsenha: ";azul firme"')),
+      JSON.stringify(JSON.stringify(`senha: “${MARK}”\nsenha: "${MARK}"`)),
+    ],
+    [
       "a phrase after a cut phrase",
       'senha: "vento brando az\nveracrypt /p "laranja firme" /q',
       `senha: "${MARK}\nveracrypt /p "${MARK}" /q`,
@@ -1232,6 +1242,8 @@ describe("secret patterns added in T6", () => {
     ["{ API_KEY_PROD: ", "HQ9_TOKEN_2026", " }"],
     ["TOKEN_ENV: ", "HQ9_VENTO_2026\\foo", ""],
     ["TOKEN_ENV: ", "vento_2026", ""],
+    ["TOKEN_ENV: ", "HQ9_VENTO_2026\\nfoo", ""],
+    ['{"linha":"TOKEN_ENV: ', "HQ9_VENTO_2026\\\\nfoo", '"}'],
   ])("removes after %j what only looks like the name of a variable", (before, secret, after) => {
     NodeAssert.equal(redact(before + secret + after), before + MARK + after);
   });
@@ -1335,7 +1347,15 @@ describe("secret patterns added in T6", () => {
     JSON.stringify({ linha: "A senha vence em: 28/12/2026\nTrocar antes", nome: "Ana Lima" }),
     "piConfig = {\n  TOKEN_ENV: T3_MCP_BEARER_ENV,\n  MODO: 1 };",
     JSON.stringify({ linha: "TOKEN_ENV: T3_MCP_BEARER_ENV" }),
+    JSON.stringify({ linha: "TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1" }),
+    JSON.stringify({ linha: "TOKEN_ENV: T3_MCP_BEARER_ENV\r\nMODO: 1" }),
+    JSON.stringify({ linha: "TOKEN_ENV: T3_MCP_BEARER_ENV\tMODO: 1" }),
+    JSON.stringify(JSON.stringify({ nota: "passo 1\nsenha: ", nome: "Ana Lima" })),
+    JSON.stringify(JSON.stringify(JSON.stringify({ nota: "passo 1\nsenha: ", nome: "Ana" }))),
+    JSON.stringify(JSON.stringify({ linha: "TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1" })),
     "Regras de senha da empresa: https://x.test/v2/regras",
+    "Regras de senha da empresa: HTTPS://x.test/v2/regras",
+    "Regras de senha da empresa: https://[2001:db8::1]/v2/regras",
     "**Senha:** laranja firme",
     "items.map((password) => sha256sum(password))",
     "password += proximaParte2;",
@@ -1585,6 +1605,15 @@ describe("secret patterns added in T6", () => {
     "ConvertTo-SecureString laranja\\t",
   ])("reads 120000 characters of %j in less than 500 ms", (unit) => readsInTime(unit));
 
+  // A run of the same character, with no end that the readers look for, after a secret.
+  it.each(["\\", '"', "'", "`", " ", "\t", "\n", "\\n", '",', ", ", "* ", "[", "-", "0", "_"])(
+    "reads once a run of %j after a password",
+    (unit) => {
+      readsInTime(unit, "", "Senha do cofre: ventoazul47\n");
+      readsInTime(unit, "", `{"linha":"SENHA='vento 'brando `);
+    },
+  );
+
   it("reads two blocks of PowerShell once, however many commands the first one has", () => {
     readsInTime("Set-Item Env:SENHA @'\n", "vento brando\n'@ -ErrorVariable @'\nsaida\n'@");
     readsInTime(`Set-Item Env:SENHA @'\n${"a\n".repeat(40)}'@ -b @"\n${"a\n".repeat(40)}"@\n`);
@@ -1617,14 +1646,14 @@ describe("secret patterns added in T6", () => {
     },
   );
 
-  function readsInTime(unit: string, last = ""): void {
+  function readsInTime(unit: string, last = "", first = ""): void {
     // A small part of the text tells sooner when the time does not follow the length.
     for (const [size, limit] of [
       [BRIEFING_MAX_CHARS / 16, 200],
       [BRIEFING_MAX_CHARS / 4, 300],
       [BRIEFING_MAX_CHARS, 500],
     ] as const) {
-      const text = unit.repeat(Math.ceil(size / unit.length)) + last;
+      const text = first + unit.repeat(Math.ceil(size / unit.length)) + last;
       // Another program can only make a reading slower, so a slow one is tried again.
       let elapsed = limit;
       for (let attempt = 0; attempt < 3 && elapsed >= limit; attempt += 1) {

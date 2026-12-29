@@ -148,6 +148,11 @@ const startsAt = (text: string, pattern: RegExp, at: number): boolean => {
   return pattern.test(text);
 };
 
+/** The end of a line, or a tab, as it is written inside so many strings. */
+const LINE_ENDS = [/(?!)/y, /\\[nrt]/y, /\\{2}[nrt]/y, /\\{4}[nrt]/y];
+const isLineEndInString = (text: string, quotes: Quotes, at: number): boolean =>
+  startsAt(text, LINE_ENDS[32 - Math.clz32(quotes.stringsAt(at))] ?? /(?!)/y, at);
+
 type Reach = "line" | "paragraph";
 const BLANK_LINE = /\r?\n[ \t]*(?:\r?\n|$)/y;
 
@@ -393,8 +398,10 @@ function closingQuotes(text: string): ReadonlySet<number> {
       isPrompt = false;
       lineStart = end;
     } else if (found.endsWith("n") && !isPrompt) {
-      // The end of a line in a string is not the end of the quotes around it.
-      for (const quote of open.keys()) if (quote !== '"') open.delete(quote);
+      // The end of a line in a string is not the end of the quotes around it, which have fewer
+      // backslashes than it has.
+      for (const quote of open.keys())
+        if (!quote.endsWith('"') || quote.length >= found.length) open.delete(quote);
       lineStart = end;
     } else if (!/[\\n]$/.test(found)) {
       const opensText = open.get(found);
@@ -637,7 +644,11 @@ const assignments: SecretFinder = {
 
       if (!SECRET_KEY.test(key)) {
         // `TOKEN_ENV: APP_2_BEARER` tells the name of another variable.
-        const isOther = /_ENV(?:_VAR|_NAME)?$/.test(name) && startsAt(text, OTHER_NAME, start);
+        const isOther =
+          /_ENV(?:_VAR|_NAME)?$/.test(name) &&
+          startsAt(text, OTHER_NAME, start) &&
+          (startsAt(text, AFTER_OTHER_NAME, OTHER_NAME.lastIndex) ||
+            isLineEndInString(text, quotes, OTHER_NAME.lastIndex));
         if (!NAME_IN_CAPITALS.test(name) || isOther) return null;
       }
       if (isWhole && closing - start >= SHORTEST_VALUE)
@@ -776,13 +787,14 @@ function depthReader(text: string): Quotes["stringsAt"] {
       depths = new Uint8Array(text.length + 1);
       let open = 0;
       let from = 0;
-      for (const { 0: found, index } of text.matchAll(/\\*"|[\r\n]/g)) {
+      for (const { 0: found, index } of text.matchAll(/\\+"?|["\r\n]/g)) {
         const end = index + found.length;
         depths.fill(open, from, end);
         from = end;
         // Two backslashes are one that the string has, and not a part of the quote after them.
         const depth = [0, 1, 0, 2, 0, 1, 0, 3][(found.length - 1) % 8] ?? 0;
-        open = found.endsWith('"') ? open ^ (1 << depth) : 0;
+        if (found.endsWith('"')) open ^= 1 << depth;
+        else if (!found.startsWith("\\")) open = 0;
       }
       depths.fill(open, from);
     }
@@ -861,7 +873,8 @@ const VARIABLE = `[\\w-]{0,40}?(?:${NAMED}|${KEY_NAME})${purpose(SETTINGS)}`;
 /** The same in capitals only, because in small letters it is also common in code. */
 const CAPITALS = `[A-Z0-9_]{0,40}?(?:${ENVIRONMENT_KEYWORD.source})${purpose(SETTINGS.toUpperCase())}`;
 const NAME_IN_CAPITALS = new RegExp(`^${CAPITALS}$`);
-const OTHER_NAME = /[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?:[\s,;)}\]]|\\{0,7}["'`]|$)/y;
+const OTHER_NAME = /[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+/y;
+const AFTER_OTHER_NAME = /[\s,;)}\]]|\\{0,7}["'`]|$/y;
 /** The name of a text that tells about a secret, as in `INVALID_TOKEN` and `TOKEN_LABEL`. */
 const MESSAGE =
   `[A-Z0-9_]{0,40}?(?:(?<![A-Z0-9])(?:INVALID|MISSING|EXPIRED)_(?:${ENVIRONMENT_KEYWORD.source})` +
@@ -1713,8 +1726,6 @@ const announcedWord = (names: string, flags: string): SecretFinder =>
 /** `2026-12-28`, `28/12/2026,`, `2026-12-28T19:00:00Z`. */
 const DATE =
   /^\d{1,4}([/.-])\d{1,2}\1\d{1,4}(?:T\d{2}:\d{2}[\d:.]{0,14}(?:Z|[+-]\d{2}:?\d{2})?)?[,;.)]{0,3}/;
-/** The end of a line inside so many strings. */
-const LINE_ENDS = [/$/y, /\\[nr]/y, /\\{2}[nr]/y, /\\{4}[nr]/y];
 /** After more words than the name, what is only a date or an address is not the secret. */
 const announcedWordAfterMore = (names: string, flags: string): SecretFinder => {
   const words = announcedWord(names + AFTER_WORDS, flags);
@@ -1725,9 +1736,9 @@ const announcedWordAfterMore = (names: string, flags: string): SecretFinder => {
         const start = text.slice(span.start, Math.min(span.end, span.start + 60));
         const date = DATE.exec(start)?.[0];
         const end = span.start + (date?.length ?? 0);
-        const lineEnd = LINE_ENDS[32 - Math.clz32(quotes.stringsAt(end))] ?? /$/y;
-        const isDate = date !== undefined && (end === span.end || startsAt(text, lineEnd, end));
-        if (!isDate && !/^https?:\/\/\w/.test(start)) yield span;
+        const isDate =
+          date !== undefined && (end === span.end || isLineEndInString(text, quotes, end));
+        if (!isDate && !/^https?:\/\/[\w[]/i.test(start)) yield span;
       }
     },
   };

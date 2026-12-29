@@ -811,7 +811,7 @@
       "id": "t6-redact-address-after-a-name",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "if (!isDate && !/^https?:\\/\\/\\w/.test(start))",
+      "find": "if (!isDate && !/^https?:\\/\\/[\\w[]/i.test(start))",
       "replace": "if (!isDate)"
     },
     {
