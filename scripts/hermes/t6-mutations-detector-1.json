@@ -388,60 +388,214 @@
       "replace": "const after = text.charAt(wordEnd);"
     },
     {
-      "id": "t6-redact-value-that-is-long-with-its-escape",
-      "target": "packages/hermes-core/src/redact.ts",
-      "suite": "detector",
-      "find": "return first - start + Math.max(0, Math.ceil(own));",
-      "replace": "return first - start;"
-    },
-    {
       "id": "t6-redact-escape-of-a-quote-in-json-as-a-part-of-the-value",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "own = (after === '\"' ? run - 2 ** layers + 1 : run) / 2 ** layers;",
-      "replace": "own = run;"
+      "find": "if (layers > 0) return after === '\"' ? last - 2 ** layers + 1 : last;",
+      "replace": "if (layers > 0) return last;"
     },
     {
       "id": "t6-redact-escape-of-a-quote-in-json-as-one-backslash",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "own = (after === '\"' ? run - 2 ** layers + 1 : run) / 2 ** layers;",
-      "replace": "own = run / 2 ** layers;"
+      "find": "if (layers > 0) return after === '\"' ? last - 2 ** layers + 1 : last;",
+      "replace": "if (layers > 0) return after === '\"' ? last - 1 : last;"
     },
     {
-      "id": "t6-redact-escape-of-a-quote-that-opens-the-value",
+      "id": "t6-redact-escape-of-a-quote-in-json-not-known",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "else if (after === quote) own = (run - slashes.length) / (slashes.length + 1);\n",
-      "replace": "if (layers < 0) own = 0;\n"
+      "find": "if (layers > 0) return after === '\"' ? last - 2 ** layers + 1 : last;",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-escape-before-another-quote-in-json",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (layers > 0) return after === '\"' ? last - 2 ** layers + 1 : last;",
+      "replace": "if (layers > 0) return last - 2 ** layers + 1;"
+    },
+    {
+      "id": "t6-redact-escapes-out-of-a-string",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (!/[\"'`]/.test(after) || !quotes.isInString(start)) return last;",
+      "replace": "if (!/[\"'`]/.test(after)) return last;"
+    },
+    {
+      "id": "t6-redact-backslashes-in-code-before-what-is-not-a-quote",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (!/[\"'`]/.test(after) || !quotes.isInString(start)) return last;",
+      "replace": "if (!quotes.isInString(start)) return last;"
+    },
+    {
+      "id": "t6-redact-backslashes-in-code-before-a-single-quote",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (!/[\"'`]/.test(after) || !quotes.isInString(start)) return last;",
+      "replace": "if (after !== '\"' || !quotes.isInString(start)) return last;"
     },
     {
       "id": "t6-redact-escape-of-a-quote-in-code",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "own = after === '\"' && [1, 3, 7].includes(run) ? 0 : Math.min(run, 1);",
-      "replace": "own = Math.min(run, 1);"
-    },
-    {
-      "id": "t6-redact-escapes-of-a-backslash-in-code",
-      "target": "packages/hermes-core/src/redact.ts",
-      "suite": "detector",
-      "find": "? 0 : Math.min(run, 1);",
-      "replace": "? 0 : run;"
+      "find": "return last - run + Math.floor(run / 2 ** depth);",
+      "replace": "return last;"
     },
     {
       "id": "t6-redact-backslash-before-a-quote-in-code",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "? 0 : Math.min(run, 1);",
-      "replace": "? 0 : 0;"
+      "find": "return last - run + Math.floor(run / 2 ** depth);",
+      "replace": "return last - run;"
+    },
+    {
+      "id": "t6-redact-escapes-of-a-backslash-in-code",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "return last - run + Math.floor(run / 2 ** depth);",
+      "replace": "return last - run + Math.floor(run / 2);"
+    },
+    {
+      "id": "t6-redact-strings-in-strings-of-code",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "while ((quotes.stringsAt(start) >> depth) % 2 === 1) depth += 1;",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-quote-of-the-text-as-one-that-json-needs",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (depth > 1 && isText) depth -= 1;",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-quote-that-json-needs-as-one-of-the-text",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (depth > 1 && isText) depth -= 1;",
+      "replace": "if (depth > 1) depth -= 1;"
+    },
+    {
+      "id": "t6-redact-string-in-code-at-no-depth",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (depth > 1 && isText) depth -= 1;",
+      "replace": "if (isText) depth -= 1;"
+    },
+    {
+      "id": "t6-redact-string-in-code-after-a-name",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "/(?:[[{,]|\":)(?:",
+      "replace": "/(?:[[{,])(?:"
+    },
+    {
+      "id": "t6-redact-string-in-code-on-its-own-line",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const BEFORE_STRING = /(?:[[{,]|\":)(?:\\s|\\\\{1,7}[nrt])*",
+      "replace": "const BEFORE_STRING = /(?:[[{,]|\":)\\s*"
+    },
+    {
+      "id": "t6-redact-word-in-json-whose-quote-has-an-escape",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "    if (end < limit) end = wordEnd;\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-escape-of-a-quote-that-opens-the-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "return last - run + Math.ceil((run - slashes.length) / (slashes.length + 1));",
+      "replace": "return last;"
+    },
+    {
+      "id": "t6-redact-backslash-before-the-quote-that-closes-the-value",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "return last - run + Math.ceil((run - slashes.length) / (slashes.length + 1));",
+      "replace": "return last - run;"
     },
     {
       "id": "t6-redact-value-that-is-only-an-escape",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "end > start && lengthOfWord()",
-      "replace": "lengthOfWord()"
+      "find": "end > start && !quotes.isShort(start, endOfValue())",
+      "replace": "!quotes.isShort(start, endOfValue())"
+    },
+    {
+      "id": "t6-redact-backslash-that-ends-a-word-in-json",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "while (end < limit && text.charAt(end) === \"\\\\\") end += 1;",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-short-value-with-the-blanks-before-it",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "blanks !== undefined && startsAt(text, blanks, start) ? blanks.lastIndex : start;",
+      "replace": "start;"
+    },
+    {
+      "id": "t6-redact-short-value-with-the-code-of-a-blank-before-it",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "/(?:\\\\(?:[nrt]|u00(?:09|0[ad]|20)))+/iy",
+      "replace": "/(?:\\\\[nrt])+/iy"
+    },
+    {
+      "id": "t6-redact-short-value-inside-json-with-the-blanks-before-it",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "/(?:\\\\{2}[nrt]|\\\\{1,2}u00(?:09|0[ad]|20))+/iy",
+      "replace": "/(?!)/y"
+    },
+    {
+      "id": "t6-redact-short-value-deep-inside-json-with-the-blanks-before-it",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "/(?:\\\\{4}[nrt]|\\\\{1,4}u00(?:09|0[ad]|20))+/iy",
+      "replace": "/(?!)/y"
+    },
+    {
+      "id": "t6-redact-short-value-with-its-escapes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "length < SHORTEST_VALUE; at += 1) if (isWhole(at)) length += 1;",
+      "replace": "length < SHORTEST_VALUE; at += 1) length += 1;"
+    },
+    {
+      "id": "t6-redact-short-value-in-quotes-with-its-escapes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (isWhole && !quotes.isShort(start, closing))",
+      "replace": "if (isWhole && closing - start >= SHORTEST_VALUE)"
+    },
+    {
+      "id": "t6-redact-short-phrase-with-its-escapes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (quotes.isShort(start, end)) continue;",
+      "replace": "if (end - start < SHORTEST_VALUE) continue;"
+    },
+    {
+      "id": "t6-redact-short-argument-with-its-escapes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(isShort(at, end) || nextDigit(at) >= end)",
+      "replace": "(end - at < SHORTEST_VALUE || nextDigit(at) >= end)"
+    },
+    {
+      "id": "t6-redact-short-word-of-powershell-with-its-escapes",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (quotes.isShort(at, wordEnd)) break;",
+      "replace": "if (wordEnd - at < SHORTEST_VALUE) break;"
     },
     {
       "id": "t6-redact-quoted-value-that-ends-with-a-backslash",
@@ -577,6 +731,34 @@
       "replace": ""
     },
     {
+      "id": "t6-redact-name-of-a-field-that-json-proves",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "      if (quotes.isName(start)) continue;\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-name-of-a-field-inside-json",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "      if (startsAt(value, AFTER_NAME, end + 1)) found.names[inValue[quote + 1] ?? 0] = 1;\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-value-of-a-list-as-a-name",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (startsAt(value, AFTER_NAME, end + 1)) found",
+      "replace": "found"
+    },
+    {
+      "id": "t6-redact-name-of-a-field-with-its-blanks",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const AFTER_NAME = /\\s*:/y;",
+      "replace": "const AFTER_NAME = /:/y;"
+    },
+    {
       "id": "t6-redact-value-before-a-colon-as-a-name",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
@@ -671,22 +853,29 @@
       "id": "t6-redact-name-with-a-blank-after-it",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(?:\\s|\\\\{1,7}[nrt])*:/y;",
-      "replace": ":/y;"
+      "find": "(?:\\s|\\\\{1,7}(?:[nrt]|u00(?:09|0[ad]|20)))*:/iy;",
+      "replace": ":/iy;"
     },
     {
       "id": "t6-redact-name-with-an-escaped-line-after-it",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(?:\\s|\\\\{1,7}[nrt])*:/y;",
-      "replace": "\\s*:/y;"
+      "find": "(?:\\s|\\\\{1,7}(?:[nrt]|u00(?:09|0[ad]|20)))*:/iy;",
+      "replace": "(?:\\s|\\\\{1,7}(?:u00(?:09|0[ad]|20)))*:/iy;"
+    },
+    {
+      "id": "t6-redact-name-with-the-code-of-a-line-after-it",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "(?:\\s|\\\\{1,7}(?:[nrt]|u00(?:09|0[ad]|20)))*:/iy;",
+      "replace": "(?:\\s|\\\\{1,7}[nrt])*:/iy;"
     },
     {
       "id": "t6-redact-name-with-the-end-of-a-line-after-it",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "(?:\\s|\\\\{1,7}[nrt])*:/y;",
-      "replace": "(?:[ \\t]|\\\\{1,7}[nrt])*:/y;"
+      "find": "(?:\\s|\\\\{1,7}(?:[nrt]|u00(?:09|0[ad]|20)))*:/iy;",
+      "replace": "(?:[ \\t]|\\\\{1,7}(?:[nrt]|u00(?:09|0[ad]|20)))*:/iy;"
     },
     {
       "id": "t6-redact-prompt-with-an-escape",

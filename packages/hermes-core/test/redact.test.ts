@@ -1417,6 +1417,7 @@ describe("secret patterns added in T6", () => {
     '"senha":"1234567"',
     "'senha: 12345\\'",
     'x "senha: 12345\\" y',
+    'senha: 1234567" ok',
     "app --password=1234567",
     "t3_session=1234567",
     "senha: 12345\\",
@@ -1442,6 +1443,107 @@ describe("secret patterns added in T6", () => {
     for (const write of inCode) {
       NodeAssert.ok(!redact(write(long)).includes("vento47"), write(long));
       NodeAssert.equal(redact(write(short)), write(short));
+    }
+  });
+
+  // What JSON writes for one character is one character of the value, wherever it is.
+  it.each([
+    "senha: a\\34567",
+    'senha: "a\\34567"',
+    'senha: "a\\3 456"',
+    "senha: \\\\34567",
+    "t3_session=a\\34567",
+    "app --password a\\34567",
+    "$s = ConvertTo-SecureString a\\34567 -AsPlainText -Force",
+  ])("counts in JSON each escape in %j as one character", (field) => {
+    NodeAssert.equal(redact(field), field);
+    const long = field.replace("456", "vento");
+    NodeAssert.ok(!redact(long).includes("vento"));
+    for (const write of FIELDS) {
+      NodeAssert.equal(redact(write(field, "Ana Lima")), write(field, "Ana Lima"));
+      NodeAssert.ok(!redact(write(long, "Ana Lima")).includes("vento"));
+    }
+    const unicode = JSON.stringify([field]).replace("5", "\\u0035");
+    NodeAssert.equal(redact(unicode), unicode);
+  });
+
+  it.each([
+    "senha:",
+    "SENHA =",
+    "token: ",
+    "t3_session=",
+    "x app --password=",
+    "x app --password ",
+  ])("does not count in JSON the tab between %j and the value", (name) => {
+    for (const blank of ["\t", "\t\t", " \t"])
+      for (const write of FIELDS) {
+        const text = write(`Nota. ${name}${blank}1234567`, "Ana Lima");
+        NodeAssert.equal(redact(text), text);
+        NodeAssert.ok(!redact(text.replace("1234567", "vento471")).includes("vento"));
+        const coded = write(`Nota. ${name}~1234567`).replace("~", "\\u0020");
+        NodeAssert.equal(redact(coded), coded);
+      }
+  });
+
+  it.each([
+    "senha: ve\\to47\\",
+    "senha: vento47\\",
+    'x SENHA="vnto47\\\\" x',
+    "senha: 'vnto47\\\\' x",
+    'x "senha: vnto47\\\\" y',
+    "app --password ve\\to47\\",
+    "app --password vento47\\",
+    "$s = ConvertTo-SecureString ve\\to47\\",
+  ])("counts in JSON the backslash that ends %j", (field) => {
+    for (const write of FIELDS) NodeAssert.ok(!redact(write(field, "Ana Lima")).includes("to47"));
+    const short = field.replace("to", "");
+    for (const write of FIELDS)
+      NodeAssert.equal(redact(write(short, "Ana Lima")), write(short, "Ana Lima"));
+  });
+
+  it("keeps in JSON a short word whose last backslash escapes a quote", () => {
+    for (const text of ['app --password 1234567\\" x', 'senha do cofre: 1234567\\"'])
+      for (const write of [(value: string) => value, ...FIELDS.slice(0, 5)])
+        NodeAssert.equal(redact(write(text)), write(text));
+  });
+
+  // In code, nothing proves how the backslashes before what is not a quote are written.
+  it.each([
+    ["token=vento1\\\\", " --x"],
+    ["token=vento1\\", " --x"],
+    ["token=vento1\\\\", ""],
+    ["senha: vento47\\", '" --x'],
+    ["token=vento1\\\\", "' --x"],
+    ['x "token=vento47\\', '" y'],
+    ['x "token=vento1\\\\', '" y'],
+  ])("removes in code the value of %j before %j", (value, after) => {
+    const code = `f(${JSON.stringify(value + after)}, 5)`;
+    NodeAssert.ok(!redact(code).includes("vento"), code);
+  });
+
+  it("counts out of a string each backslash before a quote", () => {
+    NodeAssert.equal(redact('token=vento1\\\\" fim'), `token=${MARK}\\\\" fim`);
+  });
+
+  it("keeps in code a short value before a quote of the text around it", () => {
+    const inJson = [
+      'senha: 1234567"',
+      'senha: 1234567" y',
+      "senha: abc12\\\\",
+      "senha: 123456\\",
+      "senha: 123456\\'",
+    ];
+    const texts = [
+      'x "senha: 1234567" y',
+      '["x \\"senha: 1234567\\" y"]',
+      ...inJson.map((text) => JSON.stringify([text, "Ana"])),
+      ...inJson.map((text) => JSON.stringify(["Ana", text], null, 2)),
+      ...inJson.map((nota) => JSON.stringify({ nota })),
+      "x senha: 123456\\' y",
+    ];
+    for (const text of texts) {
+      const code = `f(${JSON.stringify(text)}, 5)`;
+      NodeAssert.equal(redact(code), code);
     }
   });
 
@@ -1506,6 +1608,43 @@ describe("secret patterns added in T6", () => {
       const object = `{"comando":"app --password",${blank}"nome"${blank}:${blank}"Ana Lima"}`;
       for (const text of [object, JSON.stringify(object), JSON.stringify([JSON.stringify(object)])])
         NodeAssert.equal(redact(text), text);
+    }
+  });
+
+  it("keeps the name of a field however JSON writes the blank after it", () => {
+    for (const [blank, written] of [
+      ["\t", "\\u0009"],
+      ["\n", "\\u000a"],
+      [" ", "\\u0020"],
+    ] as const) {
+      const object = `{"comando":"app --password","nome"${blank}:"Ana Lima"}`;
+      const inside = JSON.stringify([object]).replace(
+        `nome\\"${JSON.stringify(blank).slice(1, -1)}:`,
+        `nome\\"${written}:`,
+      );
+      NodeAssert.ok(inside.includes(written));
+      for (const text of [inside, JSON.stringify({ a: inside })])
+        NodeAssert.equal(redact(text), text);
+    }
+    const object = JSON.stringify(['{"comando":"app --password","nome" :"Ana Lima"}']);
+    for (const [sign, written] of [
+      [" :", " \\u003a"],
+      ['nome\\"', "nome\\u0022"],
+    ] as const) {
+      const text = object.replace(sign, written);
+      NodeAssert.notEqual(text, object);
+      NodeAssert.equal(redact(text), text);
+    }
+    const list = JSON.stringify([JSON.stringify(["app --password", "laranja47"])]);
+    NodeAssert.ok(!redact(list).includes("laranja47"));
+  });
+
+  it("keeps in code the name of a field with a line after it", () => {
+    const object = '{"comando":"app --password","nome"\n:"Ana Lima"}';
+    const code = `f(${JSON.stringify(object)}, 5)`;
+    for (const blank of ["\\n", "\\u0009", "\\u000A"]) {
+      const text = code.replace('\\"\\n:', `\\"${blank}:`);
+      NodeAssert.equal(redact(text), text);
     }
   });
 

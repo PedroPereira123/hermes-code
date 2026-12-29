@@ -50,8 +50,12 @@ interface Quotes {
   readonly endAround: (at: number) => number;
   /** Whether what comes right before a position closes one of them. */
   readonly closesLayer: (at: number) => boolean;
+  /** Whether the name of a field starts at a position, in JSON that is inside other JSON. */
+  readonly isName: (at: number) => boolean;
   /** Whether a position is not in the middle of what one of them writes for a character. */
   readonly isWhole: (at: number) => boolean;
+  /** Whether a value has fewer characters than a secret, by what the strings around it mean. */
+  readonly isShort: (start: number, end: number) => boolean;
 }
 /**
  * A pattern, or a word that starts as told. A word has no limit, so only a reader that goes once
@@ -159,8 +163,16 @@ const startsAt = (text: string, pattern: RegExp, at: number): boolean => {
   return pattern.test(text);
 };
 
+const AFTER_NAME = /\s*:/y;
 /** The end of a line, or a tab, as it is written inside so many strings. */
 const LINE_ENDS = [/(?!)/y, /\\[nrt]/y, /\\{2}[nrt]/y, /\\{4}[nrt]/y];
+/** Blanks as they are written inside so many strings. */
+const ESCAPED_BLANKS = [
+  /(?!)/y,
+  /(?:\\(?:[nrt]|u00(?:09|0[ad]|20)))+/iy,
+  /(?:\\{2}[nrt]|\\{1,2}u00(?:09|0[ad]|20))+/iy,
+  /(?:\\{4}[nrt]|\\{1,4}u00(?:09|0[ad]|20))+/iy,
+];
 const isLineEndInString = (text: string, quotes: Quotes, at: number): boolean =>
   startsAt(text, LINE_ENDS[quotes.layersAt(at)] ?? /(?!)/y, at);
 
@@ -591,7 +603,7 @@ function isAfterGrave(text: string, from: number, at: number): boolean {
 function quotesOf(text: string): Quotes {
   const isInString = stringReader(text);
   const stringsAt = depthReader(text);
-  const { layersAt, limitOf, endAround, closesLayer, isWhole } = layerReader(text);
+  const { layersAt, limitOf, endAround, closesLayer, isName, isWhole } = layerReader(text);
   const endOfStraight = quoteReader(text, stringsAt, limitOf);
   const nextLineEnd = forward(text, /[\r\n]/g);
   let closing: ReadonlySet<number> | undefined;
@@ -612,6 +624,21 @@ function quotesOf(text: string): Quotes {
       const end = read(start, quote, slashes);
       return end > limitOf(start) ? -1 : end;
     };
+  // In JSON a value can end with a backslash at the end of the string that has it. The count stops at
+  // the length of a secret, so a long value costs the same.
+  const isShort = (start: number, wordEnd: number): boolean => {
+    const layers = layersAt(start);
+    const limit = Math.min(limitOf(start), wordEnd + SHORTEST_VALUE * 2 ** layers);
+    let end = wordEnd;
+    while (end < limit && text.charAt(end) === "\\") end += 1;
+    if (end < limit) end = wordEnd;
+    // What JSON writes for a blank before the value is not a part of it.
+    const blanks = ESCAPED_BLANKS[layers];
+    const first = blanks !== undefined && startsAt(text, blanks, start) ? blanks.lastIndex : start;
+    let length = 0;
+    for (let at = first; at < end && length < SHORTEST_VALUE; at += 1) if (isWhole(at)) length += 1;
+    return length < SHORTEST_VALUE;
+  };
   return {
     isInString,
     stringsAt,
@@ -624,10 +651,12 @@ function quotesOf(text: string): Quotes {
     endOfMixed: within(mixedReader(text)),
     blockAt: blockReader(text),
     closesLayer,
+    isName,
     isWhole,
+    isShort,
     closesText: (start) =>
       closesLayer(start) || (closing ??= closingQuotes(text, endAround)).has(start),
-    endOfBare: bareReader(text, isInString),
+    endOfBare: bareReader(text, isInString, isShort),
   };
 }
 
@@ -642,6 +671,8 @@ const PLACEHOLDERS = [
 const isPlaceholder = (text: string, start: number, slashes: number): boolean =>
   startsAt(text, PLACEHOLDERS[layersOf(slashes)] ?? /$/y, start);
 
+/** What JSON has before a string, when it is inside other strings. */
+const BEFORE_STRING = /(?:[[{,]|":)(?:\s|\\{1,7}[nrt])*\\{0,7}$/;
 /**
  * Values given to a name that announces a secret, as in `password: value` or `API_KEY=value`. A
  * value that starts with `$`, `<`, `[`, or `{` is a placeholder and survives, and so does code that
@@ -681,18 +712,22 @@ const assignments: SecretFinder = {
       const after = wordEnd < limit ? text.charAt(wordEnd) : "";
       const word = /["'`]/.test(after) ? withoutEscape(wordEnd) : Math.min(wordEnd, limit);
       // The value can end with a backslash. The ones that the quote after it needs do not count.
-      const lengthOfWord = (): number => {
+      const endOfValue = (): number => {
         const last = Math.min(wordEnd, limit);
-        const first = withoutEscape(last);
-        const run = last - first;
+        const run = last - withoutEscape(last);
         const layers = quotes.layersAt(start);
-        let own = run;
-        if (layers > 0) own = (after === '"' ? run - 2 ** layers + 1 : run) / 2 ** layers;
-        else if (after === quote) own = (run - slashes.length) / (slashes.length + 1);
-        // Nothing tells how deep this string is, but only a quote has one, three, or seven of them.
-        else if (quotes.isInString(start))
-          own = after === '"' && [1, 3, 7].includes(run) ? 0 : Math.min(run, 1);
-        return first - start + Math.max(0, Math.ceil(own));
+        if (layers > 0) return after === '"' ? last - 2 ** layers + 1 : last;
+        if (after === quote)
+          return last - run + Math.ceil((run - slashes.length) / (slashes.length + 1));
+        if (!/["'`]/.test(after) || !quotes.isInString(start)) return last;
+        // Nothing proves how many strings this one is in, but the quotes that are open tell it.
+        let depth = 1;
+        while ((quotes.stringsAt(start) >> depth) % 2 === 1) depth += 1;
+        // The last of them can be a quote of the text, and not one that JSON needs.
+        const opening = text.lastIndexOf('"', start - 1);
+        const isText = !BEFORE_STRING.test(text.slice(Math.max(0, opening - 24), opening));
+        if (depth > 1 && isText) depth -= 1;
+        return last - run + Math.floor(run / 2 ** depth);
       };
       const announces = SECRET_KEY.test(key) || ENVIRONMENT_KEYWORD.test(key);
       const quoted =
@@ -705,7 +740,7 @@ const assignments: SecretFinder = {
       // A quoted value without spaces is data up to its quote. One with spaces is a phrase.
       const isWhole = closing !== undefined && blank >= closing;
       const end = isWhole ? Math.max(word, closing) : word;
-      const long = end > start && lengthOfWord() >= SHORTEST_VALUE;
+      const long = end > start && !quotes.isShort(start, endOfValue());
       const compared = first === "=" || first === ">";
       const isCall = startsAt(text, CALL, start);
       const readsEnvironment = quote === undefined && startsAt(text, ENVIRONMENT_READ, start);
@@ -745,7 +780,7 @@ const assignments: SecretFinder = {
             isLineEndInString(text, quotes, OTHER_NAME.lastIndex));
         if (!NAME_IN_CAPITALS.test(name) || isOther) return null;
       }
-      if (isWhole && closing - start >= SHORTEST_VALUE)
+      if (isWhole && !quotes.isShort(start, closing))
         return { name: "quoted_secret", end: closing };
       if (!long || compared || isCall || readsEnvironment) return null;
       // Outside code the value needs a digit, because type names and variables rarely have one.
@@ -797,6 +832,7 @@ const argument = (
       const { start, end } = value;
       if (end - start < shortest) continue;
       // In an object, what comes after the comma is the name of the next field.
+      if (quotes.isName(start)) continue;
       if (AFTER_COMMA.test(match[0]) && startsAt(text, END_OF_NAME, end)) continue;
       // The word goes as a whole, but after a blank in it there can be another option.
       if (value.isBare)
@@ -813,7 +849,7 @@ const argument = (
 
 /** What comes between two items of a list, such as an option and its value. */
 const AFTER_COMMA = /["'][^"']*,[^"']*$/;
-const END_OF_NAME = /\\{0,7}["'](?:\s|\\{1,7}[nrt])*:/y;
+const END_OF_NAME = /\\{0,7}["'](?:\s|\\{1,7}(?:[nrt]|u00(?:09|0[ad]|20)))*:/iy;
 
 function valueAfter(text: string, quotes: Quotes, match: RegExpExecArray, bare: Bare) {
   let start = match.index + match[0].length;
@@ -937,12 +973,13 @@ function endOfString(text: string, from: number): number {
  */
 function layerReader(
   text: string,
-): Pick<Quotes, "layersAt" | "limitOf" | "endAround" | "closesLayer" | "isWhole"> {
+): Pick<Quotes, "layersAt" | "limitOf" | "endAround" | "closesLayer" | "isName" | "isWhole"> {
   let known:
     | {
         readonly layers: Uint8Array;
         readonly ends: Uint32Array;
         readonly closing: Uint8Array;
+        readonly names: Uint8Array;
         readonly parts: Uint8Array;
       }
     | undefined;
@@ -1005,6 +1042,7 @@ function layerReader(
       const end = endOfString(value, quote + 1);
       fill(found, value.slice(quote + 1, end), quote + 1, inValue, layer + 1);
       found.closing[inValue[end + 1] ?? 0] = 1;
+      if (startsAt(value, AFTER_NAME, end + 1)) found.names[inValue[quote + 1] ?? 0] = 1;
       quote = value.indexOf('"', end + 1);
     }
   };
@@ -1016,6 +1054,7 @@ function layerReader(
       layers: new Uint8Array(text.length + 1),
       ends: new Uint32Array(text.length + 1),
       closing: new Uint8Array(text.length + 1),
+      names: new Uint8Array(text.length + 1),
       parts: new Uint8Array(text.length + 1),
     };
     const words = new RegExp(JSON_WORD);
@@ -1096,12 +1135,17 @@ function layerReader(
     },
     endAround: (at) => (known ??= read()).ends[at] || Infinity,
     closesLayer: (at) => (known ??= read()).closing[at] === 1,
+    isName: (at) => (known ??= read()).names[at] === 1,
     isWhole: (at) => (known ??= read()).parts[at] !== 1,
   };
 }
 
 /** A quote inside a word is part of it, and the one that ends the text around it is not. */
-function bareReader(text: string, isInString: Quotes["isInString"]): Quotes["endOfBare"] {
+function bareReader(
+  text: string,
+  isInString: Quotes["isInString"],
+  isShort: Quotes["isShort"],
+): Quotes["endOfBare"] {
   let closing: ReadonlySet<number> | undefined;
   const closesCode = (at: number): boolean => {
     closing ??= new Set(
@@ -1133,7 +1177,7 @@ function bareReader(text: string, isInString: Quotes["isInString"]): Quotes["end
     if (bare instanceof RegExp) return startsAt(text, bare, at) ? bare.lastIndex : at;
     if (!startsAt(text, bare.starts, at)) return at;
     const end = isPowerShell ? nextEndInPowerShell(at) : nextEnd(at);
-    const isMissing = bare.needsDigit && (end - at < SHORTEST_VALUE || nextDigit(at) >= end);
+    const isMissing = bare.needsDigit && (isShort(at, end) || nextDigit(at) >= end);
     return isMissing ? at : end;
   };
 }
@@ -1245,7 +1289,7 @@ const quotedValues = (needed: RegExp, pattern: RegExp): SecretFinder => ({
       if (isPlaceholder(text, start, slashes.length)) continue;
       if (quotes.closesText(start)) continue;
       const end = quotes.endOf(start, quote, slashes.length);
-      if (end - start < SHORTEST_VALUE) continue;
+      if (quotes.isShort(start, end)) continue;
       // `TOKEN_MODES = ["one", "two"]` tells the values that a setting can have.
       if (isVariable && FIRST_ITEM.test(before) && !/\d/.test(text.slice(start, end)))
         if (startsAt(text, NEXT_ITEM, end)) continue;
@@ -1638,7 +1682,7 @@ function commandReader(
             isOperand = true;
           } else if (isSecureString && word === undefined && option === "") {
             const wordEnd = quotes.endOfBare(at, WORD, true);
-            if (wordEnd - at < SHORTEST_VALUE) break;
+            if (quotes.isShort(at, wordEnd)) break;
             word = { name, start: at, end: wordEnd, isBare: true };
             // The word goes as a whole, but after a tab in it there can be an option.
             at = Math.min(wordEnd, nextTab(at));
