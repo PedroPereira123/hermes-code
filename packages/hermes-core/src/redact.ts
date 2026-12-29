@@ -782,19 +782,41 @@ function stringReader(text: string): Quotes["isInString"] {
 
 function depthReader(text: string): Quotes["stringsAt"] {
   let depths: Uint8Array | undefined;
+  /** Where the text before a position ends, without the spaces and the ends of lines after it. */
+  const withoutBlanks = (at: number): number => {
+    let end = at;
+    for (;;) {
+      if (/\s/.test(text.charAt(end - 1))) end -= 1;
+      else if (/[nrt]/.test(text.charAt(end - 1)) && text.charAt(end - 2) === "\\") end -= 2;
+      else return end;
+      while (text.charAt(end - 1) === "\\") end -= 1;
+    }
+  };
   return (at) => {
     if (depths === undefined) {
       depths = new Uint8Array(text.length + 1);
       let open = 0;
       let from = 0;
+      let opened = 0;
       for (const { 0: found, index } of text.matchAll(/\\+"?|["\r\n]/g)) {
         const end = index + found.length;
         depths.fill(open, from, end);
         from = end;
         // Two backslashes are one that the string has, and not a part of the quote after them.
         const depth = [0, 1, 0, 2, 0, 1, 0, 3][(found.length - 1) % 8] ?? 0;
-        if (found.endsWith('"')) open ^= 1 << depth;
-        else if (!found.startsWith("\\")) open = 0;
+        if (found.endsWith('"')) {
+          // In JSON a string opens only after a sign or at the start, and not after a word as in
+          // `5"`. What closes one ends all that was open in it. A part of a text may lack the ones
+          // around it, but no depth is skipped.
+          const before = withoutBlanks(index);
+          const isOpen = ((open >> depth) & 1) === 1;
+          const isInside = open === 0 || Math.clz32(open) === 32 - depth;
+          if (isOpen) open &= (1 << depth) - 1;
+          else if (isInside && (before === opened || /[{[,:]/.test(text.charAt(before - 1)))) {
+            open |= 1 << depth;
+            opened = end;
+          }
+        } else if (!found.startsWith("\\")) open = 0;
       }
       depths.fill(open, from);
     }

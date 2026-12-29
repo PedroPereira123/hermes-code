@@ -923,8 +923,8 @@
       "id": "t6-redact-string-of-a-line-by-any-quote",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "open ^= 1 << depth;",
-      "replace": "open |= 1 << depth;"
+      "find": "if (isOpen) open &= (1 << depth) - 1;",
+      "replace": "if (isOpen) open |= 0;"
     },
     {
       "id": "t6-redact-depth-of-a-quote-by-its-backslashes",
@@ -937,8 +937,8 @@
       "id": "t6-redact-string-that-goes-on-in-the-next-line",
       "target": "packages/hermes-core/src/redact.ts",
       "suite": "detector",
-      "find": "        else if (!found.startsWith(\"\\\\\")) open = 0;\n",
-      "replace": ""
+      "find": "} else if (!found.startsWith(\"\\\\\")) open = 0;",
+      "replace": "}"
     },
     {
       "id": "t6-redact-read-a-run-of-backslashes-again",
@@ -995,6 +995,62 @@
       "suite": "detector",
       "find": "!quote.endsWith('\"') || quote.length >= found.length",
       "replace": "!quote.endsWith('\"')"
+    },
+    {
+      "id": "t6-redact-string-that-opens-after-a-word",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "else if (isInside && (before === opened || /[{[,:]/.test(text.charAt(before - 1))))",
+      "replace": "else if (isInside)"
+    },
+    {
+      "id": "t6-redact-string-outside-the-one-around-it",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "isInside && (before",
+      "replace": "(before"
+    },
+    {
+      "id": "t6-redact-string-that-ends-without-what-is-in-it",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "if (isOpen) open &= (1 << depth) - 1;",
+      "replace": "if (isOpen) open ^= 1 << depth;"
+    },
+    {
+      "id": "t6-redact-string-at-the-start-of-another",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "before === opened || ",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-string-only-right-after-a-sign",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "const before = withoutBlanks(index);",
+      "replace": "const before = index;"
+    },
+    {
+      "id": "t6-redact-string-after-the-end-of-a-line-in-another",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "      else if (/[nrt]/.test(text.charAt(end - 1)) && text.charAt(end - 2) === \"\\\\\") end -= 2;\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-string-after-the-end-of-a-line-deeper",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "      while (text.charAt(end - 1) === \"\\\\\") end -= 1;\n",
+      "replace": ""
+    },
+    {
+      "id": "t6-redact-string-without-the-ones-around-it",
+      "target": "packages/hermes-core/src/redact.ts",
+      "suite": "detector",
+      "find": "open === 0 || Math.clz32(open) === 32 - depth",
+      "replace": "open === (1 << depth) - 1"
     }
   ]
 }

@@ -1244,6 +1244,11 @@ describe("secret patterns added in T6", () => {
     ["TOKEN_ENV: ", "vento_2026", ""],
     ["TOKEN_ENV: ", "HQ9_VENTO_2026\\nfoo", ""],
     ['{"linha":"TOKEN_ENV: ', "HQ9_VENTO_2026\\\\nfoo", '"}'],
+    ['{"nota":"Medida de 5\\"","linha":"TOKEN_ENV: ', "HQ9_VENTO_2026\\\\nfoo", '"}'],
+    ['{"linha":"Medida de 5\\" TOKEN_ENV: ', "HQ9_VENTO_2026\\\\nfoo", '"}'],
+    ['Medida de 5" TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", ""],
+    ['nota: "cortada\nTOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", ""],
+    ['{"nota":"5\\"","linha":"Senha do cofre: ', "2026-12-28\\\\nvento47", '"}'],
   ])("removes after %j what only looks like the name of a variable", (before, secret, after) => {
     NodeAssert.equal(redact(before + secret + after), before + MARK + after);
   });
@@ -1350,6 +1355,19 @@ describe("secret patterns added in T6", () => {
     JSON.stringify({ linha: "TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1" }),
     JSON.stringify({ linha: "TOKEN_ENV: T3_MCP_BEARER_ENV\r\nMODO: 1" }),
     JSON.stringify({ linha: "TOKEN_ENV: T3_MCP_BEARER_ENV\tMODO: 1" }),
+    JSON.stringify({ nota: 'Monitor de 5"', linha: "TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1" }),
+    JSON.stringify({ nota: '" abc', linha: "TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1" }),
+    JSON.stringify({ nota: '{"a":"b"}', linha: "TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1" }),
+    JSON.stringify({ linha: 'Monitor de 5" TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1' }),
+    JSON.stringify({ linha: 'C:\\" TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1' }),
+    JSON.stringify(JSON.stringify("TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1")),
+    ...[0, 1, 2].map((layers) =>
+      Array.from({ length: layers }).reduce<string>(
+        (text) => JSON.stringify(text),
+        JSON.stringify({ linha: "TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1" }, null, 2),
+      ),
+    ),
+    JSON.stringify({ nota: 'Monitor de 5"', linha: "A senha vence em: 28/12/2026\nMODO: 1" }),
     JSON.stringify(JSON.stringify({ nota: "passo 1\nsenha: ", nome: "Ana Lima" })),
     JSON.stringify(JSON.stringify(JSON.stringify({ nota: "passo 1\nsenha: ", nome: "Ana" }))),
     JSON.stringify(JSON.stringify({ linha: "TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1" })),
