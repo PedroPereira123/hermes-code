@@ -302,6 +302,16 @@ describe("secret patterns added in T6", () => {
       JSON.stringify(JSON.stringify('senha: “violeta "firme vento”\nsenha: ";azul firme"')),
       JSON.stringify(JSON.stringify(`senha: “${MARK}”\nsenha: "${MARK}"`)),
     ],
+    ...[1, 2].map((layers): [string, string, string] => {
+      const wrapped = (text: string): string =>
+        Array.from({ length: layers }).reduce<string>((inner) => JSON.stringify(inner), text);
+      return [
+        `a phrase cut by quotes at the end of ${layers + 1} strings`,
+        wrapped(JSON.stringify('API_KEY="ventoA47 "brando" azul"')),
+        // The quote that closes the value goes with it, and the ones of the strings stay.
+        wrapped(JSON.stringify(`API_KEY="${MARK}`)),
+      ];
+    }),
     [
       "a phrase after a cut phrase",
       'senha: "vento brando az\nveracrypt /p "laranja firme" /q',
@@ -1249,6 +1259,18 @@ describe("secret patterns added in T6", () => {
     ['Medida de 5" TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", ""],
     ['nota: "cortada\nTOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", ""],
     ['{"nota":"5\\"","linha":"Senha do cofre: ', "2026-12-28\\\\nvento47", '"}'],
+    ['{"linha":"Medida de 5\\"\\nAspa dupla: \\"\\nTOKEN_ENV: ', "HQ9_VENTO_2026\\\\nfoo", '"}'],
+    ['{"linha":"Aspa dupla: \\"\\nSenha do cofre: ', "2026-12-28\\\\nvento47", '"}'],
+    ['{"linha":"Aspas: \\"TOKEN_ENV: ', "HQ9_VENTO_2026\\\\nfoo", '\\""}'],
+    ['Aspa dupla: " TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", ""],
+    ['Aspas: "TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '"'],
+    ['{"nota":"5\\"","linha":"TOKEN_ENV: ', "HQ9_VENTO_2026\\\\nfoo", ""],
+    ['{"linha":"\\"TOKEN_ENV: ', "HQ9_VENTO_2026\\\\nfoo", '\\" x"}'],
+    ['{"l":"{\\"a\\":\\"5\\u005c\\" TOKEN_ENV: ', "HQ9_VENTO_2026\\\\nfoo", '\\"}"}'],
+    ['["C:\\vento TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '"]'],
+    ['"TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '", x'],
+    ['{"TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '" x'],
+    ['nota: "b": "TOKEN_ENV: ', "HQ9_VENTO_2026\\nfoo", '"'],
   ])("removes after %j what only looks like the name of a variable", (before, secret, after) => {
     NodeAssert.equal(redact(before + secret + after), before + MARK + after);
   });
@@ -1360,6 +1382,17 @@ describe("secret patterns added in T6", () => {
     JSON.stringify({ nota: '{"a":"b"}', linha: "TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1" }),
     JSON.stringify({ linha: 'Monitor de 5" TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1' }),
     JSON.stringify({ linha: 'C:\\" TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1' }),
+    JSON.stringify({ linha: '5"\nAspa dupla: "\nTOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1' }),
+    JSON.stringify({ linha: '" abc\nA senha vence em: 28/12/2026\nMODO: 1' }),
+    JSON.stringify({ linha: '{"a":"b\nTOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1' }),
+    JSON.stringify({ n: 1, linhas: ["a", "TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1"] }),
+    '{"nota":"5\\"","linha":"TOKEN_ENV: T3_MCP_BEARER_ENV\\nMODO: 1\\',
+    JSON.stringify({ n: 1, linha: "TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1" }),
+    '{"nota":"cortada\n{"linha":"TOKEN_ENV: T3_MCP_BEARER_ENV\\nMODO: 1"}',
+    '"exemplo"\n"TOKEN_ENV: T3_MCP_BEARER_ENV\\nMODO: 1"\r\n"fim"',
+    '```json\n"TOKEN_ENV: T3_MCP_BEARER_ENV\\nMODO: 1"\n```',
+    'Monitor de 5" {"linha":"TOKEN_ENV: T3_MCP_BEARER_ENV\\nMODO: 1"}',
+    '{"nota":"5\\"","linha":"A senha vence em: 28/12/2026\\nMODO: \\u00e\nfim',
     JSON.stringify(JSON.stringify("TOKEN_ENV: T3_MCP_BEARER_ENV\nMODO: 1")),
     ...[0, 1, 2].map((layers) =>
       Array.from({ length: layers }).reduce<string>(

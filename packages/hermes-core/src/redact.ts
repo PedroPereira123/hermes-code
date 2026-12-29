@@ -42,6 +42,8 @@ interface Quotes {
   readonly isInString: (at: number) => boolean;
   /** The depths of JSON at which a position is inside a string of its line, one in each bit. */
   readonly stringsAt: (at: number) => number;
+  /** How many strings of JSON a position is in, where the text proves it. */
+  readonly layersAt: (at: number) => number;
 }
 /**
  * A pattern, or a word that starts as told. A word has no limit, so only a reader that goes once
@@ -151,7 +153,7 @@ const startsAt = (text: string, pattern: RegExp, at: number): boolean => {
 /** The end of a line, or a tab, as it is written inside so many strings. */
 const LINE_ENDS = [/(?!)/y, /\\[nrt]/y, /\\{2}[nrt]/y, /\\{4}[nrt]/y];
 const isLineEndInString = (text: string, quotes: Quotes, at: number): boolean =>
-  startsAt(text, LINE_ENDS[32 - Math.clz32(quotes.stringsAt(at))] ?? /(?!)/y, at);
+  startsAt(text, LINE_ENDS[quotes.layersAt(at)] ?? /(?!)/y, at);
 
 type Reach = "line" | "paragraph";
 const BLANK_LINE = /\r?\n[ \t]*(?:\r?\n|$)/y;
@@ -327,11 +329,15 @@ function quoteReader(text: string, stringsAt: Quotes["stringsAt"]): QuoteReader 
   /** At each depth, the quote that ends the text around the value, when JSON goes on after it. */
   const nextFieldEnds = ["", "\\\\", "\\\\{3}"].map((slashes, depth) => {
     const blanks = `(?:${["\\s", "[ \\t]|\\\\[nrt]", "[ \\t]|\\\\{2}[nrt]"][depth]})*`;
+    // A string can be all that the one around it has.
+    const around = ["", '"\\s*(?:[,:}\\]]|$)|', '\\\\"(?:[ \\t]|\\\\[nrt])*(?:[,:}\\]"]|$)|'][
+      depth
+    ];
     const next = `${slashes}"|[[{]|(?:-?\\d[\\d.eE+-]{0,30}|true|false|null)${blanks}[,}\\]]`;
     return forward(
       text,
       new RegExp(
-        `(?<!\\\\)${slashes}"${blanks}(?:,${blanks}(?:${next})|[}\\]](?:[\\s,}\\]"\\\\]|$)|$)`,
+        `(?<!\\\\)${slashes}"${blanks}(?:,${blanks}(?:${next})|[}\\]](?:[\\s,}\\]"\\\\]|$)|${around}$)`,
         "gm",
       ),
     );
@@ -561,6 +567,7 @@ function quotesOf(text: string): Quotes {
   return {
     isInString,
     stringsAt,
+    layersAt: layerReader(text),
     endOf: (start, quote, slashes) =>
       /["'`]/.test(quote) ? endOfStraight(start, quote, slashes) : endOfCurved(start, quote),
     endInPowerShell: powerShellReader(text),
@@ -782,46 +789,107 @@ function stringReader(text: string): Quotes["isInString"] {
 
 function depthReader(text: string): Quotes["stringsAt"] {
   let depths: Uint8Array | undefined;
-  /** Where the text before a position ends, without the spaces and the ends of lines after it. */
-  const withoutBlanks = (at: number): number => {
-    let end = at;
-    for (;;) {
-      if (/\s/.test(text.charAt(end - 1))) end -= 1;
-      else if (/[nrt]/.test(text.charAt(end - 1)) && text.charAt(end - 2) === "\\") end -= 2;
-      else return end;
-      while (text.charAt(end - 1) === "\\") end -= 1;
-    }
-  };
   return (at) => {
     if (depths === undefined) {
       depths = new Uint8Array(text.length + 1);
       let open = 0;
       let from = 0;
-      let opened = 0;
       for (const { 0: found, index } of text.matchAll(/\\+"?|["\r\n]/g)) {
         const end = index + found.length;
         depths.fill(open, from, end);
         from = end;
         // Two backslashes are one that the string has, and not a part of the quote after them.
         const depth = [0, 1, 0, 2, 0, 1, 0, 3][(found.length - 1) % 8] ?? 0;
-        if (found.endsWith('"')) {
-          // In JSON a string opens only after a sign or at the start, and not after a word as in
-          // `5"`. What closes one ends all that was open in it. A part of a text may lack the ones
-          // around it, but no depth is skipped.
-          const before = withoutBlanks(index);
-          const isOpen = ((open >> depth) & 1) === 1;
-          const isInside = open === 0 || Math.clz32(open) === 32 - depth;
-          if (isOpen) open &= (1 << depth) - 1;
-          else if (isInside && (before === opened || /[{[,:]/.test(text.charAt(before - 1)))) {
-            open |= 1 << depth;
-            opened = end;
-          }
-        } else if (!found.startsWith("\\")) open = 0;
+        if (found.endsWith('"')) open ^= 1 << depth;
+        else if (!found.startsWith("\\")) open = 0;
       }
       depths.fill(open, from);
     }
     return depths[at] ?? 0;
   };
+}
+
+/**
+ * How many strings of JSON a position is in, but only where the text proves it: each of them can be
+ * read, and is a field, a part of a list, or the whole text. Quotes alone prove nothing, because a
+ * person writes them too.
+ */
+function layerReader(text: string): Quotes["layersAt"] {
+  let layers: Uint8Array | undefined;
+  const isJson = (value: string): boolean => {
+    try {
+      JSON.parse(value);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const fill = (known: Uint8Array, from: number, to: number, layer: number): void => {
+    known.fill(layer, from, to);
+    const written = text.slice(from, to);
+    // A quote written by its number would not be seen here.
+    if (layer === LINE_ENDS.length - 1 || /\\u00(?:22|5c)/i.test(written)) return;
+    let value = written;
+    for (let read = 0; read < layer; read += 1) value = JSON.parse(`"${value}"`);
+    if (!/^\s*["[{]/.test(value) || !isJson(value)) return;
+    let start = -1;
+    for (const { 0: quote, index } of written.matchAll(/\\*"/g)) {
+      const own = 2 ** layer - 1;
+      if ((quote.length - 1) % (2 * own + 2) !== own) continue;
+      const end = from + index + quote.length;
+      if (start < 0) start = end;
+      else {
+        fill(known, start, end - 1 - own, layer + 1);
+        start = -1;
+      }
+    }
+  };
+  const endBefore = (at: number): number => {
+    let end = at;
+    while (/\s/.test(text.charAt(end - 1))) end -= 1;
+    return end;
+  };
+  const nextWord = forward(text, /\S/g);
+  const nextMark = forward(text, /[^ \t]/g);
+  const read = (known: Uint8Array): Uint8Array => {
+    let start = -1;
+    let sign = "";
+    let isNext = false;
+    let proven = -1;
+    let lineStart = 0;
+    let isFirst = false;
+    for (const { 0: found, index } of text.matchAll(/\\+"?|["\r\n]|$/g)) {
+      const end = index + found.length;
+      if (/^[\r\n]?$/.test(found)) {
+        // A text that was cut may lack the end of its last field.
+        const cut = text.slice(start, index).replace(/\\(?:u[\da-f]{0,3})?$/i, "");
+        if (start >= 0 && isNext && isJson(`"${cut}"`)) fill(known, start, start + cut.length, 1);
+        start = -1;
+        lineStart = end;
+      }
+      if (!found.endsWith('"') || found.length % 2 === 0) continue;
+      if (start < 0) {
+        const signEnd = endBefore(index);
+        sign = text.charAt(signEnd - 1);
+        isNext = /[,:]/.test(sign) && endBefore(signEnd - 1) === proven;
+        isFirst = signEnd <= lineStart;
+        if (isFirst || /[[{,:]/.test(sign)) start = end;
+        continue;
+      }
+      const after = text.charAt(nextWord(end));
+      const isField = isNext || /[[{]/.test(sign) || (after === ":" && (isFirst || sign === ","));
+      // In a file with a value on each line, a line can be only a string.
+      const isLine = isFirst && /^[\r\n]?$/.test(text.charAt(nextMark(end)));
+      const isWhole = isLine || (isField && /^[,:}\]]?$/.test(after));
+      if (isWhole && isJson(text.slice(start - 1, end))) {
+        fill(known, start, end - 1, 1);
+        proven = end;
+      }
+      start = -1;
+    }
+    return known;
+  };
+  return (at) => (layers ??= read(new Uint8Array(text.length + 1)))[at] ?? 0;
 }
 
 /** A quote inside a word is part of it, and the one that ends the text around it is not. */
