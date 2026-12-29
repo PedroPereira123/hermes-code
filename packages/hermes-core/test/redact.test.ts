@@ -1393,6 +1393,21 @@ describe("secret patterns added in T6", () => {
       NodeAssert.equal(redact(write(field, next)), write(field, expected));
   });
 
+  it.each(["app --password", "use --passphrase", "gpg '--passphrase'"])(
+    "keeps the name of the field after one that ends with %j",
+    (field) => {
+      const object = { comando: field, nome: "Ana Lima" };
+      for (const layers of [0, 1, 2]) {
+        NodeAssert.equal(redact(nested(object, layers)), nested(object, layers));
+        const text = nested({ linha: JSON.stringify(object, null, 2) }, layers);
+        NodeAssert.equal(redact(text), text);
+      }
+      const written = JSON.stringify(object, null, 2);
+      NodeAssert.equal(redact(written), written);
+      NodeAssert.equal(redact(written.replaceAll('"', "'")), written.replaceAll('"', "'"));
+    },
+  );
+
   // The quote around the field seems to open the value that lacks its own.
   it("keeps the JSON around a value that lost its first quote", () => {
     const command = " | ConvertTo-SecureString -AsPlainText -Force";
@@ -1403,11 +1418,69 @@ describe("secret patterns added in T6", () => {
       );
   });
 
+  it("takes as one text what JSON cannot have, such as a tab in a string", () => {
+    const text = (value: string) => `["\tsenha: '${value}'"]`;
+    NodeAssert.equal(redact(text('segredo", "brando azul')), text(MARK));
+  });
+
   // Here the quotes around the text are of a function, so nothing proves that it has JSON.
   it("keeps what comes after the name of a secret in a text of a function", () => {
     const list = JSON.stringify(["nota\nsenha: ", "Ana Lima"]);
     const text = `f(${JSON.stringify(list)}, 5, 1)`;
     NodeAssert.equal(redact(text), text);
+  });
+
+  // As in T5. The value can end with a backslash, and nothing tells it from the escape of a quote.
+  it.each([
+    ["app --password=", "vento47\\", ""],
+    ["senha: ", "vento47\\", ""],
+    ["API_KEY=", "vento47\\", ""],
+    ["t3_session=", "Vento47\\", ""],
+    ['token="', "vento47\\", '" --x'],
+    ['token: "', "vento47;\\", '" --x'],
+    ["?token='", "vento47\\", "'\nfim"],
+  ])("removes after %j the value %j", (before, value, after) => {
+    for (const write of FIELDS) {
+      const text = redact(write(before + value + after, "Ana Lima"));
+      NodeAssert.ok(!/vento47/i.test(text) && text.includes("Ana Lima"), text);
+    }
+    NodeAssert.ok(!/vento47/i.test(redact(before + value + after)));
+    // Where the field ends, the backslash can only be a part of the value.
+    const [read, name] = JSON.parse(redact(JSON.stringify([before + value + after, "Ana Lima"])));
+    const rest = after === "" ? read : read.replace(/\\(?=["'])/, "");
+    NodeAssert.deepEqual([rest, name], [before + MARK + after, "Ana Lima"]);
+  });
+  it.each(["SENHA=", "senha: "])(
+    "does not take the escape of a quote after %j as a value",
+    (end) => {
+      NodeAssert.deepEqual(findResidualSecrets(`${end}${"\\".repeat(20)}"`), []);
+    },
+  );
+
+  it("removes a password in quotes before a colon, which is no name of a field", () => {
+    const text = (value: string) => `rode app --password "${value}": depois veja, "nome" : 5`;
+    NodeAssert.equal(redact(text("laranja47")), text(MARK));
+    const object = '{"comando":"app --password" , "nome" : "Ana Lima"}';
+    NodeAssert.equal(redact(object), object);
+  });
+
+  it("removes a whole password that has a sign after what looks like a tab", () => {
+    const text = (value: string) => `app --password ${value} --x`;
+    NodeAssert.equal(redact(text("vento\\teste;azul47")), text(MARK));
+  });
+
+  // In PowerShell the quote after a grave accent does not end the line, although JSON has none.
+  it.each([
+    ['curl.exe -u `\n"ana:', "https://exemplo.invalid"],
+    ['veracrypt.exe /p `\n"', "/q"],
+    ['gpg --passphrase `\r\n"', "-c"],
+    ['gpg `\n  "--passphrase=', "-c"],
+    ['Set-Item Env:SENHA `\n"', "-Force"],
+    ['ConvertTo-SecureString (\n"', "-AsPlainText"],
+    ['$env:SENHA =\n"', "# fim"],
+  ])("removes after %j a value with a quote that a grave accent escapes", (before, after) => {
+    const text = (value: string) => `${before}${value}" ${after}`;
+    NodeAssert.equal(redact(text('laranja47`"\nviolaforte')), text(MARK));
   });
 
   // The first line of the value, or what comes before the command, is like JSON.
@@ -1881,6 +1954,7 @@ describe("secret patterns added in T6", () => {
     "curl -u ana:a`&",
     "curl -u ana:a\\ ",
     "ConvertTo-SecureString laranja\\t",
+    `${JSON.stringify({ l: JSON.stringify([{ nota: "a" }, "Senha do cofre: laranja47", "Cookie: a=abc12345"]) })}\n`,
   ])("reads 120000 characters of %j in less than 500 ms", (unit) => readsInTime(unit));
 
   // A run of the same character, with no end that the readers look for, after a secret.
@@ -1905,6 +1979,21 @@ describe("secret patterns added in T6", () => {
       );
     },
   );
+
+  it.each([
+    "curl -u ana:a",
+    "curl -u 'ana:a",
+    'curl "a',
+    "veracrypt /p a",
+    "veracrypt /p 'a",
+    "veracrypt /v 'a",
+    "app --password",
+  ])("reads once each field of JSON with %j", (field) => {
+    const item = JSON.stringify(field);
+    readsInTime(`${item},`, '"fim"]', "[");
+    readsInTime(`\n  "a": ${item},`, '"b":"fim"}', "{");
+    readsInTime(`${JSON.stringify(item).slice(1, -1)}, `, '1]"]', '["[');
+  });
 
   it("reads two blocks of PowerShell once, however many commands the first one has", () => {
     readsInTime("Set-Item Env:SENHA @'\n", "vento brando\n'@ -ErrorVariable @'\nsaida\n'@");
